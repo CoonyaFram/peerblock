@@ -18,8 +18,23 @@ if ($LASTEXITCODE) {
   Select-String -Path $log -Pattern 'error [A-Z]+[0-9]+' | Select-Object -First 8 | ForEach-Object { Write-Output "::error::$($_.Line)" }
   exit 1
 }
-ctest --test-dir artifacts/tests -C Release --output-on-failure --no-tests=error
+ctest --test-dir artifacts/tests -C Release --output-on-failure --no-tests=error --output-junit results.xml
 if ($LASTEXITCODE) {
-  Get-Content artifacts/tests/Testing/Temporary/LastTest.log | Select-String -Pattern 'failed with|Failed at|AssertionError|Error:' | ForEach-Object { Write-Output "::error::$($_.Line)" }
+  $report = Join-Path (Get-Location) 'artifacts/tests/results.xml'
+  if (Test-Path $report) {
+    [xml]$results = Get-Content -Raw $report
+    foreach ($test in $results.testsuite.testcase) {
+      if ($test.SelectSingleNode('failure') -or $test.SelectSingleNode('error')) {
+        Write-Output "::error::Failed test $($test.name) ($($test.time) s)"
+        $output = $test.SelectSingleNode('system-out')
+        if ($output) {
+          $output.InnerText -split '\r?\n' | Where-Object { $_ } | Select-Object -Last 15 |
+            ForEach-Object { Write-Output "::error::$_" }
+        }
+      }
+    }
+  } else {
+    Get-Content artifacts/tests/Testing/Temporary/LastTestsFailed.log | ForEach-Object { Write-Output "::error::Failed test $_" }
+  }
   exit 1
 }

@@ -27,16 +27,20 @@ int wmain(int argc, wchar_t **argv) {
         CHECK(WaitForSingleObject(finish, 15000) == WAIT_OBJECT_0);
         CHECK(progress(1, 1));
     };
+    std::cout << "Opening concurrent list dialogs" << std::endl;
     std::thread otherDialog([&] { CHECK(show(first) == 0 && first.Completed && !first.Error); });
     CHECK(WaitForSingleObject(entered, 10000) == WAIT_OBJECT_0);
     second.Run = [](const LoadingProgress &progress) {
         for (unsigned i = 0; i <= 2500; ++i) CHECK(progress(i,2500));
     };
+    std::cout << "First worker ready, starting second dialog" << std::endl;
     CHECK(show(second) == 0 && second.Completed && !second.Error);
+    std::cout << "Second dialog completed, checking exception propagation" << std::endl;
     failing.Run = [](const LoadingProgress &) { throw std::runtime_error("invalid list"); };
     CHECK(show(failing) == -1 && failing.Error && !failing.Completed);
     try { std::rethrow_exception(failing.Error); }
     catch (const std::runtime_error &e) { CHECK(std::string(e.what()) == "invalid list"); }
+    std::cout << "Releasing first worker" << std::endl;
     SetEvent(finish);
     otherDialog.join();
     CloseHandle(finish);
