@@ -58,6 +58,7 @@ public:
 	void setdestinationports(const std::set<USHORT> &ports);
 	void setsourceports(const std::set<USHORT> &ports);
 
+	HANDLE stop_event() const { return m_exitevt; }
 	void setactionfunc(const action_function &func = action_function());
 
 	boost::uint64_t blockcount() const { mutex::scoped_lock guard(m_labelslock); return m_blockcount; }
@@ -75,7 +76,7 @@ private:
 	void thread_func();
 	static DWORD WINAPI thread_thunk(void *arg);
 
-	HANDLE m_thread, m_exitevt;
+	HANDLE m_thread, m_exitevt, m_readevt;
 
 	std::vector<wchar_t> m_blocklabels, m_allowlabels;
 	unsigned int m_blocklabelsid, m_allowlabelsid;

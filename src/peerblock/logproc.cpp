@@ -61,6 +61,17 @@ private:
 		bool Blocked;
 	};
 
+    struct Pending {
+        pbfilter::action packet;
+        time_t time;
+        DWORD tick;
+    };
+    typedef std::unique_ptr<void, decltype(&CloseHandle)> handle;
+    static const LONG capacity = 128;
+    ::mutex pendingLock;
+    std::queue<Pending> pending;
+    handle stopping, space;
+    HANDLE filterStop;
 	tstring allowed, blocked;
 
 	HWND hwnd,log;
@@ -69,7 +80,7 @@ private:
 
 	static tstring format_ipport(const sockaddr &addr) {
 		TRACEV("[LogFilterAction] [format_ipport]  > Entering routine.");
-		TCHAR buf[256];
+		TCHAR buf[256] = {};
 		DWORD buflen = 256;
 
 		WSAAddressToString((sockaddr*)&addr, (addr.sa_family == AF_INET) ? sizeof(sockaddr_in) : sizeof(sockaddr_in6), 0, buf, &buflen);
@@ -87,9 +98,8 @@ private:
 		return buf;
 	}
 
-	static tstring current_time() {
+	static tstring current_time(time_t t) {
 		TRACEV("[LogFilterAction] [current_time]  > Entering routine.");
-		time_t t=time(NULL);
 		TCHAR buf[9];
 
 		_tcsftime(buf, 9, _T("%H:%M:%S"), localtime(&t));
@@ -101,11 +111,14 @@ private:
 
 public:
 	LogFilterAction(HWND hwnd, HWND l, bool db=true)
-		: hwnd(hwnd)
+        : stopping(CreateEventW(NULL, TRUE, FALSE, NULL), &CloseHandle)
+        , space(CreateSemaphoreW(NULL, capacity, capacity, NULL), &CloseHandle)
+        , filterStop(g_filter->stop_event())
+        , hwnd(hwnd)
 		, log(l)
 		, usedb(db)
 	{
-		TRACEV("[LogFilterAction] [LogFilterAction]  > Entering routine.");
+        if (!stopping || !space) throw win32_error("Create log delivery events");
 
 		TCHAR chBuf[256];
 		_stprintf_s(chBuf, _countof(chBuf), _T("[LogFilterAction] [LogFilterAction]    hwnd:[%p] log:[%p] usedb:[%d]"), hwnd, log, usedb);
@@ -126,7 +139,42 @@ public:
 
 
 
-	void operator()(const pbfilter::action &action)
+    // Only this producer runs on the driver-reading thread. Window and database work
+    // stays on the dialog thread. Both shutdown paths interrupt a full queue.
+    void operator()(const pbfilter::action &action)
+    {
+        const time_t arrival = time(NULL);
+        const DWORD tick = GetTickCount();
+        HANDLE events[] = {stopping.get(), filterStop, space.get()};
+        if (WaitForMultipleObjects(3, events, FALSE, INFINITE) != WAIT_OBJECT_0 + 2) return;
+        ::mutex::scoped_lock guard(pendingLock);
+        const bool wake = pending.empty();
+        try { pending.push(Pending{action, arrival, tick}); }
+        catch (const std::bad_alloc &) {
+            ReleaseSemaphore(space.get(), 1, NULL);
+            return;
+        }
+        if (wake) PostMessageW(hwnd, WM_LOG_DELIVER, 0, 0);
+    }
+
+    void StopDelivery() { SetEvent(stopping.get()); }
+
+    void Drain()
+    {
+        std::queue<Pending> batch;
+        {
+            ::mutex::scoped_lock guard(pendingLock);
+            pending.swap(batch);
+        }
+        if (!batch.empty()) ReleaseSemaphore(space.get(), static_cast<LONG>(batch.size()), NULL);
+        while (!batch.empty()) {
+            const Pending &item = batch.front();
+            Record(item.packet, item.time, item.tick);
+            batch.pop();
+        }
+    }
+
+    void Record(const pbfilter::action &action, time_t arrival, DWORD tick)
 	{
 		TRACEV("[LogFilterAction] [operator()]  > Entering routine.");
 		unsigned int sourceip, destip;
@@ -158,7 +206,7 @@ public:
 			if(action.type == pbfilter::action::blocked && g_config.BlinkOnBlock!=Never && (g_config.BlinkOnBlock==OnBlock || ((destport==80 || destport==443) && action.protocol==IPPROTO_TCP)))
 			{
 				TRACEV("[LogFilterAction] [operator()]    start blinking");
-				g_blinkstart=GetTickCount();
+				g_blinkstart=tick;
 			}
 
 			if(g_config.ShowAllowed || action.type == pbfilter::action::blocked || g_numlogged < 10)
@@ -179,7 +227,7 @@ public:
 					const tstring name=(action.label!=_T("n/a"))?action.label:_T("");
 					const tstring source=format_ipport(action.src.addr);
 					const tstring dest=format_ipport(action.dest.addr);
-					const tstring time=current_time();
+					const tstring time=current_time(arrival);
 					const tstring &actionstr=(action.type == pbfilter::action::blocked) ? blocked : allowed;
 
 					LVITEM lvi={0};
@@ -203,7 +251,7 @@ public:
 
 							// Update "last block time", so we can warn the user when exiting.
 							mutex::scoped_lock lock(g_lastblocklock);
-							g_lastblocktime = GetTickCount();
+							g_lastblocktime = tick;
 						}
 					}
 					else
@@ -275,7 +323,7 @@ public:
 				{
 					TRACEV("[LogFilterAction] [operator()]    logging to dbqueue");
 					LogFilterAction::Action a;
-					::time(&a.Time);
+					a.Time = arrival;
 					a.Name=TSTRING_UTF8(action.label);
 					a.SourceIp=htonl(action.src.addr4.sin_addr.s_addr);
 					a.SourcePort=htons(action.src.addr4.sin_port);
@@ -710,7 +758,9 @@ static void Log_OnDestroy(HWND hwnd)
 	g_config.Save();
 
 	TRACEI("[LogProc] [Log_OnDestroy]    setting filter action-function to nothing");
-	g_filter->setactionfunc();
+	if (g_log) g_log->StopDelivery();
+	if (g_filter) g_filter->setactionfunc();
+	if (g_log) g_log->Drain();
 	TRACEI("[LogProc] [Log_OnInitDialog]    setting g_log to empty LogFilterAction");
 	g_log=boost::shared_ptr<LogFilterAction>();
 	
@@ -1124,6 +1174,7 @@ public:
 
 static void Log_OnTimer(HWND hwnd, UINT id)
 {
+	if (g_log) g_log->Drain();
 	TRACEV("[LogProc] [Log_OnTimer]  > Entering routine.");
 	switch(id)
 	{
@@ -1271,6 +1322,9 @@ INT_PTR CALLBACK Log_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 			HANDLE_MSG(hwnd, WM_NOTIFY, Log_OnNotify);
 			HANDLE_MSG(hwnd, WM_SIZE, Log_OnSize);
 			HANDLE_MSG(hwnd, WM_TIMER, Log_OnTimer);
+			case WM_LOG_DELIVER:
+				if (g_log) g_log->Drain();
+				return 1;
 			case WM_LOG_HOOK:
 			case WM_LOG_RANGES:
 				TRACEV("[LogProc] [Log_DlgProc]    WM_LOG_HOOK or WM_LOG_RANGES");

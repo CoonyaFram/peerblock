@@ -37,6 +37,7 @@
 #define WM_LOG_HOOK         (WM_APP+1)
 #define WM_LOG_RANGES       (WM_APP+2)
 #define WM_CHECKFORUPDATES  (WM_APP+3)
+#define WM_LOG_DELIVER      (WM_APP+4)
 #define TIMER_UPDATE        1
 
 extern HWND g_hLogDlg;

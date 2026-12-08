@@ -38,6 +38,7 @@ pbfilter_base::pbfilter_base()
 	, m_allowcount(0)
 	, m_thread(NULL)
 	, m_exitevt(NULL)
+    , m_readevt(NULL)
 	, m_blocklabelsid(0)
 	, m_allowlabelsid(0)
 {}
@@ -49,13 +50,20 @@ void pbfilter_base::start_thread()
 	TRACEV("[pbfilter_base] [start_thread]  > Entering routine.");
 
 	m_exitevt = CreateEvent(0, TRUE, FALSE, 0);
-	if(!m_exitevt) throw win32_error("CreateEvent", 0);
+	if (!m_exitevt) throw win32_error("CreateEvent");
+    m_readevt = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!m_readevt) {
+        DWORD error = GetLastError();
+        CloseHandle(m_exitevt);
+        throw win32_error("CreateEvent", error);
+    }
 
 	TRACEI("[pbfilter_base] [start_thread]    creating thread_thunk");
 	m_thread = CreateThread(0, 0, thread_thunk, this, 0, 0);
 	if(!m_thread) {
 		DWORD err = GetLastError();
 
+		CloseHandle(m_readevt);
 		CloseHandle(m_exitevt);
 
 		TRACEE("[pbfilter_base] [start_thread]    ERROR creating thread_thunk!!");
@@ -81,6 +89,7 @@ void pbfilter_base::stop_thread()
 	WaitForSingleObject(m_thread, INFINITE);
 
 	CloseHandle(m_thread);
+	CloseHandle(m_readevt);
 	CloseHandle(m_exitevt);
 	TRACEV("[pbfilter_base] [stop_thread]  < Leaving routine.");
 
@@ -196,12 +205,7 @@ void pbfilter_base::setactionfunc(const action_function &func)
 void pbfilter_base::thread_func()
 {
 	TRACEV("[pbfilter_base] [thread_func]  > Entering routine.");
-	HANDLE evts[2];
-
-	evts[0] = CreateEvent(0, TRUE, FALSE, 0);
-	evts[1] = m_exitevt;
-
-	if (!evts[0]) return;
+	HANDLE evts[] = {m_readevt, m_exitevt};
 	while (WaitForSingleObject(m_exitevt, 0) == WAIT_TIMEOUT) {
 		OVERLAPPED ovl = {0};
 		ovl.hEvent = evts[0];
@@ -288,7 +292,6 @@ void pbfilter_base::thread_func()
 		ResetEvent(evts[0]);
 	}
 
-	CloseHandle(evts[0]);
 	TRACEV("[pbfilter_base] [thread_func]  < Leaving routine.");
 }
 
