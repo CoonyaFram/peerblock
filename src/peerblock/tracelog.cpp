@@ -24,9 +24,9 @@
 
 TraceLog::TraceLog() : level(TRACELOG_LEVEL_INFO) {}
 
-void TraceLog::LogMessage(const tstring &message, TracelogLevel severity)
+void TraceLog::LogMessage(const TCHAR *message, TracelogLevel severity)
 {
-    if (severity > InterlockedCompareExchange(&level, 0, 0)) return;
+    if (severity > level.load(std::memory_order_relaxed)) return;
     ::mutex::scoped_lock guard(lock);
     if (!file.is_open()) return;
     SYSTEMTIME st;
@@ -49,7 +49,7 @@ void TraceLog::LogErrorMessage(tstring location, tstring message, DWORD error)
 
 void TraceLog::SetLoglevel(TracelogLevel severity)
 {
-    InterlockedExchange(&level, severity);
+    level.store(severity, std::memory_order_relaxed);
 }
 
 void TraceLog::SetLogfile(tstring name)

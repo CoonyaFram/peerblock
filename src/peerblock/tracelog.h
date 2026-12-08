@@ -23,6 +23,7 @@
 
 #include "threadx.hpp"
 #include <string>
+#include <atomic>
 #include <windows.h>
 
 using namespace std;
@@ -43,12 +44,13 @@ static const TracelogLevel TRACELOG_LEVEL_DEFAULT = TRACELOG_LEVEL_INFO;
 
 class TraceLog {
     ::mutex lock;
-    volatile LONG level;
+    std::atomic<TracelogLevel> level;
     tstring filename;
     std::wofstream file;
 public:
     TraceLog();
-    void LogMessage(const tstring &message, TracelogLevel severity);
+    void LogMessage(const TCHAR *message, TracelogLevel severity);
+    void LogMessage(const tstring &message, TracelogLevel severity) { LogMessage(message.c_str(), severity); }
     void LogErrorMessage(tstring location, tstring message, DWORD error);
     void SetLogfile(tstring name = _T("peerblock.log"));
     void SetLoglevel(TracelogLevel severity);
