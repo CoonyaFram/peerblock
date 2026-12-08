@@ -23,6 +23,8 @@
 
 #pragma once
 
+#include <memory>
+#include <type_traits>
 #include <string>
 #include <windows.h>
 
@@ -54,7 +56,12 @@ private:
 	driver(const driver&);
 	driver& operator=(const driver&);
 
-	HANDLE m_dev;
-	std::wstring m_name, m_file, m_devfile;
-	bool m_loaded, m_started, m_stoppable;
+	struct CloseService {
+        void operator()(SC_HANDLE handle) const { CloseServiceHandle(handle); }
+    };
+    typedef std::unique_ptr<std::remove_pointer<SC_HANDLE>::type, CloseService> service_handle;
+    service_handle m_service;
+    HANDLE m_dev;
+	std::wstring m_devfile;
+	bool m_stopOnClose, m_deleteOnClose;
 };

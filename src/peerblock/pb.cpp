@@ -129,6 +129,7 @@ static bool CheckOS() {
 //
 int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE, LPTSTR, int nCmdShow)
 {
+	int exitCode = 0;
 	hPeerBlockInstance = hInstance;
 
 	// If PeerBlock is already running, bring it to the forefront and exit this new instance.
@@ -234,20 +235,24 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE, LPTSTR, int nCmdShow)
 		free(chBuf);
 
 		TRACES("Starting message-loop");
-		MSG msg;
-		while(GetMessage(&msg, NULL, 0, 0)>0)
+		MSG msg = {};
+		BOOL result;
+		while((result = GetMessage(&msg, NULL, 0, 0)) > 0)
 		{
 			TranslateMessage(&msg);
 			DispatchMessage(&msg);
 		}
+		exitCode = result < 0 ? static_cast<int>(GetLastError()) : static_cast<int>(msg.wParam);
 		TRACES("Message loop ended, shutting down PeerBlock");
 	}
 	catch(exception &ex)
 	{
+		exitCode = 1;
 		UncaughtExceptionBox(NULL, ex, __FILE__, __LINE__);
 	}
 	catch(...)
 	{
+		exitCode = 1;
 		UncaughtExceptionBox(NULL, __FILE__, __LINE__);
 	}
 
@@ -255,6 +260,6 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE, LPTSTR, int nCmdShow)
 	Shutdown();
 
 	TRACES("PeerBlock is now exiting, due to user request.  Have a nice day!");
-	return 0;
+	return exitCode;
 
 } // End of _tWinMain()

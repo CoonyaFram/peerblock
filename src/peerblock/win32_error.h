@@ -50,10 +50,10 @@ public:
 	win32_error(const win32_error &err) : m_err(err.m_err),m_func(err.m_func),m_what(0) {}
 	~win32_error() { if(m_what) LocalFree((HLOCAL)m_what); }
 
-	const char* what() const {
+	const char* what() const noexcept override {
 		if(!m_what) {
 			FormatMessageA(
-				FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM,
+				FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
 				NULL, m_err, MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
 				(LPSTR)&m_what,
 				0, NULL);

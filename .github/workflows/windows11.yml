@@ -25,9 +25,17 @@ jobs:
         run: |
           cmake -S tests -B artifacts/tests -A x64
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build artifacts/tests --config Release --parallel 2
+          cmake --build artifacts/tests --config Release --parallel 2 2>&1 | Tee-Object "$env:RUNNER_TEMP/test-build.log"
+          if ($LASTEXITCODE) {
+            Select-String -Path "$env:RUNNER_TEMP/test-build.log" -Pattern 'error [A-Z]+[0-9]+' | Select-Object -First 8 | ForEach-Object { Write-Output "::error::$($_.Line)" }
+            exit 1
+          }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ctest --test-dir artifacts/tests -C Release --output-on-failure --no-tests=error
+          if ($LASTEXITCODE) {
+            Get-Content artifacts/tests/Testing/Temporary/LastTest.log | Select-String -Pattern 'failed with|Failed at line' | ForEach-Object { Write-Output "::error::$($_.Line)" }
+            exit 1
+          }
       - name: Stage development binaries
         shell: pwsh
         run: |

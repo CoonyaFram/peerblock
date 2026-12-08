@@ -43,13 +43,6 @@ pbfilter::pbfilter()
 	m_filter.removable = true; // so it can be removed if there's a path mismatch.
 	TRACEI("[pbfilter_nt] [pbfilter]    loading pbfilter.sys");
 	m_filter.load(PBFILTER_NAME);
-	if(m_filter.isrunning())
-	{
-		TRACEI("[pbfilter_nt] [pbfilter]    pbfilter.sys already running, now stopping it");
-		m_filter.stop();
-		TRACEI("[pbfilter_nt] [pbfilter]    stopped pbfilter.sys");
-	}
-
 	TRACEI("[pbfilter_nt] [pbfilter]    starting pbfilter.sys");
 	m_filter.start();
 	m_filter.removable = false; // don't remove it afterward though.
@@ -64,7 +57,7 @@ pbfilter::~pbfilter() {
 	stop_thread();
 
 	m_filter.removable = true;	// let's delete the driver-service wrapper
-	m_filter.close();
+	// driver releases its device and service handles after the worker has stopped.
 
 	// Don't close the Microsoft IpFilterDriver, because 1) we never acquired a handle to it in
 	// the first place, and it's been known to hang in a STOP_PENDING state if we try to stop

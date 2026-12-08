@@ -12,3 +12,11 @@ add_executable(list-test lists.cpp "${lib}/src/compact_list.cpp" "${lib}/src/lis
     "${lib}/src/list_p2b.cpp" "${lib}/src/list_p2p.cpp")
 target_include_directories(list-test PRIVATE "${lib}/include" "${root}/thirdparty/boost")
 add_test(NAME lists COMMAND list-test)
+
+if(WIN32)
+    add_executable(windows-test windows.cpp "${root}/src/peerblock/driver.cpp" "${root}/src/peerblock/wfp_rules.cpp")
+    target_compile_definitions(windows-test PRIVATE UNICODE _UNICODE _WIN32_WINNT=0x0A00)
+    target_link_libraries(windows-test PRIVATE fwpuclnt advapi32)
+    add_test(NAME wfp-transaction COMMAND windows-test wfp)
+    add_test(NAME service-cleanup COMMAND windows-test scm)
+endif()
