@@ -66,13 +66,28 @@ static std::vector<char> UngzipFile(const path &file) {
     std::vector<char> result;
     char buffer[32768];
     int n;
-    while ((n = gzread(fp.get(), buffer, sizeof(buffer))) > 0)
+    while ((n = gzread(fp.get(), buffer, sizeof(buffer))) > 0) {
+        if (static_cast<size_t>(n) > MaxListBytes - result.size()) throw zip_error("Gzip exceeds list size limit");
         result.insert(result.end(), buffer, buffer + n);
+    }
     int error;
     const char *message = gzerror(fp.get(), &error);
     if (n < 0 || (error != Z_OK && error != Z_STREAM_END))
         throw zip_error("gzread", message);
     return result;
+}
+
+static void *ListArchiveAlloc(void *context, size_t size) {
+    return size <= MaxListBytes ? SzAlloc(context, size) : nullptr;
+}
+
+template<class String>
+static bool ArchiveMetadata(const String &name) {
+    const auto slash = name.find_last_of(static_cast<typename String::value_type>('/'));
+    const auto leaf = name.substr(slash == String::npos ? 0 : slash + 1);
+    return leaf.empty() || boost::iequals(leaf, "README") || boost::istarts_with(leaf, "README.") ||
+           boost::iequals(leaf, "LICENSE") || boost::istarts_with(leaf, "LICENSE.") ||
+           boost::iequals(leaf, "COPYING");
 }
 
 bool LoadList(path file, p2p::list &list)
@@ -86,18 +101,26 @@ bool LoadList(path file, p2p::list &list)
 		return false;
 	}
 
-	switch(GetType(file))
+	WIN32_FILE_ATTRIBUTE_DATA attr;
+    if (!GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &attr) ||
+        attr.nFileSizeHigh || attr.nFileSizeLow > MaxListBytes) throw zip_error("Unreadable or oversized list");
+    size_t remaining = MaxListBytes;
+    switch(GetType(file))
 	{
 		case File_Zip:
 		{
 			TRACEV("[LoadList]    found zip file");
 			ZipFile zip(file);
 
-			if(zip.GoToFirstFile()) {
+			unsigned members = 0;
+            if(zip.GoToFirstFile()) {
 				do {
-					zip.OpenCurrentFile();
+					if (++members > 4096) throw zip_error("Too many archive members");
+                    if (ArchiveMetadata(zip.GetCurrentFileName())) continue;
+                    zip.OpenCurrentFile();
 
-					pair<boost::shared_array<char>,size_t> buf=zip.ReadCurrentFile();
+					pair<boost::shared_array<char>,size_t> buf=zip.ReadCurrentFile(remaining);
+                    remaining -= buf.second;
 
 					zip.CloseCurrentFile();
 
@@ -141,12 +164,12 @@ bool LoadList(path file, p2p::list &list)
 			LookToRead_Init(&lookStream);
 
 			ISzAlloc ai;
-			ai.Alloc=SzAlloc;
+			ai.Alloc=ListArchiveAlloc;
 			ai.Free=SzFree;
 
 			ISzAlloc aitemp;
-			aitemp.Alloc=SzAllocTemp;
-			aitemp.Free=SzFreeTemp;
+			aitemp.Alloc=ListArchiveAlloc;
+			aitemp.Free=SzFree;
 
 			CSzArEx db;
 
@@ -159,8 +182,16 @@ bool LoadList(path file, p2p::list &list)
             try {
                 if (SzArEx_Open(&db, &lookStream.s, &ai, &aitemp) != SZ_OK)
                     throw zip_error("SzArEx_Open");
+                if (db.db.NumFiles > 4096) throw zip_error("Too many archive members");
                 for (UInt32 i = 0; i < db.db.NumFiles; ++i) {
                     if (db.db.Files[i].IsDir) continue;
+                    const size_t length = SzArEx_GetFileNameUtf16(&db, i, nullptr);
+                    if (!length || length > 32768) throw zip_error("Invalid archive filename");
+                    vector<UInt16> name(length);
+                    SzArEx_GetFileNameUtf16(&db, i, name.data());
+                    if (ArchiveMetadata(wstring(name.begin(), name.end()-1))) continue;
+                    if (db.db.Files[i].Size > remaining) throw zip_error("Archive exceeds the expanded list size limit");
+                    remaining -= static_cast<size_t>(db.db.Files[i].Size);
                     size_t offset = 0, processed = 0;
                     if (SzArEx_Extract(&db, &lookStream.s, i, &index, &outbuf, &bufsize,
                                        &offset, &processed, &ai, &aitemp) != SZ_OK)

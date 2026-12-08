@@ -23,44 +23,140 @@
 #include "stdafx.h"
 using namespace std;
 
-inline static unsigned int make_ip(unsigned int a, unsigned int b, unsigned int c, unsigned int d) {
-	return ((a<<24) | (b<<16) | (c<<8) | d);
+namespace {
+bool decimal(const char *&p, unsigned limit, unsigned &number) {
+    number = 0;
+    if (*p < '0' || *p > '9') return false;
+    do {
+        const unsigned digit = *p++ - '0';
+        if (digit > limit || number > (limit - digit) / 10) return false;
+        number = number * 10 + digit;
+    } while (*p >= '0' && *p <= '9');
+    return true;
+}
+
+bool address(const char *&p, unsigned &ip) {
+    ip = 0;
+    for (int i = 0; i < 4; ++i) {
+        unsigned octet;
+        if ((i && *p++ != '.') || !decimal(p, 255, octet)) return false;
+        ip = (ip << 8) | octet;
+    }
+    return true;
+}
+
+void spaces(const char *&p) { while (*p == ' ' || *p == '\t') ++p; }
+
+bool span(const string &field, unsigned &first, unsigned &last) {
+    const char *p = field.c_str();
+    spaces(p);
+    if (!address(p, first)) return false;
+    last = first;
+    spaces(p);
+    if (*p == '/') {
+        unsigned bits;
+        ++p;
+        if (!decimal(p, 32, bits)) return false;
+        const unsigned mask = bits ? (~0u << (32 - bits)) : 0u;
+        first &= mask;
+        last = first | ~mask;
+    } else if (*p == '-') {
+        ++p;
+        spaces(p);
+        if (!address(p, last)) return false;
+        if (first > last) swap(first, last); // Historic PeerGuardian ranges can be reversed.
+    }
+    spaces(p);
+    return !*p;
+}
+
+bool parseRow(string &line, unsigned &first, unsigned &last, string &name, bool &emit) {
+    // ipset save is parsed as data. Only IPv4 address sets and positive entries are meaningful here.
+    if (line.compare(0, 7, "create ") == 0 || line.compare(0, 4, "add ") == 0) {
+        istringstream fields(line);
+        string cmd, set, value, option, arg;
+        if (!(fields >> cmd >> set >> value)) return false;
+        if (cmd == "create") {
+            emit = false;
+            if (value != "hash:net" && value != "hash:ip") return false;
+            while (fields >> option) {
+                if (option == "comment" || option == "counters") continue;
+                if (!(fields >> arg)) return false;
+                if (option == "family") { if (arg != "inet") return false; }
+                else if (option != "hashsize" && option != "maxelem" && option != "timeout" &&
+                         option != "bucketsize" && option != "initval") return false;
+            }
+            return true;
+        }
+        if (!span(value, first, last)) return false;
+        name = set;
+        while (fields >> option) {
+            if (option == "comment") {
+                fields >> ws;
+                if (fields.get() != '"') return false;
+                if (!getline(fields, name, '"') || fields.eof()) return false;
+            } else {
+                if (option != "timeout" && option != "packets" && option != "bytes") return false;
+                if (!(fields >> arg) || arg.find_first_not_of("0123456789") != string::npos) return false;
+            }
+        }
+        return true;
+    }
+    // Try the full named range first. A P2P label can itself contain punctuation.
+    const size_t colon = line.rfind(':');
+    if (colon != string::npos && line.find('-', colon) != string::npos &&
+        span(line.substr(colon + 1), first, last)) {
+        name = line.substr(0, colon);
+        boost::trim(name);
+        return true;
+    }
+    const size_t comment = line.find_first_of("#;");
+    if (comment != string::npos) {
+        name = line.substr(comment + 1);
+        boost::trim(name);
+        line.resize(comment);
+    }
+    if (span(line, first, last)) return true;
+    const size_t comma = line.find(',');
+    if (comma == string::npos || !span(line.substr(0, comma), first, last)) return false;
+    const char *p = line.c_str() + comma + 1;
+    spaces(p);
+    unsigned level;
+    if (!decimal(p, 255, level)) return false;
+    spaces(p);
+    if (*p++ != ',') return false;
+    name = p;
+    boost::trim(name);
+    emit = level < 127; // eMule's default IP filter level.
+    return true;
+}
 }
 
 namespace p2p {
 void list::_load_p2p(istream &stream) {
-	string line;
-	while(getline(stream, line)) {
-		string::size_type i=line.rfind(':');
-		if(i==string::npos) continue;
-
-		string name(line.c_str(), i);
-		line.erase(0, i+1);
-
-		unsigned int sa, sb, sc, sd;
-		unsigned int ea, eb, ec, ed;
-
-		if(sscanf(line.c_str(), "%u.%u.%u.%u-%u.%u.%u.%u",
-				  &sa, &sb, &sc, &sd,
-				  &ea, &eb, &ec, &ed)!=8 ||
-				sa>255 || sb>255 || sc>255 || sd>255 ||
-				ea>255 || eb>255 || ec>255 || ed>255) continue;
-
-		boost::trim(name);
-		range r;
-
-		// P2P format is expected to be ISO-8859-1 encoded.
-		r.name.reserve(name.size());
-		for (unsigned char ch : name) r.name.push_back(ch);
-
-		unsigned int start=make_ip(sa, sb, sc, sd);
-		unsigned int end=make_ip(ea, eb, ec, ed);
-
-		r.start=min(start,end);
-		r.end=max(start,end);
-
-		this->insert(r);
-	}
+    string line;
+    size_t lineNumber = 0;
+    while (getline(stream, line)) {
+        ++lineNumber;
+        if (lineNumber == 1 && line.compare(0, 3, "\xef\xbb\xbf") == 0) line.erase(0, 3);
+        boost::trim(line);
+        if (line.empty() || line[0] == '#' || line[0] == ';' || line.compare(0, 2, "//") == 0) continue;
+        unsigned first, last;
+        string name;
+        bool emit = true;
+        if (line.size() > 65536 || line.find('\0') != string::npos ||
+            !parseRow(line, first, last, name, emit))
+            throw p2p_error("Unsupported or invalid IPv4 list entry at line " + to_string(lineNumber));
+        if (emit) {
+            range r;
+            r.start = first;
+            r.end = last;
+            r.name.reserve(name.size());
+            for (unsigned char c : name) r.name.push_back(c); // PeerGuardian text uses Latin-1.
+            insert(r);
+        }
+    }
+    if (stream.bad()) throw p2p_error("Error reading IPv4 list");
 }
 
 void list::_save_p2p(ostream &stream) const {

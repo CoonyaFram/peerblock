@@ -30,7 +30,7 @@ ZipFile::ZipFile(const path &file) : fp(NULL) {
 }
 
 ZipFile::~ZipFile() {
-	this->Close();
+	if (fp) unzClose(fp);
 }
 
 void ZipFile::Open(const path &file) {
@@ -56,7 +56,9 @@ bool ZipFile::GoToFirstFile() {
 }
 
 bool ZipFile::GoToNextFile() {
-	return (unzGoToNextFile(this->fp)==UNZ_OK);
+	int result = unzGoToNextFile(fp);
+    if (result != UNZ_OK && result != UNZ_END_OF_LIST_OF_FILE) throw zip_error("unzGoToNextFile", result);
+    return result == UNZ_OK;
 }
 
 void ZipFile::OpenCurrentFile() {
@@ -70,20 +72,21 @@ void ZipFile::CloseCurrentFile() {
 }
 
 string ZipFile::GetCurrentFileName() {
-	char buf[1024];
+	char buf[1024] = {};
 
-	int ret=unzGetCurrentFileInfo(this->fp, NULL, buf, sizeof(buf), NULL, 0, NULL, 0);
+	int ret=unzGetCurrentFileInfo(this->fp, NULL, buf, sizeof(buf)-1, NULL, 0, NULL, 0);
 	if(ret!=UNZ_OK) throw zip_error("unzGetCurrentFileInfo", ret);
 
 	return buf;
 }
 
-pair<boost::shared_array<char>,size_t> ZipFile::ReadCurrentFile() {
+pair<boost::shared_array<char>,size_t> ZipFile::ReadCurrentFile(size_t remaining) {
 	unz_file_info info;
 	int ret=unzGetCurrentFileInfo(this->fp, &info, NULL, 0, NULL, 0, NULL, 0);
 	if(ret!=UNZ_OK) throw zip_error("unzGetCurrentFileInfo", ret);
 
-	boost::shared_array<char> buf(new char[info.uncompressed_size]);
+	if (info.uncompressed_size > remaining) throw zip_error("Archive exceeds the expanded list size limit");
+    boost::shared_array<char> buf(new char[info.uncompressed_size]);
 
 	ret=unzReadCurrentFile(fp, buf.get(), info.uncompressed_size);
 	if(ret!=info.uncompressed_size) throw zip_error("unzReadCurrentFile", ret);

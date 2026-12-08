@@ -100,7 +100,9 @@ static void EditList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 			else {
 				tstring url=GetDlgItemText(hwnd, IDC_URL);
 
-				if(!(path(url).is_url())) {
+				boost::trim(url);
+                if (!(boost::istarts_with(url, L"https://") || boost::istarts_with(url, L"http://")) ||
+                    url.find_first_of(L" \t\r\n") != tstring::npos) {
 					MessageBox(hwnd, IDS_INVALIDURLTEXT, IDS_INVALIDURL, MB_ICONERROR|MB_OK);
 					break;
 				}

@@ -90,6 +90,7 @@ private:
 		string url;
 		path tempfile;
 		FILE *fp;
+        size_t received = 0;
 		DynamicList *list;
 		int index;
 		bool finished;
@@ -106,6 +107,15 @@ private:
 			errbuf[0]='\0';
 		}
 	};
+
+    static size_t WriteList(char *buffer, size_t size, size_t count, void *context) {
+        HandleData &data = *static_cast<HandleData*>(context);
+        if (size && count > (MaxListBytes - data.received) / size) return 0;
+        const size_t bytes = size * count;
+        const size_t written = fwrite(buffer, 1, bytes, data.fp);
+        data.received += written;
+        return written;
+    }
 
 	set<unsigned int> allowed;
 
@@ -540,17 +550,19 @@ public:
 								curl_easy_setopt(site, CURLOPT_PROGRESSDATA, data);
 								curl_easy_setopt(site, CURLOPT_NOPROGRESS, 0);
 								curl_easy_setopt(site, CURLOPT_USERAGENT, g_agent);
-								if (provider) {
-#if LIBCURL_VERSION_NUM >= 0x075500
-                                    curl_easy_setopt(site, CURLOPT_REDIR_PROTOCOLS_STR, "https");
-#else
-                                    curl_easy_setopt(site, CURLOPT_REDIR_PROTOCOLS, (long)CURLPROTO_HTTPS);
-#endif
-                                }
+								const bool tls = boost::istarts_with(url, L"https://");
+                                curl_easy_setopt(site, CURLOPT_PROTOCOLS_STR, "http,https");
+                                curl_easy_setopt(site, CURLOPT_REDIR_PROTOCOLS_STR, tls ? "https" : "http,https");
+                                curl_easy_setopt(site, CURLOPT_MAXREDIRS, 8L);
+                                curl_easy_setopt(site, CURLOPT_SSL_VERIFYPEER, 1L);
+                                curl_easy_setopt(site, CURLOPT_SSL_VERIFYHOST, 2L);
+                                curl_easy_setopt(site, CURLOPT_ACCEPT_ENCODING, "");
+                                curl_easy_setopt(site, CURLOPT_TIMEOUT, 600L);
+                                curl_easy_setopt(site, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(MaxListBytes));
                                 curl_easy_setopt(site, CURLOPT_URL, data->url.c_str());
-								curl_easy_setopt(site, CURLOPT_WRITEFUNCTION, NULL);
-								curl_easy_setopt(site, CURLOPT_WRITEDATA, data->fp);
-								curl_easy_setopt(site, CURLOPT_PRIVATE, data);
+                                curl_easy_setopt(site, CURLOPT_WRITEFUNCTION, WriteList);
+                                curl_easy_setopt(site, CURLOPT_WRITEDATA, data);
+                                curl_easy_setopt(site, CURLOPT_PRIVATE, data);
 								curl_easy_setopt(site, CURLOPT_ERRORBUFFER, data->errbuf);
 
 								if(proxy.length()>0)
@@ -559,7 +571,7 @@ public:
 									curl_easy_setopt(site, CURLOPT_PROXYTYPE, g_config.UpdateProxyType);
 								}
 
-								if(g_config.DynamicLists[i].LastDownload && path::exists(g_config.DynamicLists[i].File()))
+								if(g_config.DynamicLists[i].LastDownload && fileExists && fileSize)
 								{
 									tstring strBuf = boost::str(tformat(_T("[UpdateThread] [_Process]    + checking against last-downloaded time:[%1%]")) % g_config.DynamicLists[i].LastDownload );
 									TRACEBUFI(strBuf);
@@ -704,7 +716,7 @@ public:
 
 								if(data->fp)
 								{
-									fclose(data->fp);
+									if (fclose(data->fp) != 0) msg->data.result = CURLE_WRITE_ERROR;
 									data->fp=NULL;
 								}
 
@@ -747,7 +759,8 @@ public:
 												}
 												else
 												{
-													// Failed to verify!
+													data->list->FailedUpdate = true;
+                                                // Failed to verify!
 													TRACEW("[UpdateThread] [_Process]    Newly downloaded list failed verification: has 0 elements!!");
 
 													// copy over to .failed
@@ -850,7 +863,7 @@ public:
 											}
 										}
 									}
-									else if(code==304)
+									else if(code==304 && data->list && path::exists(data->list->File()))
 									{
 										TRACEI("[UpdateThread] [_Process]    NO UPDATE AVAILABLE; code:[304]");
 										if(data->list)

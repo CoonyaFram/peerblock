@@ -51,7 +51,7 @@ public:
 	void CloseCurrentFile();
 
 	std::string GetCurrentFileName();
-	std::pair<boost::shared_array<char>,size_t> ReadCurrentFile();
+	std::pair<boost::shared_array<char>,size_t> ReadCurrentFile(size_t remaining);
 };
 
 class zip_error : public std::runtime_error {

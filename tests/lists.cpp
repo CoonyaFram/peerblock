@@ -5,8 +5,35 @@
 
 #define CHECK(test) do { if (!(test)) { std::cerr << "Failed at line " << __LINE__ << ": " #test "\n"; return 1; } } while (0)
 
-int main()
+int main(int argc, char **argv)
 {
+    if (argc == 2) {
+        p2p::list feed(argv[1], p2p::list::file_auto);
+        std::cout << feed.size() << " parsed entries\n";
+        return feed.size() ? 0 : 1;
+    }
+    std::istringstream mixed("\xef\xbb\xbf# source\r\n\n192.0.2.9\n192.0.2.19/28 # subnet\n"
+                             "192.0.2.33 - 192.0.2.41\n192.000.002.042 - 192.000.002.044 , 000 , DAT label\n"
+                             "192.0.2.1 - 192.0.2.9,127,skip\ncreate example hash:net family inet maxelem 100\n"
+                             "add example 198.51.100.7/31 packets 1 bytes 90 comment \"two addresses\"\n"
+                             "legacy:with:colon:203.0.113.1-203.0.113.1\n0.0.0.1/0\n255.255.255.255/32\n");
+    p2p::list parsed(mixed);
+    CHECK(parsed.size() == 8);
+    auto row = ++parsed.begin();
+    CHECK(row->start.ipl == 0xc0000210 && row->end.ipl == 0xc000021f && row->name == L"subnet");
+    ++row; ++row;
+    CHECK(row->name == L"DAT label" && row->start.ipl == 0xc000022a);
+    ++row;
+    CHECK(row->name == L"two addresses" && row->start.ipl == 0xc6336406 && row->end.ipl == 0xc6336407);
+    ++row; ++row;
+    CHECK(row->start.ipl == 0 && row->end.ipl == 0xffffffffu);
+    for (const char *bad : {"1.2.3.256", "1.2.3.4/33", "1.2.3", "::1", "example.invalid",
+                            "add sample 192.0.2.1 nomatch", "create sample hash:ip family inet6",
+                            "1.2.3.4 trailing", "<html>", "1.2.3.4, junk", "0.0.0.0/0x"}) {
+        std::istringstream invalid(std::string("192.0.2.1\n") + bad);
+        try { parsed.load(invalid); return 1; } catch (const std::runtime_error &) {}
+        CHECK(parsed.size() == 8);
+    }
     std::istringstream text("A:192.0.2.1-192.0.2.4\nA:192.0.2.3-192.0.2.5\nB:192.0.2.9-192.0.2.9\n");
     p2p::list list(text);
     CHECK(list.size() == 3);
