@@ -25,6 +25,8 @@
 #include "p2p/exception.hpp"
 
 #include <mutex>
+#include <fstream>
+#include "list_policy.h"
 using namespace std;
 
 #include "tracelog.h"
@@ -53,38 +55,24 @@ static FileType GetType(const path &file) {
 	return File_Unknown;
 }
 
-static pair<boost::shared_array<char>,size_t> UngzipFile(const path &file) {
-	int fd=_topen(file.file_str().c_str(), _O_RDONLY|_O_BINARY);
-	if(fd==-1) throw zip_error("unable to open file");
-
-	gzFile fp=gzdopen(fd, "rb");
-	if(fp==NULL) {
-		_close(fd);
-		throw zip_error("gzopen");
-	}
-
-	vector<char> buf;
-
-	char tmp[4096];
-	int read;
-
-	while((read=gzread(fp, tmp, sizeof(tmp)))) {
-		if(read<0) {
-			int e;
-			zip_error err("gzread", gzerror(fp, &e));
-			gzclose(fp);
-
-			throw err;
-		}
-		copy(tmp, tmp+read, back_inserter(buf));
-	}
-
-	gzclose(fp);
-
-	boost::shared_array<char> ret(new char[buf.size()]);
-	copy(buf.begin(), buf.end(), ret.get());
-
-	return make_pair(ret, buf.size());
+static std::vector<char> UngzipFile(const path &file) {
+    int fd = _topen(file.c_str(), _O_RDONLY | _O_BINARY);
+    if (fd < 0) throw zip_error("unable to open gzip list");
+    std::unique_ptr<std::remove_pointer<gzFile>::type, decltype(&gzclose)> fp(gzdopen(fd, "rb"), &gzclose);
+    if (!fp) {
+        _close(fd);
+        throw zip_error("gzdopen");
+    }
+    std::vector<char> result;
+    char buffer[32768];
+    int n;
+    while ((n = gzread(fp.get(), buffer, sizeof(buffer))) > 0)
+        result.insert(result.end(), buffer, buffer + n);
+    int error;
+    const char *message = gzerror(fp.get(), &error);
+    if (n < 0 || (error != Z_OK && error != Z_STREAM_END))
+        throw zip_error("gzread", message);
+    return result;
 }
 
 bool LoadList(path file, p2p::list &list)
@@ -122,9 +110,11 @@ bool LoadList(path file, p2p::list &list)
 		case File_Gzip:
 		{
 			TRACEV("[LoadList]    found gzip file");
-			pair<boost::shared_array<char>,size_t> buf=UngzipFile(file);
-
-			list.load(istrstream((const char*)buf.first.get(), (streamsize)buf.second));
+            auto buf = UngzipFile(file);
+            if (!buf.empty()) {
+                istrstream input(buf.data(), static_cast<streamsize>(buf.size()));
+                list.load(input);
+            }
 			TRACEV("[LoadList]    done with gzip file");
 		} break;
 
@@ -160,103 +150,45 @@ bool LoadList(path file, p2p::list &list)
 
 			CSzArEx db;
 
-			CrcGenerateTable();
-			SzArEx_Init(&db);
-
-			SRes res=SzArEx_Open(&db, &lookStream.s, &ai, &aitemp);
-			if(res!=SZ_OK) {
-				File_Close(&is.file);
-	   			tstring strBuf = boost::str(tformat(_T("[LoadList]  * ERROR:  [%1%] on SzArchiveOpen 7z file [%2%]"))
-					% res % file.c_str());
-				TRACEBUFE(strBuf);
-				throw zip_error("SzArchiveOpen");
-			}
-
-			UInt16 *filename = NULL;
-
-			for(unsigned int i=0; i<db.db.NumFiles; i++) {
-				char *outbuf = NULL;
-				size_t bufsize = 0;
-				size_t offset = 0, processed = 0;
-				unsigned int index = 0xFFFFFFFF;
-
-				const CSzFileItem *f = db.db.Files + i;
-				if(f->IsDir) continue;
-
-				size_t len = SzArEx_GetFileNameUtf16(&db, i, NULL);
-				SzFree(NULL, filename);
-				filename = (UInt16 *)SzAlloc(NULL, len * sizeof(filename[0]));
-				SzArEx_GetFileNameUtf16(&db, i, filename);
-
-				res=SzArEx_Extract(&db, &lookStream.s, i, &index, (unsigned char**)&outbuf, &bufsize, &offset, &processed, &ai, &aitemp);
-				if(res!=SZ_OK) {
-					SzArEx_Free(&db, &ai);
-					SzFree(NULL, filename);
-					File_Close(&is.file);
-	   				tstring strBuf = boost::str(tformat(_T("[LoadList]  * ERROR:  [%1%] on SzExtract 7z file [%2%]"))
-						% res % file.c_str());
-					TRACEBUFE(strBuf);
-					throw zip_error("SzExtract");
-				}
-
-				try {
-					list.load(istrstream((const char*)outbuf + offset, (streamsize)processed));
-				}
-				catch(...) {
-					IAlloc_Free(&ai, outbuf);
-					TRACEV("[LoadList]  * ERROR:  Exception caught while performing 7z list.load()");
-					throw;
-				}
-
-				IAlloc_Free(&ai,outbuf);
-			}
-
-			SzArEx_Free(&db, &ai);
-			SzFree(NULL, filename);
-
-			File_Close(&is.file);
+            static std::once_flag crcInit;
+            std::call_once(crcInit, CrcGenerateTable);
+            SzArEx_Init(&db);
+            unsigned char *outbuf = NULL;
+            size_t bufsize = 0;
+            UInt32 index = 0xffffffffu;
+            try {
+                if (SzArEx_Open(&db, &lookStream.s, &ai, &aitemp) != SZ_OK)
+                    throw zip_error("SzArEx_Open");
+                for (UInt32 i = 0; i < db.db.NumFiles; ++i) {
+                    if (db.db.Files[i].IsDir) continue;
+                    size_t offset = 0, processed = 0;
+                    if (SzArEx_Extract(&db, &lookStream.s, i, &index, &outbuf, &bufsize,
+                                       &offset, &processed, &ai, &aitemp) != SZ_OK)
+                        throw zip_error("SzArEx_Extract");
+                    if (processed) {
+                        istrstream input(reinterpret_cast<const char*>(outbuf + offset), static_cast<streamsize>(processed));
+                        list.load(input);
+                    }
+                }
+            } catch (...) {
+                IAlloc_Free(&ai, outbuf);
+                SzArEx_Free(&db, &ai);
+                File_Close(&is.file);
+                throw;
+            }
+            IAlloc_Free(&ai, outbuf);
+            SzArEx_Free(&db, &ai);
+            File_Close(&is.file);
 			TRACEV("[LoadList]    done with 7z file");
 		} break;
 
 		case File_Unknown:
 		{
 			TRACEV("[LoadList]    found p2p/p2b file");
-			HANDLE h=CreateFile(file.file_str().c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-			if(h==INVALID_HANDLE_VALUE) throw win32_error("CreateFile");
-
-			DWORD size=GetFileSize(h, NULL);
-			if(size>0) {
-				HANDLE m=CreateFileMapping(h, NULL, PAGE_READONLY, 0, 0, NULL);
-				if(m==NULL) {
-					win32_error ex("CreateFileMapping");
-
-					CloseHandle(h);
-					throw ex;
-				}
-
-				void *v=MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0);
-				if(v==NULL) {
-					win32_error ex("MapViewOfFile");
-
-					CloseHandle(m);
-					CloseHandle(h);
-					throw ex;
-				}
-
-				try {
-					list.load(istrstream((const char*)v, (streamsize)size));
-				}
-				catch(...) {
-					UnmapViewOfFile(v);
-					CloseHandle(m);
-					CloseHandle(h);
-					throw;
-				}
-
-				UnmapViewOfFile(v);
-				CloseHandle(m);
-			}
-			CloseHandle(h);
+            std::ifstream input(file.c_str(), std::ios::binary);
+            if (!input) throw std::runtime_error("Unable to open IP list");
+            list.load(input);
+            if (input.bad()) throw std::runtime_error("Unable to read IP list");
 			TRACEV("[LoadList]    done with found p2p/p2b file");
 		} break;
 		default: __assume(0);
@@ -370,7 +302,7 @@ public:
 					if(!LoadList(g_config.StaticLists[i].File, l)) {
 						TRACEE("[GenCacheFuncs] [Process]  ERROR loading list!");
 						tstring str=boost::str(tformat(LoadString(IDS_FILENOTFOUNDTEXT))%g_config.StaticLists[i].File.file_str());
-						MessageBox(hwnd, str, IDS_FILENOTFOUND, MB_ICONWARNING|MB_OK);
+						throw std::runtime_error(TSTRING_UTF8(str));
 					}
 					TRACEI("[GenCacheFuncs] [Process]    list loaded");
 				}
@@ -378,8 +310,7 @@ public:
 					TRACEE("[GenCacheFuncs] [Process]    EXCEPTION caught while loading list!");
 					ListProblem(hwnd, g_config.StaticLists[i].File, ex);
 
-					if(!(stat=(++i < g_config.StaticLists.size()))) i=0;
-					return true;
+					throw;
 				}
 			}
 			if(!(stat=(++i < g_config.StaticLists.size())))
@@ -407,8 +338,7 @@ public:
 					TRACEE("[GenCacheFuncs] [Process]    EXCEPTION caught while loading list!");
 					ListProblem(hwnd, g_config.DynamicLists[i].Url, ex);
 
-					if(!(dyn=(++i < g_config.DynamicLists.size()))) i=0;
-					return true;
+					throw;
 				}
 			}
 			if(!(dyn=(++i < g_config.DynamicLists.size()))) i=0;
@@ -423,7 +353,12 @@ public:
 		}
 		else if(save) {
 			TRACEI("[GenCacheFuncs] [Process]    save");
-			block.save(TSTRING_MBS((path::base_dir()/_T("cache.p2b")).c_str()), p2p::list::file_p2b);
+			const path temporary = path::base_dir()/L"cache.p2b.tmp";
+            std::ofstream cache(temporary.c_str(), std::ios::binary | std::ios::trunc);
+            cache.exceptions(std::ios::failbit | std::ios::badbit);
+            block.save(cache, p2p::list::file_p2b);
+            cache.close();
+            path::move(temporary, path::base_dir()/L"cache.p2b", true);
 			save=false;
 		}
 		else {
@@ -442,7 +377,7 @@ public:
 	}
 };
 
-static bool IsCacheValid() {
+static unsigned int CacheSignature() {
 	boost::crc_32_type crc;
 
 	for(vector<StaticList>::size_type i=0; i<g_config.StaticLists.size(); i++) {
@@ -481,22 +416,10 @@ static bool IsCacheValid() {
 		}
 	}
 
-	unsigned int res=(unsigned int)crc.checksum();
-
-	if(res!=g_config.CacheCrc) {
-		g_config.CacheCrc=res;
-		return false;
-	}
-
-	return path::exists(path::base_dir()/_T("cache.p2b"));
+    return crc.checksum();
 }
 
-static bool GenCache(HWND hwnd, p2p::list &work) {
-
-	TRACEI("[GenCache]  > Entering routine.");
-
-	if(!IsCacheValid()) {
-
+static void GenCache(HWND hwnd, p2p::list &work) {
 		TRACEI("[GenCache]    cache not valid");
 
 		GenCacheFuncs funcs(hwnd, work);
@@ -513,7 +436,9 @@ static bool GenCache(HWND hwnd, p2p::list &work) {
 			data.InitFunc=boost::bind(&GenCacheFuncs::Init, &funcs);
 			data.ProcessFunc=boost::bind(&GenCacheFuncs::Process, &funcs);
 
-			DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LOADING), hwnd, Loading_DlgProc, (LPARAM)&data);
+			if (DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LOADING), hwnd,
+                               Loading_DlgProc, (LPARAM)&data) != 0)
+                throw std::runtime_error("Unable to finish loading IP lists");
 		}
 		else {
 			TRACEI("[GenCache]    window found, spawning thread");
@@ -521,14 +446,6 @@ static bool GenCache(HWND hwnd, p2p::list &work) {
 			while(funcs.Process());
 		}
 
-		TRACEI("[GenCache]  < Leaving routine (true).");
-		return true;
-	}
-	else
-	{
-		TRACEI("[GenCache]  < Leaving routine (false).");
-		return false;
-	}
 }
 
 void LoadLists(HWND parent) {
@@ -541,38 +458,34 @@ void LoadLists(HWND parent) {
 	TRACEI("[LoadLists]    generating cache");
     {
         std::lock_guard<std::mutex> lock(cacheLock);
-	    if(!GenCache(parent, block))
-	    {
-		    TRACEI("[LoadLists]    loading lists");
-            try {
-    		    LoadList(_T("cache.p2b"), block);
-            } catch (p2p::p2p_error &ex) {
-        	    tstring str=boost::str(tformat(_T("[LoadLists]    error detected while parsing list-cache, will blow away cache.p2b and try again; ex:%1%")) 
-                    % ex.what());
-                TRACEBUFW(str.c_str());
-                path::remove(path::base_dir()/_T("cache.p2b"));
-    		    LoadList(_T("cache.p2b"), block);
+        const unsigned int signature = CacheSignature();
+        bool cached = false;
+        if (signature == g_config.CacheCrc) {
+            const path file = path::base_dir()/L"cache.p2b";
+            std::ifstream stream(file.c_str(), std::ios::binary);
+            if (stream) {
+                try {
+                    block.load(stream, p2p::list::file_p2b);
+                    cached = true;
+                } catch (const p2p::p2p_error &) {
+                    TRACEW("[LoadLists] Invalid binary cache, rebuilding from configured sources");
+                }
             }
-	    }
+        }
+        if (!cached) {
+            GenCache(parent, block);
+            g_config.CacheCrc = signature;
+        }
     }
 
 	TRACEI("[LoadLists]    performing random setup");
-	if(block.size()>0) {
-		p2p::list allow;
-
-		if(g_config.AllowLocal) {
-			set<unsigned int> locals;
-			GetLocalIps(locals, LOCALIP_ADAPTER|LOCALIP_GATEWAY|LOCALIP_DHCP|LOCALIP_DNS);
-
-			for(set<unsigned int>::const_iterator iter=locals.begin(); iter!=locals.end(); ++iter)
-				allow.insert(p2p::range(L"", *iter, *iter));
-		}
-
-		if(g_tempallow.size()>0) allow.insert(g_tempallow);
-
-		if(allow.size()>0) block.erase(allow);
-		if(block.size()>0) block.optimize();
-	}
+    p2p::list allowed = g_tempallow;
+    if (g_config.AllowLocal) {
+        set<unsigned int> locals;
+        GetLocalIps(locals, LOCALIP_ADAPTER|LOCALIP_GATEWAY|LOCALIP_DHCP|LOCALIP_DNS);
+        for (unsigned int ip : locals) allowed.insert(p2p::range(L"", ip, ip));
+    }
+    ApplyListOverrides(block, g_tempblock, allowed);
 
 	TRACEI("[LoadLists]    setting up filter-driver ranges");
 	g_filter->setranges(block, true);

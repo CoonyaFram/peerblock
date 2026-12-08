@@ -22,18 +22,20 @@
 
 #include "stdafx.h"
 #include "resource.h"
+#include <atomic>
 using namespace std;
 
 #include "tracelog.h"
 extern TraceLog g_tlog;
 
+static const UINT WM_LOADING_DONE = WM_APP + 1;
 static boost::shared_ptr<thread> g_thread;
 
 class LoadingThread {
 private:
 	HWND hwnd, progress;
 	LoadingData &data;
-	bool aborted;
+	std::atomic<bool> aborted;
 
 public:
 	LoadingThread(HWND hwnd, HWND progress, LoadingData &data)
@@ -41,7 +43,7 @@ public:
 
 	void operator()() {
 		TRACEI("[LoadingThread] [operator()]  > Entering routine.");
-		SendMessage(progress, PBM_SETRANGE32, 0, 1000);
+		PostMessage(progress, PBM_SETRANGE32, 0, 1000);
 
 		INT_PTR ret=0;
 
@@ -54,23 +56,18 @@ public:
 					break;
 				}
 				TRACEI("[LoadingThread] [operator()]    updating progress");
-				SendMessage(progress, PBM_SETPOS, (WPARAM)(int)(i/total*1000.0), 0);
+				PostMessage(progress, PBM_SETPOS, (WPARAM)(int)(i/total*1000.0), 0);
 			}
 		}
-		catch(exception &ex) {
-			UncaughtExceptionBox(hwnd, ex, __FILE__, __LINE__);
-			EndDialog(hwnd, -1);
-		}
-		catch(...) {
-			UncaughtExceptionBox(hwnd, __FILE__, __LINE__);
-			EndDialog(hwnd, -1);
-		}
-
-		SendMessage(progress, PBM_SETPOS, 1000, 0);
-		AnimateWindow(hwnd, 200, AW_BLEND|AW_HIDE);
-
-		TRACEI("[LoadingThread] [operator()]  < Leaving routine.");
-		EndDialog(hwnd, ret);
+        catch (const std::exception &ex) {
+            UncaughtExceptionBox(hwnd, ex, __FILE__, __LINE__);
+            ret = -1;
+        }
+        catch (...) {
+            UncaughtExceptionBox(hwnd, __FILE__, __LINE__);
+            ret = -1;
+        }
+        PostMessage(hwnd, WM_LOADING_DONE, static_cast<WPARAM>(ret), 0);
 	}
 
 	bool Abort() {
@@ -83,7 +80,7 @@ public:
 static boost::shared_ptr<LoadingThread> g_funcs;
 
 static void Loading_OnClose(HWND hwnd) {
-	g_funcs->Abort();
+	if (g_funcs) g_funcs->Abort();
 }
 
 static void Loading_OnDestroy(HWND hwnd) {
@@ -126,7 +123,11 @@ INT_PTR CALLBACK Loading_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 
 	try {
 		switch(msg) {
-			HANDLE_MSG(hwnd, WM_CLOSE, Loading_OnClose);
+			case WM_LOADING_DONE:
+                if (g_thread) g_thread->join();
+                EndDialog(hwnd, static_cast<INT_PTR>(wParam));
+                return TRUE;
+            HANDLE_MSG(hwnd, WM_CLOSE, Loading_OnClose);
 			HANDLE_MSG(hwnd, WM_DESTROY, Loading_OnDestroy);
 			HANDLE_MSG(hwnd, WM_INITDIALOG, Loading_OnInitDialog);
 			default: return 0;
@@ -134,10 +135,12 @@ INT_PTR CALLBACK Loading_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
 	}
 	catch(exception &ex) {
 		UncaughtExceptionBox(hwnd, ex, __FILE__, __LINE__);
+        EndDialog(hwnd, -1);
 		return 0;
 	}
 	catch(...) {
 		UncaughtExceptionBox(hwnd, __FILE__, __LINE__);
+        EndDialog(hwnd, -1);
 		return 0;
 	}
 }

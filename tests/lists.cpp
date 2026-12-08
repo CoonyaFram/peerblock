@@ -1,4 +1,4 @@
-#include <p2p/list.hpp>
+#include "../src/peerblock/list_policy.h"
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -30,6 +30,12 @@ int main()
     CHECK(p2p::compact_list(all).ip_count() == 4294967296ull);
     all.erase(p2p::range(L"", 1, 0xfffffffeu));
     CHECK(p2p::compact_list(all).ip_count() == 2);
+    p2p::list active, temporary, allowed;
+    temporary.insert(p2p::range(L"temporary", 10, 20));
+    allowed.insert(p2p::range(L"exception", 13, 15));
+    ApplyListOverrides(active, temporary, allowed);
+    p2p::compact_list effective(active);
+    CHECK(effective(10) && effective(20) && !effective(13) && !effective(15) && !effective(21));
     std::istringstream latin("Caf\xe9:192.0.2.1-192.0.2.1\n");
     CHECK(p2p::list(latin).begin()->name == L"Caf\u00e9");
     std::cout << "PASS lists: formats, Unicode, lookup, removal, atomic loads and 64-bit counts\n";

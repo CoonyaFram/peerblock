@@ -1147,30 +1147,15 @@ static void Log_OnSize(HWND hwnd, UINT state, int cx, int cy)
 	EndDeferWindowPos(dwp);
 }
 
-class TempAllowRemovePred {
-private:
-	p2p::list &l;
-	time_t current;
-	bool changed;
-
-public:
-	TempAllowRemovePred(p2p::list &list) : l(list),current(time(NULL)),changed(false) {}
-
-	~TempAllowRemovePred() {
-		if(changed) LoadLists(NULL);
-	}
-
-	bool operator()(const allowlist_t::value_type &v) {
-		if((v.first-current)<0) {
-			changed=true;
-			l.erase(v.second);
-			return true;
-		}
-		else return false;
-	}
-};
-
-
+static bool ExpireTimedRanges(allowlist_t &timers, p2p::list &active, time_t now)
+{
+    const auto count = timers.size();
+    timers.remove_if([now](const allowlist_t::value_type &entry) { return entry.first <= now; });
+    if (timers.size() == count) return false;
+    active.clear();
+    for (const auto &entry : timers) active.insert(entry.second);
+    return true;
+}
 
 static void Log_OnTimer(HWND hwnd, UINT id)
 {
@@ -1199,11 +1184,13 @@ static void Log_OnTimer(HWND hwnd, UINT id)
 				UpdateStatus(hwnd);
 		} break;
 
-		case TIMER_TEMPALLOW:
-			TRACEV("[LogProc] [Log_OnTimer]    TIMER_TEMPALLOW");
-			g_allowlist.remove_if(TempAllowRemovePred(g_tempallow));
-			g_blocklist.remove_if(TempAllowRemovePred(g_tempblock));
-			break;
+        case TIMER_TEMPALLOW: {
+            const time_t now = time(NULL);
+            bool allowsChanged = ExpireTimedRanges(g_allowlist, g_tempallow, now);
+            bool blocksChanged = ExpireTimedRanges(g_blocklist, g_tempblock, now);
+            if (allowsChanged || blocksChanged) LoadLists(NULL);
+            break;
+        }
 
 		case TIMER_COMMITLOG:
 			TRACEV("[LogProc] [Log_OnTimer]    TIMER_COMMITLOG");
