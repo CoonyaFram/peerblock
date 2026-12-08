@@ -6,7 +6,7 @@ $exe = if ($Architecture -eq 'x64') { 'artifacts/windows11-x64/peerblock.exe' } 
 $options = @("-DPEERBLOCK_EXE=$(Join-Path (Get-Location) $exe)")
 if ($Architecture -eq 'x64') {
     $deps = Join-Path (Get-Location) 'artifacts/dependencies/x64-windows-static'
-    $options += "-DPEERBLOCK_DEPS=$deps", "-DCMAKE_PREFIX_PATH=$deps"
+    $options += "-DPEERBLOCK_DEPS=$deps", "-DCMAKE_PREFIX_PATH=$deps", "-DZLIB_LIBRARY:FILEPATH=$deps/lib/zs.lib"
 }
 cmake -S tests -B artifacts/tests -A $Architecture @options 2>&1 | Tee-Object $log
 if ($LASTEXITCODE) {
