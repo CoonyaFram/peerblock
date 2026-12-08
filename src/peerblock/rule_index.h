@@ -53,6 +53,7 @@ public:
     void Add(unsigned source, Span range, const std::wstring &name);
     void Build();
     std::vector<unsigned> Containing(unsigned ip) const;
+    std::vector<unsigned> Contributors(unsigned ip, unsigned direction) const;
     Trace Explain(unsigned ip, unsigned direction) const;
     bool Excluded(unsigned source, unsigned ip, unsigned direction) const;
 private:

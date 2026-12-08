@@ -109,6 +109,9 @@ void Index::Build() {
         if (Before(b.range, a.range)) return false;
         return a.source < b.source || (a.source == b.source && a.label < b.label);
     });
+    entries.erase(std::unique(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+        return a.range.first == b.range.first && a.range.last == b.range.last && a.source == b.source && a.label == b.label;
+    }), entries.end());
     names.clear();
     names.rehash(0);
     if (!entries.empty()) BuildTree(0, entries.size());
@@ -190,24 +193,30 @@ bool Index::Excluded(unsigned source, unsigned ip, unsigned direction) const {
     auto it = FirstEndingAt(v, ip);
     return it != v.end() && it->first <= ip;
 }
+vector<unsigned> Index::Contributors(unsigned ip, unsigned direction) const {
+    const auto *effective = inranges(policy.data(), static_cast<unsigned>(policy.size()), ip);
+    if (!effective || !(effective->label & direction)) return {};
+    auto found = Containing(ip);
+    bool listAllow = std::any_of(found.begin(), found.end(), [&](unsigned id) {
+        const Source &s = sources[entries[id].source];
+        return s.enabled && s.kind == Kind::Allow && (s.direction & direction);
+    });
+    found.erase(std::remove_if(found.begin(), found.end(), [&](unsigned id) {
+        const auto source = entries[id].source;
+        const auto &s = sources[source];
+        const bool block = s.kind == Kind::TemporaryBlock || (s.kind == Kind::Block && !listAllow);
+        return !block || !s.enabled || !(s.direction & direction) || Excluded(source, ip, direction);
+    }), found.end());
+    return found;
+}
 Trace Index::Explain(unsigned ip, unsigned direction) const {
     Trace trace;
     trace.ip = ip;
     trace.direction = direction;
-    const auto *effective = inranges(policy.data(), static_cast<unsigned>(policy.size()), ip);
-    if (!effective || !(effective->label & direction)) return trace;
-    auto found = Containing(ip);
-    bool listAllow = false;
-    for (auto id : found) {
-        const Source &s = sources[entries[id].source];
-        if (s.enabled && s.kind == Kind::Allow && (s.direction & direction)) listAllow = true;
-    }
-    for (auto id : found) {
-        const Entry &entry = entries[id];
-        const Source &s = sources[entry.source];
-        if (!s.enabled || !(s.direction & direction) || Excluded(entry.source, ip, direction)) continue;
-        if (s.kind == Kind::TemporaryBlock || (s.kind == Kind::Block && !listAllow))
-            trace.hits.push_back({s.key, s.name, labels[entry.label], entry.range, s.direction});
+    for (auto id : Contributors(ip,direction)) {
+        const Entry &e = entries[id];
+        const Source &s = sources[e.source];
+        trace.hits.push_back({s.key, s.name, labels[e.label], e.range, s.direction});
     }
     return trace;
 }

@@ -40,10 +40,6 @@
 #include <7z.h>
 #include <7zCrc.h>
 #include <7zFile.h>
-#ifdef _WIN32
-#include <fcntl.h>
-#include <io.h>
-#endif
 
 namespace feeds {
 using std::runtime_error;
@@ -75,28 +71,34 @@ template<class String> static bool Metadata(const String &name) {
            leaf == "license" || leaf.compare(0,8,"license.") == 0 || leaf == "copying";
 }
 
-static void Gzip(const Path &file, p2p::list &rows) {
-#ifdef _WIN32
-    int fd = _wopen(file.c_str(), _O_RDONLY | _O_BINARY);
-    if (fd < 0) throw runtime_error("Cannot open gzip list");
-    gzFile opened = gzdopen(fd, "rb");
-    if (!opened) _close(fd);
-#else
-    gzFile opened = gzopen(file.c_str(), "rb");
-#endif
-    std::unique_ptr<std::remove_pointer<gzFile>::type, decltype(&gzclose)> gzip(opened, &gzclose);
-    if (!gzip) throw runtime_error("Cannot open gzip list");
+static void Gzip(std::istream &input, p2p::list &rows) {
+    z_stream stream{};
+    if (inflateInit2(&stream, MAX_WBITS + 16) != Z_OK) throw runtime_error("Cannot initialize gzip decoder");
+    std::unique_ptr<z_stream, decltype(&inflateEnd)> cleanup(&stream, &inflateEnd);
     vector<char> bytes;
-    char chunk[32768];
-    int n;
-    while ((n = gzread(gzip.get(), chunk, sizeof(chunk))) > 0) {
-        if (size_t(n) > MaxBytes-bytes.size()) throw runtime_error("Expanded gzip exceeds list size limit");
-        bytes.insert(bytes.end(), chunk, chunk+n);
+    Bytef compressed[32768], expanded[32768];
+    bool complete = false;
+    for (;;) {
+        if (!stream.avail_in) {
+            input.read(reinterpret_cast<char*>(compressed), sizeof(compressed));
+            const auto n = input.gcount();
+            if (!n) {
+                if (!complete || input.bad()) throw runtime_error("Incomplete gzip member");
+                break;
+            }
+            stream.next_in = compressed;
+            stream.avail_in = static_cast<uInt>(n);
+        }
+        if (complete && inflateReset(&stream) != Z_OK) throw runtime_error("Invalid concatenated gzip");
+        stream.next_out = expanded;
+        stream.avail_out = sizeof(expanded);
+        const int status = inflate(&stream, Z_NO_FLUSH);
+        if (status != Z_OK && status != Z_STREAM_END) throw runtime_error("Damaged gzip member");
+        complete = status == Z_STREAM_END;
+        const size_t n = sizeof(expanded) - stream.avail_out;
+        if (n > MaxBytes - bytes.size()) throw runtime_error("Expanded gzip exceeds list size limit");
+        bytes.insert(bytes.end(), expanded, expanded+n);
     }
-    int error;
-    gzerror(gzip.get(), &error);
-    if (n < 0 || (error != Z_OK && error != Z_STREAM_END) || gzclose(gzip.release()) != Z_OK)
-        throw runtime_error("Incomplete or damaged gzip list");
     Parse(bytes.data(), bytes.size(), rows);
 }
 
@@ -218,7 +220,7 @@ void Read(const Path &file, p2p::list &destination) {
     input.clear();
     input.seekg(0);
     p2p::list rows;
-    if (n >= 2 && magic[0] == 31 && magic[1] == 139) Gzip(file, rows);
+    if (n >= 2 && magic[0] == 31 && magic[1] == 139) Gzip(input, rows);
     else if (n >= 4 && std::memcmp(magic, "PK\x03\x04", 4) == 0) Zip(file, rows);
     else if (n == 6 && std::memcmp(magic,"7z\xbc\xaf\x27\x1c",6) == 0) SevenZip(file, rows);
     else rows.load(input);

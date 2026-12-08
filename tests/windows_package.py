@@ -119,6 +119,14 @@ def dismiss(proc, title, expected, on_open=None):
 
 def startup(exe, state):
     config = b"<PeerBlock><Settings><LastVersionRun>65535</LastVersionRun></Settings><Logging><LogSize>173</LogSize></Logging></PeerBlock>"
+    key = "f60b92cf-f566-4ff8-a5b7-1d60cfc087c5"
+    if state == "list-settings":
+        lists = f"""<Lists><List><File>legacy.p2b</File><Type>block</Type></List>
+            <List><Key>{key}</Key><Url>https://example.invalid/feed</Url><Description>受信リスト</Description>
+            <Type>block</Type><Direction>1</Direction></List>
+            <Exception><Target>{key}</Target><First>3221225985</First><Last>3221225985</Last><Direction>1</Direction></Exception>
+            <Exception><Target/><First>3221226000</First><Last>3221226015</Last><Direction>2</Direction></Exception></Lists>"""
+        config = config.replace(b"</PeerBlock>", lists.encode() + b"</PeerBlock>")
     config = config.ljust(4096, b" ")
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -154,6 +162,33 @@ def startup(exe, state):
             assert not primary.exists() and not backup.exists(), "Unavailable driver changed first-run settings"
             return
         assert backup.read_bytes() == config, "Failed startup overwrote the last good configuration"
+        if state == "list-settings":
+            def verify():
+                lists = ET.parse(primary).find("Lists")
+                old = next(e for e in lists.findall("List") if e.findtext("File") == "legacy.p2b")
+                feed = next(e for e in lists.findall("List") if e.find("Url") is not None)
+                assert old.findtext("Direction") == "3" and len(old.findtext("Key")) == 36
+                assert feed.findtext("Key") == key and feed.findtext("Direction") == "1"
+                assert feed.findtext("Description") == "受信リスト"
+                values = [(e.findtext("Target"), e.findtext("First"), e.findtext("Last"), e.findtext("Direction"))
+                          for e in lists.findall("Exception")]
+                assert values == [(key, "3221225985", "3221225985", "1"), ("", "3221226000", "3221226015", "2")]
+                return old.findtext("Key")
+            generated = verify()
+            # Force a second real deserialize/serialize cycle using another unmigrated entry.
+            doc = ET.parse(primary)
+            ET.SubElement(ET.SubElement(doc.find("Lists"), "List"), "File").text = "another.p2b"
+            doc.write(primary, encoding="utf-8", xml_declaration=True)
+            again = subprocess.Popen([str(app)], cwd=root)
+            try:
+                dismiss(again, "Driver Error", "Filtering is inactive")
+                assert again.wait(timeout=20) == 1060
+            finally:
+                if again.poll() is None:
+                    again.kill()
+                    again.wait()
+            assert verify() == generated
+            return
         if state == "recovery":
             assert primary.with_suffix(".conf.failed").read_bytes() == b"<WrongRoot/>"
             assert ET.parse(primary).findtext("./Logging/LogSize") == "173"
@@ -168,7 +203,7 @@ if __name__ == "__main__":
         check_image(exe, 2)
         check_image(package / "driver/pbfilter.sys", 1)
         print("PASS x64 PE headers, NX, ASLR, section permissions and driver integrity")
-        for state in ("fresh", "existing", "recovery"):
+        for state in ("fresh", "existing", "recovery", "list-settings"):
             startup(exe, state)
         print("PASS Per-Monitor V2, single instance, missing driver, intact configuration and backup recovery")
     except Exception as error:

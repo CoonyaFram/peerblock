@@ -70,7 +70,7 @@ bool span(const string &field, unsigned &first, unsigned &last) {
     return !*p;
 }
 
-bool parseRow(string &line, unsigned &first, unsigned &last, string &name, bool &emit) {
+bool parseRow(string &line, unsigned &first, unsigned &last, string &name, bool &emit, bool &legacy) {
     // ipset save is parsed as data. Only IPv4 address sets and positive entries are meaningful here.
     if (line.compare(0, 7, "create ") == 0 || line.compare(0, 4, "add ") == 0) {
         istringstream fields(line);
@@ -106,6 +106,7 @@ bool parseRow(string &line, unsigned &first, unsigned &last, string &name, bool 
     const size_t colon = line.rfind(':');
     if (colon != string::npos && line.find('-', colon) != string::npos &&
         span(line.substr(colon + 1), first, last)) {
+        legacy = true;
         name = line.substr(0, colon);
         boost::trim(name);
         return true;
@@ -115,6 +116,12 @@ bool parseRow(string &line, unsigned &first, unsigned &last, string &name, bool 
         name = line.substr(comment + 1);
         boost::trim(name);
         line.resize(comment);
+        if (colon != string::npos && colon < comment && span(line.substr(colon+1), first, last)) {
+            legacy = true;
+            name = line.substr(0, colon);
+            boost::trim(name);
+            return true;
+        }
     }
     if (span(line, first, last)) return true;
     const size_t comma = line.find(',');
@@ -143,16 +150,25 @@ void list::_load_p2p(istream &stream) {
         if (line.empty() || line[0] == '#' || line[0] == ';' || line.compare(0, 2, "//") == 0) continue;
         unsigned first, last;
         string name;
-        bool emit = true;
+        bool emit = true, legacy = false;
         if (line.size() > 65536 || line.find('\0') != string::npos ||
-            !parseRow(line, first, last, name, emit))
+            !parseRow(line, first, last, name, emit, legacy))
             throw p2p_error("Unsupported or invalid IPv4 list entry at line " + to_string(lineNumber));
         if (emit) {
+            if (size() >= max_file_ranges) throw p2p_error("Too many IPv4 list entries");
             range r;
             r.start = first;
             r.end = last;
             r.name.reserve(name.size());
-            for (unsigned char c : name) r.name.push_back(c); // PeerGuardian text uses Latin-1.
+            if (legacy) { // PeerGuardian text uses ISO-8859-1.
+                for (unsigned char c : name) r.name.push_back(c);
+            } else {
+                try { utf8_wchar(name, r.name); }
+                catch (const utf8_error &) {
+                    r.name.clear();
+                    for (unsigned char c : name) r.name.push_back(c);
+                }
+            }
             insert(r);
         }
     }

@@ -46,7 +46,8 @@ public:
 	typedef std::ostream ostream_type;
 	typedef std::string path_type;
 
-	enum file_type {
+	static constexpr size_t max_file_ranges = 4000000;
+    enum file_type {
 		file_auto,
 		file_p2p,
 		file_p2b

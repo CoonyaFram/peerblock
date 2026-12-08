@@ -30,7 +30,7 @@ class Distribution(BaseHTTPRequestHandler):
 
     def do_GET(self):
         routes = {"/ipset": ROWS, "/gzip": gzip.compress(ROWS), "/zip": archive(False),
-                  "/7z": SEVEN, "/bad-zip": archive(True), "/truncated-gzip": gzip.compress(ROWS)[:-5],
+                  "/members": gzip.compress(ROWS) + gzip.compress(ROWS), "/7z": SEVEN, "/bad-zip": archive(True), "/truncated-gzip": gzip.compress(ROWS)[:-5],
                   "/bad": ROWS+b"example.invalid\n", "/empty": b"# nothing\n", "/encoding": gzip.compress(ROWS)}
         if self.path in ("/redirect", "/loop", "/downgrade"):
             self.send_response(302)
@@ -83,6 +83,7 @@ def main(exe, work):
         check(https.replace("localhost", "127.0.0.1")+"/ipset", trusted=True, success=False)
         check(https+"/downgrade", trusted=True, success=False)
         check(http+"/gzip")
+        check(http+"/members", 4)
         check(http+"/7z")
         check(http+"/zip", 3)
         check(http+"/unchanged", 3)

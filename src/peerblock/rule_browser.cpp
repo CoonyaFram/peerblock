@@ -81,6 +81,7 @@ struct Query {
 struct Result {
     Query query;
     std::vector<unsigned> rows;
+    std::array<std::vector<unsigned>, 2> contributors;
     bool identity = false, byIP = false;
     unsigned ip = 0;
 };
@@ -92,13 +93,14 @@ struct Browser {
     std::mutex lock;
     std::condition_variable changed;
     Query requested;
+    std::shared_ptr<const Index> watched;
     Result ready, shown;
     std::thread worker;
     std::string error;
     void Search() {
         if (event) return;
         Query query;
-        query.index = ActiveRules();
+        query.index = watched = ActiveRules();
         query.text = Text(GetDlgItem(hwnd, IDC_RULE_SEARCH));
         query.state = Combo(hwnd, IDC_RULE_STATE);
         query.dir = Combo(hwnd, IDC_RULE_DIRECTION);
@@ -151,6 +153,8 @@ struct Browser {
                     };
                     if (result.byIP) {
                         for (unsigned id : index.Containing(result.ip)) accept(id);
+                        result.contributors[0] = index.Contributors(result.ip, Inbound);
+                        result.contributors[1] = index.Contributors(result.ip, Outbound);
                     } else for (unsigned id = 0; id < index.entries.size(); ++id) {
                         if (!(id % 512) && (version != last || closing)) break;
                         accept(id);
@@ -205,10 +209,11 @@ struct Browser {
         case 2: return RangeName(e.range);
         case 3:
             if (shown.byIP && s.enabled && IsBlock(s.kind)) {
-                const auto *r = inranges(index.policy.data(), static_cast<unsigned>(index.policy.size()), shown.ip);
                 unsigned effective = 0;
-                for (unsigned d : {Inbound, Outbound})
-                    if ((s.direction & d) && r && (r->label & d) && !index.Excluded(e.source, shown.ip, d)) effective |= d;
+                for (unsigned d = 0; d < 2; ++d) {
+                    const auto &ids = shown.contributors[d];
+                    if (std::binary_search(ids.begin(), ids.end(), shown.rows[row])) effective |= 1u << d;
+                }
                 return effective ? wstring(L"Block: ") + DirectionName(effective) : L"Excepted";
             }
             return State(s);
@@ -291,6 +296,7 @@ INT_PTR CALLBACK Dialog(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                 b->worker = std::thread([b] { b->Work(); });
                 b->Search();
             }
+            SetTimer(hwnd, 2, 1000, nullptr);
             return TRUE;
         }
         if (!b) return FALSE;
@@ -313,6 +319,7 @@ INT_PTR CALLBACK Dialog(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                 return TRUE;
             }
         }
+        if (msg == WM_TIMER && w == 2 && !b->event && b->watched != ActiveRules()) { b->Search(); return TRUE; }
         if (msg == WM_TIMER && w == 1) { KillTimer(hwnd, 1); b->Search(); return TRUE; }
         if (msg == WM_NOTIFY) {
             auto *n = reinterpret_cast<NMHDR*>(l);

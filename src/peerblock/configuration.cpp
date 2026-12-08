@@ -675,7 +675,8 @@ bool Configuration::Load()
 	if(const TiXmlElement *lists=root->FirstChildElement("Lists")) {
 		std::set<tstring> keys;
         for(const TiXmlElement *list=lists->FirstChildElement("List"); list!=NULL; list=list->NextSiblingElement("List")) {
-			string file, url, type, description, lastupdate, lastdownload;
+			tstring file, url, description;
+            string type, lastupdate, lastdownload;
 			bool enabled, failedupdate=false;
 
 			GetChild(list, "File", file);
@@ -704,8 +705,8 @@ bool Configuration::Load()
 				StaticList l;
 
 				l.Type=(type=="allow")?List::Allow:List::Block;
-				l.File=UTF8_TSTRING(file);
-				l.Description=UTF8_TSTRING(description);
+				l.File=file;
+				l.Description=description;
 				l.Enabled=enabled;
                 l.Direction = direction;
                 if (!key.empty()) l.Key = key;
@@ -716,8 +717,8 @@ bool Configuration::Load()
 				DynamicList l;
 
 				l.Type=(type=="allow")?List::Allow:List::Block;
-				l.Url=UTF8_TSTRING(url);
-				l.Description=UTF8_TSTRING(description);
+				l.Url=url;
+				l.Description=description;
 				l.Enabled=enabled;
                 l.Direction = direction;
                 if (!key.empty()) l.Key = key;

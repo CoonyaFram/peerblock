@@ -24,8 +24,7 @@
 #define NDIS60 1
 
 #include <stddef.h>
-#include <wdm.h>
-#include <ntddk.h>
+#include <ntifs.h>
 #include <ntstrsafe.h>
 #include <fwpmk.h>
 #include <fwpsk.h>

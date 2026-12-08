@@ -187,6 +187,8 @@ void list::load(istream_type &stream, file_type type) {
             throw invalid_argument(ss.str());
         }
 	}
+    if (parsed.size() > max_file_ranges || size() > max_file_ranges - parsed.size())
+        throw p2p_error("Too many ranges in input file");
     _ranges.splice(_ranges.end(), parsed._ranges);
 }
 
