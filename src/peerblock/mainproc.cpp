@@ -462,6 +462,7 @@ static void Main_OnSize(HWND hwnd, UINT state, int cx, int cy);
 static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 {
 	g_main=hwnd;
+    int &initError = *reinterpret_cast<int*>(lParam);
 
 	TRACEI("[mainproc] [Main_OnInitDialog]  > Entering routine.");
 
@@ -496,8 +497,6 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	{
 		TRACEC("[mainproc] [Main_OnInitDialog]    Exception trying to load config!");
 		ExceptionBox(hwnd, ex, __FILE__, __LINE__);
-		DestroyWindow(hwnd);
-		PostQuitMessage(EXIT_FAILURE);
 		return FALSE;
 	}
 
@@ -512,8 +511,6 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	catch(peerblock_error &ex)
 	{
 		PeerBlockExceptionBox(NULL, ex);
-		DestroyWindow(hwnd);
-		PostQuitMessage(EXIT_FAILURE);
 		return FALSE;
 	}
 	catch(win32_error &ex)
@@ -533,8 +530,7 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 			MessageBox(hwnd, text, IDS_DRIVERERR, MB_ICONERROR|MB_OK);
 		}
 
-		DestroyWindow(hwnd);
-		PostQuitMessage(code);
+        initError = static_cast<int>(code);
 		return FALSE;
 	}
 	catch(exception &ex)
@@ -542,8 +538,6 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 		const tstring text=boost::str(tformat(LoadString(IDS_DRIVERERRTEXT))%typeid(ex).name()%ex.what());
 		MessageBox(hwnd, text, IDS_DRIVERERR, MB_ICONERROR|MB_OK);
 
-		DestroyWindow(hwnd);
-		PostQuitMessage(EXIT_FAILURE);
 		return FALSE;
 	}
 
@@ -660,6 +654,7 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	}
 
     mainInitialized = true;
+    initError = ERROR_SUCCESS;
 	return FALSE;
 }
 

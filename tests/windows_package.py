@@ -108,7 +108,11 @@ def startup(exe, recovery):
             if recovery:
                 dismiss(proc, "Configuration File Error", "last known good configuration")
             dismiss(proc, "Driver Error", "Filtering is inactive")
-            code = proc.wait(timeout=20)
+            try:
+                code = proc.wait(timeout=20)
+            except subprocess.TimeoutExpired as error:
+                remaining = [f"{title}: {dialog_text(hwnd)[:240]}" for title, hwnd in process_windows(proc.pid).items()]
+                raise RuntimeError(f"Application remained open after the driver warning: {remaining}") from error
             assert code == 1060, f"Missing driver exit code {code}"
         finally:
             if proc.poll() is None:

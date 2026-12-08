@@ -204,27 +204,28 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE, LPTSTR, int nCmdShow)
 	{
 		// Spawn a new thread to handle the UI Dialog; this thread becomes the main workhorse of the program
 		TRACEI("Creating main UI window");
-		HWND hwnd=CreateDialog(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_MAIN), NULL, Main_DlgProc);
-		TRACES("Created main UI window");
-
-        MSG msg = {};
-        if (IsWindow(hwnd)) {
+        int initError = ERROR_GEN_FAILURE;
+        HWND hwnd = CreateDialogParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_MAIN), NULL,
+                                      Main_DlgProc, reinterpret_cast<LPARAM>(&initError));
+        if (!hwnd) {
+            DWORD error = GetLastError();
+            exitCode = error ? static_cast<int>(error) : initError;
+        } else if (initError) {
+            exitCode = initError;
+            DestroyWindow(hwnd);
+        } else {
             g_config.Save(_T("peerblock.conf.bak"));
             TCHAR caption[256];
             swprintf_s(caption, _countof(caption), L"%S", PB_BLDSTR);
             SetWindowText(hwnd, caption);
-        } else if (!PeekMessage(&msg, NULL, WM_QUIT, WM_QUIT, PM_NOREMOVE)) {
-            throw std::runtime_error("Unable to create the PeerBlock window");
+            MSG msg = {};
+            BOOL result;
+            while ((result = GetMessage(&msg, NULL, 0, 0)) > 0) {
+                TranslateMessage(&msg);
+                DispatchMessage(&msg);
+            }
+            exitCode = result < 0 ? static_cast<int>(GetLastError()) : static_cast<int>(msg.wParam);
         }
-
-		TRACES("Starting message-loop");
-		BOOL result;
-		while((result = GetMessage(&msg, NULL, 0, 0)) > 0)
-		{
-			TranslateMessage(&msg);
-			DispatchMessage(&msg);
-		}
-		exitCode = result < 0 ? static_cast<int>(GetLastError()) : static_cast<int>(msg.wParam);
 		TRACES("Message loop ended, shutting down PeerBlock");
 	}
 	catch(exception &ex)
