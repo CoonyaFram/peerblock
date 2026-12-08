@@ -37,6 +37,9 @@ enum_callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
 user.EnumWindows.argtypes = [enum_callback, wintypes.LPARAM]
 user.EnumChildWindows.argtypes = [wintypes.HWND, enum_callback, wintypes.LPARAM]
 user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user.GetDlgItem.argtypes = [wintypes.HWND, ctypes.c_int]
+user.GetDlgItem.restype = wintypes.HWND
+user.IsWindow.argtypes = [wintypes.HWND]
 user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
@@ -85,9 +88,22 @@ def dismiss(proc, title, expected):
         windows = process_windows(proc.pid)
         hwnd = windows.get(title)
         if hwnd and expected in dialog_text(hwnd):
-            if not user.PostMessageW(hwnd, 0x0111, 1, 0):  # WM_COMMAND, IDOK
+            button = user.GetDlgItem(hwnd, 1)
+            if not button:
+                raise RuntimeError(f"{title} has no OK button")
+            result = ctypes.c_size_t()
+            # Activate the actual OK control so the system dialog receives BN_CLICKED with its HWND.
+            user.SendMessageTimeoutW(button, 0x00F5, 0, 0, 2, 2000, ctypes.byref(result))  # BM_CLICK
+            for _ in range(20):
+                if not user.IsWindow(hwnd):
+                    return
+                time.sleep(0.05)
+            if not user.PostMessageW(hwnd, 0x0010, 0, 0):  # WM_CLOSE for an inactive desktop
                 raise ctypes.WinError(ctypes.get_last_error())
-            return
+            for _ in range(20):
+                if not user.IsWindow(hwnd):
+                    return
+                time.sleep(0.05)
         time.sleep(0.1)
     raise RuntimeError(f"Expected {title!r}. Windows {list(windows)}, exit {proc.poll()}")
 
