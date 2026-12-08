@@ -36,6 +36,7 @@ public:
 	void load(const std::wstring &name);
 	void load(const std::wstring &name, const std::wstring &file);
 	void load(const std::wstring &name, const std::wstring &file, const std::wstring &devfile);
+	void openInstalled(const std::wstring &serviceName, const std::wstring &devicePath);
 	void close();
 
 	bool isrunning();

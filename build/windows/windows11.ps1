@@ -30,4 +30,19 @@ if ($Target -in 'all', 'app') {
 }
 if ($Target -in 'all', 'driver') {
     Build-Target 'src/pbfilter/pbfilter-win11.vcxproj' @('/p:Configuration=Release')
+    $kit = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots').KitsRoot10
+    $package = Join-Path $output 'driver'
+    New-Item -ItemType Directory -Path $package -Force | Out-Null
+    Copy-Item "$output/pbfilter.sys" $package
+    $delta = git -C $root rev-list --count c28322b3a577d57b61440521ce07e928eda5f00c..HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'Driver version requires full Git history.' }
+    $timestamp = git -C $root show -s --format=%ct HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'Could not read the commit date.' }
+    $date = [DateTimeOffset]::FromUnixTimeSeconds([long]$timestamp).UtcDateTime.ToString('MM/dd/yyyy', [cultureinfo]::InvariantCulture)
+    $inf = [IO.File]::ReadAllText("$root/src/pbfilter/pbfilter.inf.in").Replace('@DriverVer@', "$date,1.3.0.$(744 + [int]$delta)")
+    [IO.File]::WriteAllText("$package/pbfilter.inf", ($inf -replace "\r?\n","`r`n"), [Text.Encoding]::ASCII)
+    & "$kit/Tools/10.0.26100.0/x64/InfVerif.exe" /w "$package/pbfilter.inf"
+    if ($LASTEXITCODE -ne 0) { throw "InfVerif failed ($LASTEXITCODE)" }
+    & "$kit/bin/10.0.26100.0/x86/Inf2Cat.exe" "/driver:$package" /os:10_CO_X64,10_NI_X64,10_GE_X64
+    if ($LASTEXITCODE -ne 0) { throw "Inf2Cat failed ($LASTEXITCODE)" }
 }

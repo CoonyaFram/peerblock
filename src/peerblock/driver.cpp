@@ -137,6 +137,18 @@ void driver::load(const std::wstring &name, const std::wstring &file, const std:
     }
 }
 
+void driver::openInstalled(const std::wstring &name, const std::wstring &device)
+{
+    if (m_service) throw std::logic_error("driver service is already open");
+    service_handle manager(OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT));
+    if (!manager) throw win32_error("OpenSCManagerW");
+    m_devfile = device;
+    m_service.reset(OpenServiceW(manager.get(), name.c_str(), SERVICE_START | SERVICE_STOP | SERVICE_QUERY_STATUS));
+    if (!m_service) throw win32_error("Open installed PeerBlock driver");
+    if (statusOf(m_service.get()).dwServiceType != SERVICE_KERNEL_DRIVER)
+        throw win32_error("Expected a kernel driver service", ERROR_INVALID_DATA);
+}
+
 bool driver::isrunning()
 {
     return m_service && waitStable(m_service.get()).dwCurrentState == SERVICE_RUNNING;
@@ -148,9 +160,10 @@ void driver::start(bool gethandle)
     if (m_dev != INVALID_HANDLE_VALUE) return;
     if (!isrunning()) {
         DWORD started = GetTickCount();
+        bool startedHere = true;
         while (!StartServiceW(m_service.get(), 0, NULL)) {
             DWORD error = GetLastError();
-            if (error == ERROR_SERVICE_ALREADY_RUNNING) break;
+            if (error == ERROR_SERVICE_ALREADY_RUNNING) { startedHere = false; break; }
             if (error != ERROR_SERVICE_DATABASE_LOCKED || GetTickCount() - started >= 30000)
                 throw win32_error("StartServiceW", error);
             Sleep(100);
@@ -158,12 +171,16 @@ void driver::start(bool gethandle)
         SERVICE_STATUS_PROCESS state = waitStable(m_service.get());
         if (state.dwCurrentState != SERVICE_RUNNING)
             throw win32_error("Start driver", state.dwWin32ExitCode ? state.dwWin32ExitCode : ERROR_SERVICE_NOT_ACTIVE);
-        m_stopOnClose = gethandle && m_deleteOnClose;
+        m_stopOnClose = gethandle && startedHere;
     }
     if (gethandle) {
         m_dev = CreateFileW(m_devfile.c_str(), GENERIC_READ | GENERIC_WRITE, 0, NULL,
             OPEN_EXISTING, FILE_FLAG_OVERLAPPED, NULL);
-        if (m_dev == INVALID_HANDLE_VALUE) throw win32_error("Open driver device");
+        if (m_dev == INVALID_HANDLE_VALUE) {
+            DWORD error = GetLastError();
+            if (error == ERROR_SHARING_VIOLATION) m_stopOnClose = false;
+            throw win32_error("Open driver device", error);
+        }
         m_stopOnClose = true;
         m_deleteOnClose = removable;
     }

@@ -25,10 +25,14 @@
 #include "../pbfilter/filter.h"
 #include "wfp.hpp"
 
-static const wchar_t* PBFILTER_NAME = L"pbfilter";
+
 pbfilter::pbfilter() {
+#if _WIN32_WINNT >= 0x0A00
+    m_filter.openInstalled(L"PeerBlockFilter11", L"\\\\.\\pbfilter");
+#else
     m_filter.removable = true;
-    m_filter.load(PBFILTER_NAME);
+    m_filter.load(L"pbfilter");
+#endif
     m_filter.start();
     install_callout();
     start_thread();

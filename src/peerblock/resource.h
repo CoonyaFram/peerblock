@@ -185,6 +185,7 @@
 #define IDS_LOGNONE                     239
 #define IDS_UNCAUGHTWIN32TEXT           240
 #define IDS_DRIVERERRWIN32TEXT          241
+#define IDS_MISSINGDRIVER11             5100
 #define IDS_UNSIGNEDDRIVERTEXT          242
 #define IDS_NEEDSVCSERR                 243
 #define IDS_NEEDSVCSERRTEXT             244

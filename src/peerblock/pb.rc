@@ -1010,6 +1010,7 @@ STRINGTABLE
 BEGIN
     IDS_UNCAUGHTWIN32TEXT   "An uncaught exception occurred:\r\n\r\nBuild Number: %1%\r\nFile: %2%\r\nLine: %3%\r\nType: class win32_error\r\nFunction: %4%\r\nError Code: %5%\r\nMessage: %6%\r\nPlease visit http://www.peerblock.com/error for more information and to see what can be done to fix this problem."
     IDS_DRIVERERRWIN32TEXT  "PeerBlock is unable to load the packet filtering driver.\r\nThis is likely the result of some strange bug.  Please report this error, including all information that follows, to the PeerBlock team at http://forums.peerblock.com.  Thank you for helping us improve PeerBlock!\r\n\r\nclass win32_error\r\n%1%\r\n%2%\r\n%3%"
+    IDS_MISSINGDRIVER11     "The Windows 11 PeerBlock driver is not installed. Filtering is inactive. Install the Microsoft-signed driver package as described in README.md, then reopen PeerBlock."
     IDS_UNSIGNEDDRIVERTEXT  "Windows blocked the PeerBlock driver. Filtering is inactive. Install the matching Microsoft-signed driver from a verified PeerBlock package. Keep Secure Boot and Memory Integrity enabled.\r\n\r\n%1%\r\n%2%\r\n%3%"
     IDS_EXITWHILEBLOCKING   "Are you sure you want to exit PeerBlock?"
     IDS_EXITWHILEBLOCKINGTEXT "PeerBlock has blocked one or more connection attempts in the past %1% seconds.  Exiting PeerBlock would have allowed those connections.\r\n\r\nExit PeerBlock anyway?"

@@ -520,7 +520,10 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	catch(win32_error &ex)
 	{
 		DWORD code = ex.error();
-		if (code == ERROR_INVALID_IMAGE_HASH || code == ERROR_DRIVER_BLOCKED)
+		if (code == ERROR_SERVICE_DOES_NOT_EXIST) {
+            MessageBox(hwnd, IDS_MISSINGDRIVER11, IDS_DRIVERERR, MB_ICONERROR|MB_OK);
+        }
+        else if (code == ERROR_INVALID_IMAGE_HASH || code == ERROR_DRIVER_BLOCKED)
 		{
 			const tstring text=boost::str(tformat(LoadString(IDS_UNSIGNEDDRIVERTEXT)) % ex.func() % ex.error() % ex.what());
 			MessageBox(hwnd, text, IDS_DRIVERERR, MB_ICONERROR|MB_OK);
