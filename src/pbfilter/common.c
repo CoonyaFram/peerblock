@@ -37,7 +37,7 @@ static void *AllocatePolicy(SIZE_T bytes)
 #endif
 }
 
-NTSTATUS ReplaceRanges(const PBRANGES *input, int block, ULONGLONG *cutoff)
+NTSTATUS ReplaceRanges(const PBRANGES *input, int block, ULONG ownerPid, ULONGLONG *cutoff)
 {
     PB_RANGE_TABLE replacement = {0};
     PB_RANGE_TABLE *table = block ? &g_internal->policy.blocked : &g_internal->policy.allowed;
@@ -47,6 +47,7 @@ NTSTATUS ReplaceRanges(const PBRANGES *input, int block, ULONGLONG *cutoff)
         SIZE_T bytes = (SIZE_T)input->count * sizeof(PBIPRANGE);
         ULONG i;
         replacement.directional = block == 2;
+        replacement.ownerPid = ownerPid;
         for (i = 0; i < input->count; ++i) {
             if ((replacement.directional && (input->ranges[i].label == 0 || input->ranges[i].label > 3)) ||
                 input->ranges[i].start > input->ranges[i].end ||
@@ -72,7 +73,7 @@ NTSTATUS ReplaceRanges(const PBRANGES *input, int block, ULONGLONG *cutoff)
     return STATUS_SUCCESS;
 }
 
-NTSTATUS SetRanges(const PBRANGES *input, int block) { return ReplaceRanges(input, block, NULL); }
+NTSTATUS SetRanges(const PBRANGES *input, int block) { return ReplaceRanges(input, block, 0, NULL); }
 
 static NTSTATUS SetPorts(PB_PORT_MAP **slot, const USHORT *ports, ULONG count)
 {

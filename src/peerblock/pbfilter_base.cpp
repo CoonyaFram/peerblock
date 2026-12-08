@@ -136,7 +136,7 @@ void pbfilter_base::setblock(bool block)
 
 
 
-void pbfilter_base::setranges(const p2p::list &ranges, bool block)
+void pbfilter_base::setUpdateAddresses(const p2p::list &ranges)
 {
     const size_t header = offsetof(PBRANGES, ranges);
     if (ranges.size() > (MAXDWORD - header) / sizeof(PBIPRANGE))
@@ -144,7 +144,7 @@ void pbfilter_base::setranges(const p2p::list &ranges, bool block)
     const DWORD bytes = static_cast<DWORD>(header + ranges.size() * sizeof(PBIPRANGE));
     std::unique_ptr<PBRANGES, decltype(&free)> data(static_cast<PBRANGES*>(malloc(bytes)), &free);
     if (!data) throw std::bad_alloc();
-    data->block = block;
+    data->block = 0;
     data->count = static_cast<ULONG>(ranges.size());
     std::unordered_map<std::wstring, size_t> offsets;
     std::vector<wchar_t> names;
@@ -165,13 +165,12 @@ void pbfilter_base::setranges(const p2p::list &ranges, bool block)
 
     // Keep a notification's generation and label buffer together, including during replacement.
     mutex::scoped_lock guard(m_labelslock);
-    unsigned int &generation = block ? m_blocklabelsid : m_allowlabelsid;
-    data->labelsid = generation + 1;
-    DWORD error = m_filter.write(IOCTL_PEERBLOCK_SETRANGES, data.get(), bytes);
+    data->labelsid = m_allowlabelsid + 1;
+    DWORD error = m_filter.write(IOCTL_PEERBLOCK_SETUPDATEALLOW, data.get(), bytes);
     if (error != ERROR_SUCCESS) throw win32_error("DeviceIoControl", error);
-    generation = data->labelsid;
-    (block ? m_blocklabels : m_allowlabels).swap(names);
-    (block ? m_blockcount : m_allowcount) = addresses;
+    m_allowlabelsid = data->labelsid;
+    m_allowlabels.swap(names);
+    m_allowcount = addresses;
 }
 
 std::shared_ptr<const rules::Index> pbfilter_base::currentPolicy() const {
@@ -315,10 +314,8 @@ void pbfilter_base::thread_func()
                 if (!a.trace) a.label = L"Source information unavailable";
             } else if (pbn.label && a.type == action::allowed) {
                 mutex::scoped_lock guard(m_labelslock);
-                const bool blocked = a.type == action::blocked;
-                const auto &names = blocked ? m_blocklabels : m_allowlabels;
-                if (pbn.labelsid == (blocked ? m_blocklabelsid : m_allowlabelsid) && pbn.label <= names.size())
-                    a.label = &names[pbn.label - 1];
+                if (pbn.labelsid == m_allowlabelsid && pbn.label <= m_allowlabels.size())
+                    a.label = &m_allowlabels[pbn.label - 1];
             }
             {
                 mutex::scoped_lock lock(m_lock);

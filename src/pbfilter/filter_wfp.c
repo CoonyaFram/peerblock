@@ -61,7 +61,6 @@ static void NTAPI Classify(const FWPS_INCOMING_VALUES0 *in, const FWPS_INCOMING_
     USHORT localPort, remotePort;
     KIRQL irql;
 
-    UNREFERENCED_PARAMETER(meta);
     UNREFERENCED_PARAMETER(packet);
     UNREFERENCED_PARAMETER(filter);
     UNREFERENCED_PARAMETER(flow);
@@ -101,7 +100,8 @@ static void NTAPI Classify(const FWPS_INCOMING_VALUES0 *in, const FWPS_INCOMING_
 
     if (hasIPv4) {
         KeAcquireSpinLock(&g_internal->rangeslock, &irql);
-        match = PbClassifyRemote(&g_internal->policy, ip, notice.protocol == IPPROTO_TCP, localPort, remotePort, inbound ? 1u : 2u);
+        match = PbClassifyRemote(&g_internal->policy, ip, notice.protocol == IPPROTO_TCP, localPort, remotePort, inbound ? 1u : 2u,
+            FWPS_IS_METADATA_FIELD_PRESENT(meta, FWPS_METADATA_FIELD_PROCESS_ID) ? (ULONG)meta->processId : 0);
         /* The x64 front end resolves the original range(s) using this policy generation. */
         if (!match.action && g_internal->policy.blocked.directional)
             match.label = (size_t)(((UINT64)ip << 2) | (inbound ? 1u : 2u));
@@ -253,6 +253,7 @@ static NTSTATUS Driver_OnDeviceControl(PDEVICE_OBJECT device, PIRP irp)
 		DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:  < IOCTL_PEERBLOCK_HOOK\n");
 		break;
 
+	case IOCTL_PEERBLOCK_SETUPDATEALLOW:
 	case IOCTL_PEERBLOCK_SETDIRECTIONS:
 	case IOCTL_PEERBLOCK_SETRANGES:
 	{
@@ -271,12 +272,15 @@ static NTSTATUS Driver_OnDeviceControl(PDEVICE_OBJECT device, PIRP irp)
                 ULONGLONG cutoff = 0;
                 irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
                 if (irpstack->Parameters.DeviceIoControl.OutputBufferLength >= sizeof(cutoff)) {
-                    irp->IoStatus.Status = ReplaceRanges(ranges, 2, &cutoff);
+                    irp->IoStatus.Status = ReplaceRanges(ranges, 2, 0, &cutoff);
                     if (NT_SUCCESS(irp->IoStatus.Status)) {
                         RtlCopyMemory(irp->AssociatedIrp.SystemBuffer, &cutoff, sizeof(cutoff));
                         irp->IoStatus.Information = sizeof(cutoff);
                     }
                 }
+            } else if (controlcode == IOCTL_PEERBLOCK_SETUPDATEALLOW) {
+                const ULONG owner = IoGetRequestorProcessId(irp);
+                irp->IoStatus.Status = owner ? ReplaceRanges(ranges, 0, owner, NULL) : STATUS_INVALID_PARAMETER;
             } else irp->IoStatus.Status = SetRanges(ranges, !!ranges->block);
 		}
 		else

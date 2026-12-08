@@ -251,7 +251,7 @@ void SaveRuleException(HWND owner, const rules::Exception &ex, bool remove) {
     }
 }
 
-path DynamicList::File() const {
+path DynamicList::LegacyFile() const {
 	boost::crc_32_type crc;
 	crc.process_bytes(this->Url.c_str(), this->Url.length()*sizeof(TCHAR));
 
@@ -259,10 +259,13 @@ path DynamicList::File() const {
 	return path::base_dir()/_T("lists")/(_ultot((unsigned long)crc.checksum(), buf, 10)+tstring(_T(".list")));
 }
 
+path DynamicList::DownloadFile() const {
+    return path::base_dir()/L"lists"/(Key + L".list");
+}
+path DynamicList::File() const {
+    const path own = DownloadFile();
+    return CacheByKey || path::exists(own) ? own : LegacyFile();
+}
 path DynamicList::TempFile() const {
-	boost::crc_32_type crc;
-	crc.process_bytes(this->Url.c_str(), this->Url.length()*sizeof(TCHAR));
-
-	TCHAR buf[32];
-	return path::base_dir()/_T("lists")/(_ultot((unsigned long)crc.checksum(), buf, 10)+tstring(_T(".list.tmp")));
+    return path::base_dir()/L"lists"/(Key + L".list.tmp");
 }

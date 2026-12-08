@@ -155,7 +155,7 @@ private:
 					allow.optimize(true);
 
 					if(g_filter) {
-						g_filter->setranges(allow, false);
+						g_filter->setUpdateAddresses(allow);
 					}
 				}
 			}
@@ -316,13 +316,14 @@ public:
                 it->LastUpdate = result.LastUpdate;
                 it->LastDownload = result.LastDownload;
                 it->FailedUpdate = result.FailedUpdate;
+                it->CacheByKey = result.CacheByKey;
             }
         }
     }
 
     void ClearUpdateAddresses() {
         if (!allowed.empty()) {
-            if (g_filter) g_filter->setranges(p2p::list(), false);
+            if (g_filter) g_filter->setUpdateAddresses(p2p::list());
             allowed.clear();
         }
     }
@@ -748,14 +749,15 @@ public:
 											try
 											{
 												// Verify that list is useful
-												if (feeds::Install(data->tempfile.file_str(), data->list->File().file_str()))
+												if (feeds::Install(data->tempfile.file_str(), data->list->DownloadFile().file_str()))
 												{
 													// Overwrite old list-file
 													TRACES("[UpdateThread] [_Process]    Verified newly downloaded list, so overwriting old list");
 													data->list->FailedUpdate=false;
 
 													time(&data->list->LastUpdate);
-													curl_off_t modified = -1;
+													data->list->CacheByKey = true;
+                                                    curl_off_t modified = -1;
                                                     curl_easy_getinfo(msg->easy_handle, CURLINFO_FILETIME_T, &modified);
                                                     data->list->LastDownload = modified > 0 ? static_cast<time_t>(modified) : 0;
 													changes++;

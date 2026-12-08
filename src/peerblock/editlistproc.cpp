@@ -88,6 +88,7 @@ static void EditList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 				if(l=dynamic_cast<StaticList*>(*list)) {
 					if(l->File!=file) {
 						l->File=file;
+                        l->Key = NewListKey();
 						g_ret|=LISTS_NEEDRELOAD;
 					}
 				}
@@ -114,7 +115,10 @@ static void EditList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 				if(l=dynamic_cast<DynamicList*>(*list)) {
 					if(l->Url!=url) {
 						l->Url=url;
-						g_ret|=LISTS_NEEDRELOAD;
+                        l->Key = NewListKey();
+                        l->CacheByKey = true;
+                        l->LastUpdate = l->LastDownload = 0;
+                        g_ret|=LISTS_NEEDRELOAD;
 					}
 				}
 				else {

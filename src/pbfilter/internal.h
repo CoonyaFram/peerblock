@@ -112,7 +112,7 @@ typedef struct __pb_internal {
 
 extern PBINTERNAL *g_internal;
 
-NTSTATUS ReplaceRanges(const PBRANGES *input, int block, ULONGLONG *cutoff);
+NTSTATUS ReplaceRanges(const PBRANGES *input, int block, ULONG ownerPid, ULONGLONG *cutoff);
 NTSTATUS SetRanges(const PBRANGES *ranges, int block);
 NTSTATUS SetDestinationPorts(const USHORT *ports, ULONG count);
 NTSTATUS SetSourcePorts(const USHORT *ports, ULONG count);

@@ -11,6 +11,7 @@ typedef struct {
     PBIPRANGE *ranges;
     unsigned int count, labelsid;
     int directional;
+    unsigned int ownerPid; /* Temporary downloader permits belong to the requesting process. */
 } PB_RANGE_TABLE;
 
 typedef struct { unsigned char bits[65536 / 8]; } PB_PORT_MAP;
@@ -48,13 +49,15 @@ static __inline int PbHasPort(const PB_PORT_MAP *map, unsigned short port)
 }
 
 static __inline PB_MATCH PbClassifyRemote(const PB_POLICY *policy, unsigned int ip, int tcp,
-                                         unsigned short localPort, unsigned short remotePort, unsigned int direction)
+                                         unsigned short localPort, unsigned short remotePort, unsigned int direction, unsigned int processId)
 {
     PB_MATCH result = {2, 0, 0};
     const PBIPRANGE *range;
     if (tcp && (PbHasPort(policy->destinationports, remotePort) || PbHasPort(policy->sourceports, localPort)))
         return result;
-    range = inranges(policy->allowed.ranges, policy->allowed.count, ip);
+    range = NULL;
+    if (!policy->allowed.ownerPid || (direction == 2 && processId == policy->allowed.ownerPid))
+        range = inranges(policy->allowed.ranges, policy->allowed.count, ip);
     if (range) {
         result.action = 1;
         result.labelsid = policy->allowed.labelsid;

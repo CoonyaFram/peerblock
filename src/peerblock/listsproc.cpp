@@ -537,13 +537,25 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 //
 static void Lists_OnDestroy(HWND hwnd)
 {
-	g_config.StaticLists.clear();
+	// A background download may have finished while the manager was open.
+    auto latest = std::move(g_config.DynamicLists);
+    auto copyList = [&](DynamicList item) {
+        auto found = std::find_if(latest.begin(), latest.end(), [&](const DynamicList &l) { return l.Key == item.Key && l.Url == item.Url; });
+        if (found != latest.end()) {
+            item.LastUpdate = found->LastUpdate;
+            item.LastDownload = found->LastDownload;
+            item.FailedUpdate = found->FailedUpdate;
+            item.CacheByKey = found->CacheByKey;
+        }
+        g_config.DynamicLists.push_back(std::move(item));
+    };
+    g_config.StaticLists.clear();
 	g_config.DynamicLists.clear();
 
 	// Check default-lists first
 	for(vector<DynamicList>::size_type i=0; i<g_deflists.size(); i++)
 	{
-		g_config.DynamicLists.push_back(g_deflists[i]);
+		copyList(g_deflists[i]);
 	}
 	g_deflists.clear();
 
@@ -563,7 +575,7 @@ static void Lists_OnDestroy(HWND hwnd)
 		if(StaticList *l=dynamic_cast<StaticList*>(plist))
 			g_config.StaticLists.push_back(*l);
 		else if(DynamicList *l=dynamic_cast<DynamicList*>(plist))
-			g_config.DynamicLists.push_back(*l);
+			copyList(*l);
 
 		delete plist;
 	}
@@ -625,6 +637,7 @@ static BOOL Lists_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	TRACEI("[listsproc] [Lists_OnInitDialog]  > Entering routine.");
 
 	g_hListsDlg = hwnd;
+    g_ret = 0;
 
 	HWND list=GetDlgItem(hwnd, IDC_LIST);
 	ListView_SetExtendedListViewStyle(list, LVS_EX_CHECKBOXES|LVS_EX_FULLROWSELECT|LVS_EX_LABELTIP);

@@ -673,7 +673,8 @@ bool Configuration::Load()
 
 	TRACEI("[Configuration] [Load]    parsing config lists element");
 	if(const TiXmlElement *lists=root->FirstChildElement("Lists")) {
-		for(const TiXmlElement *list=lists->FirstChildElement("List"); list!=NULL; list=list->NextSiblingElement("List")) {
+		std::set<tstring> keys;
+        for(const TiXmlElement *list=lists->FirstChildElement("List"); list!=NULL; list=list->NextSiblingElement("List")) {
 			string file, url, type, description, lastupdate, lastdownload;
 			bool enabled, failedupdate=false;
 
@@ -692,7 +693,13 @@ bool Configuration::Load()
             if (direction < 1 || direction > 3) direction = rules::Both;
             tstring key;
             GetChild(list, "Key", key);
-            if (key.empty()) isDirty = true;
+            UUID parsedKey;
+            if (key.size() != 36 || UuidFromStringW(reinterpret_cast<RPC_WSTR>(const_cast<wchar_t*>(key.c_str())), &parsedKey) != RPC_S_OK ||
+                !keys.insert(key).second) {
+                key = NewListKey();
+                keys.insert(key);
+                isDirty = true;
+            }
             if(file.length()>0) {
 				StaticList l;
 
@@ -715,6 +722,8 @@ bool Configuration::Load()
                 l.Direction = direction;
                 if (!key.empty()) l.Key = key;
 				l.FailedUpdate=failedupdate;
+                l.CacheByKey = false;
+                GetChild(list, "CacheByKey", l.CacheByKey);
 
 				if(lastupdate.length()>0) {
 					try {
@@ -737,6 +746,16 @@ bool Configuration::Load()
 				this->DynamicLists.push_back(l);
 			}
 		}
+        // Older builds named caches by URL CRC32. Two distinct URLs must never adopt one another's cache.
+        std::map<tstring, DynamicList*> legacy;
+        for (auto &item : DynamicLists) if (!item.CacheByKey) {
+            auto seen = legacy.emplace(item.LegacyFile().file_str(), &item);
+            if (!seen.second && seen.first->second->Url != item.Url) {
+                item.CacheByKey = seen.first->second->CacheByKey = true;
+                item.FailedUpdate = seen.first->second->FailedUpdate = true;
+                isDirty = true;
+            }
+        }
         for (auto e = lists->FirstChildElement("Exception"); e; e = e->NextSiblingElement("Exception")) {
             rules::Exception ex{};
             GetChild(e, "Target", ex.target);
@@ -1017,6 +1036,7 @@ void Configuration::Save(const TCHAR * _filename)
             InsertChild(list, "Direction", this->DynamicLists[i].Direction);
             InsertChild(list, "Key", this->DynamicLists[i].Key);
 			InsertChild(list, "FailedUpdate", this->DynamicLists[i].FailedUpdate);
+            InsertChild(list, "CacheByKey", this->DynamicLists[i].CacheByKey);
 
 			TiXmlElement *lastupdate=InsertChild(list, "LastUpdate");
 			if(this->DynamicLists[i].LastUpdate) {

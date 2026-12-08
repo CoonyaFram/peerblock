@@ -59,7 +59,7 @@ public:
 
 	void setpolicy(std::shared_ptr<const rules::Index> index);
     std::shared_ptr<const rules::Index> currentPolicy() const;
-	void setranges(const p2p::list &ranges, bool block);
+	void setUpdateAddresses(const p2p::list &ranges);
 
 	void setdestinationports(const std::set<USHORT> &ports);
 	void setsourceports(const std::set<USHORT> &ports);
@@ -84,7 +84,7 @@ private:
 
 	HANDLE m_thread, m_exitevt, m_readevt;
 
-	std::vector<wchar_t> m_blocklabels, m_allowlabels;
+	std::vector<wchar_t> m_allowlabels;
 	unsigned int m_blocklabelsid, m_allowlabelsid;
     std::shared_ptr<const rules::Index> m_policy;
     struct Retired { std::uint64_t until; unsigned generation; std::shared_ptr<const rules::Index> index; };

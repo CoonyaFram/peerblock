@@ -59,11 +59,14 @@ struct DynamicList : List {
 	time_t LastUpdate;
 	time_t LastDownload;
 	bool FailedUpdate;
+    bool CacheByKey = true;
 
 	DynamicList() : LastUpdate(0),LastDownload(0),FailedUpdate(false) {}
 
 	path File() const;
 	path TempFile() const;
+    path DownloadFile() const;
+    path LegacyFile() const;
 
 	path Path() const { return File(); }
 
