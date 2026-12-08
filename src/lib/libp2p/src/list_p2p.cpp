@@ -72,7 +72,8 @@ bool span(const string &field, unsigned &first, unsigned &last) {
 
 bool parseRow(string &line, unsigned &first, unsigned &last, string &name, bool &emit, bool &legacy) {
     // ipset save is parsed as data. Only IPv4 address sets and positive entries are meaningful here.
-    if (line.compare(0, 7, "create ") == 0 || line.compare(0, 4, "add ") == 0) {
+    if ((line.compare(0, 6, "create") == 0 && line.size() > 6 && (line[6] == ' ' || line[6] == '\t')) ||
+        (line.compare(0, 3, "add") == 0 && line.size() > 3 && (line[3] == ' ' || line[3] == '\t'))) {
         istringstream fields(line);
         string cmd, set, value, option, arg;
         if (!(fields >> cmd >> set >> value)) return false;
@@ -80,6 +81,7 @@ bool parseRow(string &line, unsigned &first, unsigned &last, string &name, bool 
             emit = false;
             if (value != "hash:net" && value != "hash:ip") return false;
             while (fields >> option) {
+                if (option.front() == '#') break;
                 if (option == "comment" || option == "counters") continue;
                 if (!(fields >> arg)) return false;
                 if (option == "family") { if (arg != "inet") return false; }
@@ -91,6 +93,7 @@ bool parseRow(string &line, unsigned &first, unsigned &last, string &name, bool 
         if (!span(value, first, last)) return false;
         name = set;
         while (fields >> option) {
+            if (option.front() == '#') break;
             if (option == "comment") {
                 fields >> ws;
                 if (fields.get() != '"') return false;

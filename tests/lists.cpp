@@ -14,8 +14,8 @@ int main(int argc, char **argv)
     }
     std::istringstream mixed("\xef\xbb\xbf# source\r\n\n192.0.2.9\n192.0.2.19/28 # subnet\n"
                              "192.0.2.33 - 192.0.2.41\n192.000.002.042 - 192.000.002.044 , 000 , DAT label\n"
-                             "192.0.2.1 - 192.0.2.9,127,skip\ncreate example hash:net family inet maxelem 100\n"
-                             "add example 198.51.100.7/31 packets 1 bytes 90 comment \"two addresses\"\n"
+                             "192.0.2.1 - 192.0.2.9,127,skip\ncreate\texample hash:net family inet maxelem 100 # source\n"
+                             "add\texample 198.51.100.7/31 packets 1 bytes 90 comment \"two addresses\" # update\n"
                              "legacy:with:colon:203.0.113.1-203.0.113.1\n0.0.0.1/0\n255.255.255.255/32\n");
     p2p::list parsed(mixed);
     CHECK(parsed.size() == 8);

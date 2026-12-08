@@ -118,7 +118,8 @@ static void EditList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
                         l->Key = NewListKey();
                         l->CacheByKey = true;
                         l->LastUpdate = l->LastDownload = 0;
-                        g_ret|=LISTS_NEEDRELOAD;
+                        l->FailedUpdate = false;
+                        g_ret |= LISTS_NEEDRELOAD | LISTS_NEEDUPDATE;
 					}
 				}
 				else {
@@ -126,7 +127,7 @@ static void EditList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 					*list=l=new DynamicList;
 					l->Url=url;
 
-					g_ret|=LISTS_NEEDRELOAD;
+					g_ret |= LISTS_NEEDRELOAD | LISTS_NEEDUPDATE;
 				}
 
 			}

@@ -86,6 +86,8 @@ static void Lists_OnClose(HWND hwnd)
 		if(l->Enabled!=checked)
 		{
 			l->Enabled=checked;
+            if (const auto *feed = dynamic_cast<const DynamicList*>(l))
+                if (checked && !path::exists(feed->File())) g_ret |= LISTS_NEEDUPDATE;
 			g_ret|=LISTS_NEEDRELOAD;
 		}
 	}
@@ -284,7 +286,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 					break;
 				}
 
-				if (const auto *d = DefaultFor(s)) {
+				if (const auto *d = dynamic_cast<DynamicList*>(l) ? DefaultFor(s) : nullptr) {
                     auto *item = ConfiguredDefault(*d);
                     if (!item) {
                         g_deflists.push_back(*static_cast<DynamicList*>(l));
@@ -536,6 +538,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 					lvi.lParam=(LPARAM)sl;
 					lvi.pszText=(LPTSTR)fs.c_str();
 					ListView_SetItem(list, &lvi);
+                    ListView_SetItemText(list, lvi.iItem, 3, const_cast<wchar_t*>(L"Local file"));
 
 					g_ret|=LISTS_NEEDRELOAD;
 				}
