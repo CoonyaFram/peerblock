@@ -106,6 +106,8 @@ extern "C" {
 
 #include <filter.h>
 #include "win32_error.h"
+#include "tracelog.h"
+extern TraceLog g_tlog;
 #include "driver.h"
 #if _WIN32_WINNT >= 0x0600
 #include "pbfilter_wfp.h"
@@ -121,7 +123,6 @@ extern "C" {
 #include "zipfile.h"
 #include "pathx.hpp"
 #include "threadx.hpp"
-#include "tracelog.h"
 #include "preseturls.h"
 #include "threaded_sqlite3x.hpp"
 
