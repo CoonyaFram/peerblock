@@ -133,19 +133,15 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE, LPTSTR, int nCmdShow)
 	hPeerBlockInstance = hInstance;
 
 	// If PeerBlock is already running, bring it to the forefront and exit this new instance.
-	HANDLE pbmutex = OpenMutex(MUTEX_ALL_ACCESS, FALSE, g_pbmutex_name);
-	if (pbmutex)
-	{
-		UINT msg = RegisterWindowMessage(_T("PeerBlockSetVisible"));
-		if (msg) {
-            SendNotifyMessage(HWND_BROADCAST, msg, 0, TRUE);
-        }
-		CloseHandle(pbmutex);
-		return 0;
-	}
-	else
-        CreateMutex(NULL, FALSE, g_pbmutex_name);
-
+    using MutexHandle = std::unique_ptr<void, decltype(&CloseHandle)>;
+    MutexHandle pbmutex(CreateMutex(NULL, FALSE, g_pbmutex_name), &CloseHandle);
+    DWORD mutexStatus = GetLastError();
+    if (!pbmutex) return static_cast<int>(mutexStatus);
+    if (mutexStatus == ERROR_ALREADY_EXISTS) {
+        UINT msg = RegisterWindowMessage(_T("PeerBlockSetVisible"));
+        if (msg) SendNotifyMessage(HWND_BROADCAST, msg, 0, TRUE);
+        return 0;
+    }
 
 	path pathLog = path::base_dir()/L"peerblock.log";	// TODO: This should be a config-string!
 	g_tlog.SetLogfile(pathLog.c_str());
@@ -173,20 +169,16 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE, LPTSTR, int nCmdShow)
 	TRACES("User running as Admin");
 
 	// If PeerGuardian2 is already running, warn the user and then exit.
-	HANDLE pgmutex = OpenMutex(MUTEX_ALL_ACCESS, FALSE, g_pgmutex_name);
-	if (pgmutex)
-	{
-		TRACEW("PeerGuardian already running!  Warning user and exiting.");
-		MessageBox(NULL, IDS_PGALREADYRUNNINGTEXT, IDS_PGALREADYRUNNING, MB_ICONWARNING|MB_OK);
-		CloseHandle(pgmutex);
-		return 0;
-	}
-	else
-        CreateMutex(NULL, FALSE, g_pgmutex_name);
+    MutexHandle pgmutex(CreateMutex(NULL, FALSE, g_pgmutex_name), &CloseHandle);
+    mutexStatus = GetLastError();
+    if (!pgmutex) return static_cast<int>(mutexStatus);
+    if (mutexStatus == ERROR_ALREADY_EXISTS) {
+        MessageBox(NULL, IDS_PGALREADYRUNNINGTEXT, IDS_PGALREADYRUNNING, MB_ICONWARNING|MB_OK);
+        return 0;
+    }
 
-	TRACES("Created program mutex");
-
-	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    const HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (FAILED(com)) return static_cast<int>(com);
 
 	{
 		INITCOMMONCONTROLSEX icx={0};
@@ -200,22 +192,13 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE, LPTSTR, int nCmdShow)
 	RegisterColorPicker(hInstance);
 	TRACES("Registered color picker");
 
-	{
-		WSADATA data;
-		WSAStartup(WINSOCK_VERSION, &data);
-	}
-	TRACES("Initialized winsock");
-
-	SetUnhandledExceptionFilter( PeerblockExceptionFilter );
-	BOOL bRet = PreventSetUnhandledExceptionFilter();
-	if (bRet)
-	{
-		TRACES("Successfully PreventSetUnhandledExceptionFilter()");
-	}
-	else
-	{
-		TRACEW("Could NOT PreventSetUnhandledExceptionFilter()");
-	}
+    WSADATA data;
+    int winsock = WSAStartup(WINSOCK_VERSION, &data);
+    if (winsock) {
+        CoUninitialize();
+        return winsock;
+    }
+    InstallCrashHandler();
 
 	try
 	{
@@ -224,18 +207,17 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE, LPTSTR, int nCmdShow)
 		HWND hwnd=CreateDialog(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_MAIN), NULL, Main_DlgProc);
 		TRACES("Created main UI window");
 
-		// Save copy of peerblock.conf as "last known good" peerblock.conf.bak
-		g_config.Save(_T("peerblock.conf.bak"));
-
-		// Set main window caption to version-string from versioninfo.h
-		TCHAR * chBuf;
-		chBuf = (TCHAR *)malloc(256 * sizeof(*chBuf));
-		swprintf_s(chBuf, 256, L"%S", PB_BLDSTR);
-		SetWindowText(hwnd, chBuf);
-		free(chBuf);
+        MSG msg = {};
+        if (IsWindow(hwnd)) {
+            g_config.Save(_T("peerblock.conf.bak"));
+            TCHAR caption[256];
+            swprintf_s(caption, _countof(caption), L"%S", PB_BLDSTR);
+            SetWindowText(hwnd, caption);
+        } else if (!PeekMessage(&msg, NULL, WM_QUIT, WM_QUIT, PM_NOREMOVE)) {
+            throw std::runtime_error("Unable to create the PeerBlock window");
+        }
 
 		TRACES("Starting message-loop");
-		MSG msg = {};
 		BOOL result;
 		while((result = GetMessage(&msg, NULL, 0, 0)) > 0)
 		{
@@ -258,6 +240,8 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE, LPTSTR, int nCmdShow)
 
 
 	Shutdown();
+	WSACleanup();
+	CoUninitialize();
 
 	TRACES("PeerBlock is now exiting, due to user request.  Have a nice day!");
 	return exitCode;

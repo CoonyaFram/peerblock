@@ -29,6 +29,7 @@
 using namespace std;
 using namespace sqlite3x;
 
+static bool mainInitialized;
 static UINT WM_TRAY_CREATED;
 static UINT WM_PB_VISIBLE;
 static UINT WM_PB_LOADLISTS;
@@ -251,9 +252,6 @@ void Shutdown()
 		g_filter.reset();
 	}
 
-	TRACES("[mainproc] [Shutdown]    Shutting down winsock");
-	WSACleanup();
-
 	TRACES("[mainproc] [Shutdown]    Finished shutting down PeerBlock.");
 
 } // End of Shutdown()
@@ -388,7 +386,8 @@ static void Main_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 static void Main_OnDestroy(HWND hwnd)
 {
 	TRACEI("[mainproc] [Main_OnDestroy]    destroying main window");
-	{
+	if (mainInitialized) {
+        mainInitialized = false;
 		TRACEI("[mainproc] [Main_OnDestroy]    writing config out to disk");
 		try {
 			g_config.Save();
@@ -498,7 +497,7 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 		TRACEC("[mainproc] [Main_OnInitDialog]    Exception trying to load config!");
 		ExceptionBox(hwnd, ex, __FILE__, __LINE__);
 		DestroyWindow(hwnd);
-		PostQuitMessage(0);
+		PostQuitMessage(EXIT_FAILURE);
 		return FALSE;
 	}
 
@@ -514,7 +513,7 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	{
 		PeerBlockExceptionBox(NULL, ex);
 		DestroyWindow(hwnd);
-		PostQuitMessage(0);
+		PostQuitMessage(EXIT_FAILURE);
 		return FALSE;
 	}
 	catch(win32_error &ex)
@@ -544,7 +543,7 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 		MessageBox(hwnd, text, IDS_DRIVERERR, MB_ICONERROR|MB_OK);
 
 		DestroyWindow(hwnd);
-		PostQuitMessage(0);
+		PostQuitMessage(EXIT_FAILURE);
 		return FALSE;
 	}
 
@@ -659,15 +658,8 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 
 		LoadLists(hwnd);
 	}
-	else if(g_filter) // HACK: This should allow us to block at startup, even if we don't update
-	{
-		TRACEI("[mainproc] [Main_OnInitDialog]    not updating at startup");
-		p2p::list allow;
-		allow.insert(p2p::range(L"Auto-allow hack", 0, 0));
-		allow.optimize(true);
-		g_filter->setranges(allow, false);
-	}
 
+    mainInitialized = true;
 	return FALSE;
 }
 
@@ -1124,12 +1116,12 @@ INT_PTR CALLBACK Main_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 	}
 	catch(exception &ex) {
 		UncaughtExceptionBox(hwnd, ex, __FILE__, __LINE__);
-		PostQuitMessage(0);
+		PostQuitMessage(EXIT_FAILURE);
 		return 0;
 	}
 	catch(...) {
 		UncaughtExceptionBox(hwnd, __FILE__, __LINE__);
-		PostQuitMessage(0);
+		PostQuitMessage(EXIT_FAILURE);
 		return 0;
 	}
 }

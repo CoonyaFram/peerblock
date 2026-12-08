@@ -21,6 +21,7 @@
 */
 
 #include "stdafx.h"
+#include <io.h>
 #include "resource.h"
 #include "versioninfo.h"
 #include "rpc.h"
@@ -355,77 +356,6 @@ static void InsertAttribute(TiXmlElement *root, PortRange pr) {
 
 //================================================================================================
 //
-//  LoadFile()
-//
-//    - Called by Configuration::Load()
-//
-/// <summary>
-///   Attempts to load the specified config-file.  Returns true if successful, false if not
-/// </summary>
-//
-bool Configuration::LoadFile(const TCHAR *file, HANDLE *fp, HANDLE *map, const void **view)
-{
-		TCHAR chBuf[256];
-		_stprintf_s(chBuf, _countof(chBuf), _T("[Configuration] [LoadFile]    loading file:[%s]"), file);
-		g_tlog.LogMessage(chBuf, TRACELOG_LEVEL_INFO);
-
-		*fp=CreateFile(file, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-		if(*fp==INVALID_HANDLE_VALUE)
-		{
-			TRACEERR("[Configuration] [LoadFile]", L"Can't open file", GetLastError());
-			return false;
-		}
-
-		// Attempting to access a 0-byte file causes "The volume for a file has been externally
-		// altered so that the opened file is no longer valid." errors, both here and when trying
-		// to save the .conf file later on.
-		DWORD size=0;
-		size=GetFileSize(*fp, NULL);
-		if (size == 0)
-		{
-			TRACEW("[Configuration] [LoadFile]    0 byte conf file");
-			CloseHandle(*fp);
-			*fp = 0;
-			return false;
-		}
-		else if (size == INVALID_FILE_SIZE)
-		{
-			TRACEERR("[Configuration] [LoadFile]", L"Can't get file size", GetLastError());
-			CloseHandle(*fp);
-			*fp = 0;
-			return false;
-		}
-		else
-		{
-			tstring strBuf = boost::str(tformat(_T("[Configuration] [LoadFile]    about to memory-map file - size: [%1%]")) % size );
-			TRACEBUFI(strBuf);
-		}
-
-		*map=CreateFileMapping(*fp, NULL, PAGE_READONLY, 0, 0, NULL);
-		if(*map==NULL)
-		{
-			TRACEERR("[Configuration] [LoadFile]", L"Can't create file map", GetLastError());
-			return false;
-		}
-
-		*view=MapViewOfFile(*map, FILE_MAP_READ, 0, 0, 0);
-		if(*view==NULL)
-		{
-			TRACEERR("[Configuration] [LoadFile]", L"Can't map view of file", GetLastError());
-			return false;
-		}
-
-		_stprintf_s(chBuf, _countof(chBuf), _T("[Configuration] [LoadFile]    Successfully loaded file:[%s]"), file);
-		g_tlog.LogMessage(chBuf, TRACELOG_LEVEL_SUCCESS);
-
-		return true;
-
-}; // End of LoadFile()
-
-
-
-//================================================================================================
-//
 //  Load()
 //
 //    - Called by Main_OnInitDialog()
@@ -456,47 +386,20 @@ bool Configuration::Load()
 	bool loaded = false;
     bool isDirty = false;
 
-	for(vector<path>::iterator itr = files.begin(); itr != files.end() && !loaded; ++itr)
-	{
-		{
-			HANDLE fp = NULL;
-			HANDLE map = NULL;
-			const void *view = NULL;
-			if (!LoadFile((*itr).file_str().c_str(), &fp, &map, &view))	// first try to find a PeerBlock file
-			{
-				tstring strBuf = boost::str(tformat(_T("[Configuration] [Load]    WARNING:  Unable to load configuration file [%1%]")) %
-					(*itr).file_str().c_str() );
-				TRACEBUFW(strBuf);
-				continue;
-			}
-
-			tstring strBuf = boost::str(tformat(_T("[Configuration] [Load]    Loaded configuration file [%1%]")) %
-				(*itr).file_str().c_str() );
-			TRACEBUFI(strBuf);
-
-			boost::shared_ptr<void> fp_safe(fp, CloseHandle);
-			boost::shared_ptr<void> map_safe(map, CloseHandle);
-			boost::shared_ptr<const void> view_safe(view, UnmapViewOfFile);
-
-			doc.Parse((const char*)view);
-
-			if(doc.Error())
-			{
-				TRACEE("[Configuration] [Load]  * ERROR:  Can't parse xml document");
-				tstring strBuf = boost::str(tformat(_T("[Configuration] [Load]  * - Error: [%1%] (\"%2%\") at row:[%3%] col:[%4%]")) %
-					doc.ErrorId() % doc.ErrorDesc() % doc.ErrorRow() % doc.ErrorCol() );
-				TRACEBUFE(strBuf);
-
-				// copy over to .failed
-				path failedFile;
-				failedFile = itr->file_str();
-				failedFile = failedFile.file_str() + L".failed";
-				path::copy(*itr, failedFile, true);
-				strBuf = boost::str(tformat(_T("[Configuration] [Load]    - Copied failed-parsing config-file to: [%1%]")) % failedFile.file_str() );
-				TRACEBUFE(strBuf);
-				continue;
-			}
-		}
+    for (auto itr = files.begin(); itr != files.end() && !loaded; ++itr) {
+        const tstring filename = itr->file_str();
+        std::unique_ptr<FILE, decltype(&fclose)> file(_tfopen(filename.c_str(), _T("rb")), &fclose);
+        if (!file) continue;
+        bool parsed = doc.LoadFile(file.get());
+        file.reset();
+        const TiXmlElement *root = parsed ? doc.RootElement() : NULL;
+        if (!root || (strcmp(root->Value(), "PeerGuardian2") && strcmp(root->Value(), "PeerBlock"))) {
+            TRACEBUFW(boost::str(tformat(_T("[Configuration] Invalid configuration: %1%")) % filename));
+            // Preserve the input while trying the last-known-good configuration.
+            if (!CopyFile(filename.c_str(), (filename + _T(".failed")).c_str(), FALSE))
+                TRACEERR("[Configuration]", L"Copying invalid configuration for recovery", GetLastError());
+            continue;
+        }
 
 		if (*itr == pb)
 		{
@@ -506,7 +409,7 @@ bool Configuration::Load()
 		{
 			TRACEW("[Configuration] [Load]    using last-known-good configuration file");
 			MessageBox(NULL, IDS_CONFERRTEXT, IDS_CONFERR, MB_ICONWARNING|MB_OK);
-			g_config.Save(_T("peerblock.conf"));	// save restored config to regular file
+			isDirty = true;
 		}
 		else if (*itr == pg2)
 		{
@@ -531,12 +434,6 @@ bool Configuration::Load()
 	TRACEI("[Configuration] [Load]    parsing config root element");
 
 	const TiXmlElement *root=doc.RootElement();
-	if(!root || (strcmp(root->Value(), "PeerGuardian2") && strcmp(root->Value(), "PeerBlock")))
-	{
-		TRACEI("[Configuration] [Load]    ERROR:  Not a valid configuration file!");
-		return false;
-	}
-
 	TRACEI("[Configuration] [Load]    parsing config settings element");
 	if(const TiXmlElement *settings=root->FirstChildElement("Settings")) {
 		GetChild(settings, "Block", this->Block);
@@ -869,6 +766,8 @@ static bool RectValid(const RECT &rc) {
 void Configuration::Save(const TCHAR * _filename)
 {
 	TRACEI("[Configuration] [Save]  > Entering routine.");
+    static ::mutex writer;
+    ::mutex::scoped_lock guard(writer);
 
 	if (TempAllowingHttpShort || TempAllowingHttpLong)
 		SetBlockHttp(this->PortSet.AllowHttp);	// make sure we don't accidentally startup allowed
@@ -1114,19 +1013,16 @@ void Configuration::Save(const TCHAR * _filename)
 	// First save to a temp-file
 	std::wstring tempfile = _filename;
 	tempfile += L".tmp";
-	FILE *fp=_tfopen((path::base_dir()/tempfile.c_str()).file_str().c_str(), _T("w"));
-	if(!fp)
-	{
-		TRACEERR("[Configuration] [Save]", L"Can't open file", GetLastError());
-		throw runtime_error("unable to save configuration");
-	}
-	{
-		boost::shared_ptr<void> ptr(fp, fclose);
-		doc.Print(fp);
-	}
+    const path temporary = path::base_dir()/tempfile.c_str();
+    std::unique_ptr<FILE, decltype(&fclose)> fp(_tfopen(temporary.c_str(), _T("wb")), &fclose);
+    if (!fp) throw runtime_error("Unable to open temporary configuration");
+    const bool written = doc.SaveFile(fp.get()) && fflush(fp.get()) == 0 && _commit(_fileno(fp.get())) == 0;
+    const int closed = fclose(fp.release());
+    if (!written || closed != 0)
+        throw runtime_error("Unable to write the configuration. The previous file was preserved.");
 
 	// Now, only after that's done should we overwrite the original
-	path::move((path::base_dir()/tempfile.c_str()), (path::base_dir()/_filename), true);
+	path::move(temporary, path::base_dir()/_filename, true);
 
 	TRACEI("[Configuration] [Save]  < Leaving routine.");
 

@@ -220,7 +220,6 @@ struct Configuration {
 
 	bool Load();
 	void Save(const TCHAR *filename = _T("peerblock.conf"));
-	bool LoadFile(const TCHAR *file, HANDLE *fp, HANDLE *map, const void **view);
     bool EnsureUniqueId();
 };
 
