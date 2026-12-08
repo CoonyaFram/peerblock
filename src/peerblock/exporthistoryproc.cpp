@@ -48,9 +48,6 @@ class ExportFuncs {
 private:
 	HWND hwnd;
 	ofstream fs;
-	boost::shared_ptr<sqlite3_command> cmd;
-	sqlite3_reader reader;
-	sqlite3_lock lock;
 
 	static void FormatIp(ostream &os, unsigned int ip, unsigned short port) {
 		const unsigned char *bytes=reinterpret_cast<const unsigned char*>(&ip);
@@ -60,20 +57,16 @@ private:
 	}
 
 public:
-	ExportFuncs(HWND hwnd) : hwnd(hwnd),lock(g_con, false, false) {
+	ExportFuncs(HWND hwnd) : hwnd(hwnd) {
 		path p=GetDlgItemText(hwnd, IDC_FILE);
 		if(!p.has_root()) p=path::base_dir()/p;
 
 		fs.open(TSTRING_MBS(p.file_str()).c_str());
 	}
-	~ExportFuncs() {
-		reader.close();
-		cmd=boost::shared_ptr<sqlite3_command>();
-	}
 
 	bool IsOpen() const { return fs.is_open(); }
 
-	int Init() {
+	void Run(const LoadingProgress &progress) {
 		string query, cquery;
 		{
 			ostringstream ss, css;
@@ -160,60 +153,40 @@ public:
 			cquery=css.str();
 		}
 
-		int ret;
+        sqlite3_lock lock(g_con);
+        int total = g_con.executeint(cquery);
+        sqlite3_command cmd(g_con, query);
+        auto reader = cmd.executereader();
+        for (size_t done = 0; progress(done, total) && reader.read(); ++done) {
+			string name=reader.getstring(1);
+			if(name=="n/a") name.clear();
 
-		try {
-			lock.enter();
-			ret=g_con.executeint(cquery);
-			cmd=boost::shared_ptr<sqlite3_command>(new sqlite3_command(g_con, query));
-			reader=cmd->executereader();
-		}
-		catch(exception &ex) {
-			ExceptionBox(hwnd, ex, __FILE__, __LINE__);
-			return 0;
-		}
-
-		return ret;
-	}
-
-	bool Process() {
-		try {
-			if(reader.read()) {
-				string name=reader.getstring(1);
-				if(name=="n/a") name.clear();
-
-				const char *protocol;
-				switch(reader.getint(6)) {
-					case IPPROTO_ICMP: protocol="ICMP"; break;
-					case IPPROTO_IGMP: protocol="IGMP"; break;
-					case IPPROTO_GGP: protocol="Gateway^2"; break;
-					case IPPROTO_TCP: protocol="TCP"; break;
-					case IPPROTO_PUP: protocol="PUP"; break;
-					case IPPROTO_UDP: protocol="UDP"; break;
-					case IPPROTO_IDP: protocol="XNS IDP"; break;
-					case IPPROTO_ND: protocol="NetDisk"; break;
-					default: protocol="Unknown"; break;
-				}
-
-				fs << reader.getstring(0) << ';'
-					<< name << ';';
-
-				FormatIp(fs, (unsigned int)reader.getint(2), (unsigned short)reader.getint(3));
-				fs << ';';
-
-				FormatIp(fs, (unsigned int)reader.getint(4), (unsigned short)reader.getint(5));
-				fs << ';'
-					<< protocol << ';'
-					<< (reader.getint(7)?"Blocked":"Allowed") << endl;
-
-				return true;
+			const char *protocol;
+			switch(reader.getint(6)) {
+				case IPPROTO_ICMP: protocol="ICMP"; break;
+				case IPPROTO_IGMP: protocol="IGMP"; break;
+				case IPPROTO_GGP: protocol="Gateway^2"; break;
+				case IPPROTO_TCP: protocol="TCP"; break;
+				case IPPROTO_PUP: protocol="PUP"; break;
+				case IPPROTO_UDP: protocol="UDP"; break;
+				case IPPROTO_IDP: protocol="XNS IDP"; break;
+				case IPPROTO_ND: protocol="NetDisk"; break;
+				default: protocol="Unknown"; break;
 			}
-			else return false;
-		}
-		catch(exception &ex) {
-			ExceptionBox(hwnd, ex, __FILE__, __LINE__);
-			return false;
-		}
+
+			fs << reader.getstring(0) << ';'
+				<< name << ';';
+
+			FormatIp(fs, (unsigned int)reader.getint(2), (unsigned short)reader.getint(3));
+			fs << ';';
+
+			FormatIp(fs, (unsigned int)reader.getint(4), (unsigned short)reader.getint(5));
+			fs << ';'
+				<< protocol << ';'
+				<< (reader.getint(7)?"Blocked":"Allowed") << endl;
+
+        }
+        if (!fs) throw std::runtime_error("Could not write the history export");
 	}
 };
 
@@ -260,10 +233,11 @@ static void ExportHistory_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNo
 					LoadingData data;
 
 					data.Title=str.c_str();
-					data.InitFunc=boost::bind(&ExportFuncs::Init, &funcs);
-					data.ProcessFunc=boost::bind(&ExportFuncs::Process, &funcs);
+                    data.Run = [&](const LoadingProgress &progress) { funcs.Run(progress); };
 
-					DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LOADING), hwnd, Loading_DlgProc, (LPARAM)&data);
+					auto completed = DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LOADING), hwnd, Loading_DlgProc, (LPARAM)&data);
+                    if (data.Error) std::rethrow_exception(data.Error);
+                    if (completed != 0 || !data.Completed) return;
 
 					EndDialog(hwnd, IDOK);
 				}

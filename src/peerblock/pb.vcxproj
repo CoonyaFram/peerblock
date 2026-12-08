@@ -318,7 +318,7 @@
     <ClCompile Include="listsproc.cpp" />
     <ClCompile Include="listupdateerrorwin.cpp" />
     <ClCompile Include="listurls.cpp" />
-    <ClCompile Include="loadingproc.cpp" />
+    <ClCompile Include="loadingproc.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="logproc.cpp" />
     <ClCompile Include="mainproc.cpp" />
     <ClCompile Include="messagebox.cpp" />

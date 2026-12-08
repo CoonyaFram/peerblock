@@ -188,12 +188,16 @@ static void ApplyCurrentLists(HWND parent) {
         LoadingData data;
         tstring title = LoadString(IDS_GENCACHE);
         data.Title = title.c_str();
-        data.InitFunc = [&]() { return static_cast<int>(inputs.size()+1); };
-        data.ProcessFunc = process;
-        if (DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LOADING), progressOwner,
-                           Loading_DlgProc, reinterpret_cast<LPARAM>(&data)) != 0)
+        data.Run = [&](const LoadingProgress &progress) {
+            while (progress(step, inputs.size()+1) && process()) {}
+        };
+        auto result = DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LOADING), progressOwner,
+                                     Loading_DlgProc, reinterpret_cast<LPARAM>(&data));
+        if (data.Error) std::rethrow_exception(data.Error);
+        if (result != 0 || !data.Completed)
             throw std::runtime_error("Unable to finish loading IP lists; previous policy retained");
     } else while (process()) {}
+    if (!g_filter) throw std::runtime_error("The filter has stopped");
     g_filter->setpolicy(next);
     SendMessage(g_tabs[0].Tab, WM_LOG_RANGES, 0, 0);
     if (missing && parent) MessageBox(parent, IDS_NEEDUPDATETEXT, IDS_NEEDUPDATE, MB_ICONWARNING|MB_OK);
@@ -219,7 +223,7 @@ void LoadLists(HWND parent, bool requireSuccess) {
             lock.lock();
             loading = false;
             lock.unlock();
-            if (requireSuccess || !g_filter->currentPolicy()) throw;
+            if (requireSuccess || !g_filter || !g_filter->currentPolicy()) throw;
             ExceptionBox(parent, ex, __FILE__, __LINE__);
             return;
         } catch (...) {
