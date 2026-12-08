@@ -749,7 +749,7 @@ public:
 											try
 											{
 												// Verify that list is useful
-												if (feeds::Install(data->tempfile.file_str(), data->list->DownloadFile().file_str()))
+												if (feeds::Install(data->tempfile.file_str(), data->list->DownloadFile().file_str(), feeds::HttpGzip(msg->easy_handle)))
 												{
 													// Overwrite old list-file
 													TRACES("[UpdateThread] [_Process]    Verified newly downloaded list, so overwriting old list");

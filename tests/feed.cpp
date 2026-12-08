@@ -29,7 +29,7 @@ int main(int argc, char **argv) {
             std::cerr << curl_easy_strerror(error) << "\n"; return 1;
         }
         if (code == 200) {
-            if (!feeds::Install(staged, dest)) return 1;
+            if (!feeds::Install(staged, dest, feeds::HttpGzip(easy.get()))) return 1;
         } else if (code != 304) return 1;
         p2p::list list;
         feeds::Read(dest, list);

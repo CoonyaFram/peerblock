@@ -31,5 +31,5 @@ using Path = std::string;
 #endif
 constexpr size_t MaxBytes = 128u * 1024 * 1024;
 void Read(const Path &file, p2p::list &destination);
-bool Install(const Path &staged, const Path &destination);
+bool Install(const Path &staged, const Path &destination, bool httpGzip);
 }

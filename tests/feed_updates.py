@@ -31,7 +31,9 @@ class Distribution(BaseHTTPRequestHandler):
     def do_GET(self):
         routes = {"/ipset": ROWS, "/gzip": gzip.compress(ROWS), "/zip": archive(False),
                   "/members": gzip.compress(ROWS) + gzip.compress(ROWS), "/7z": SEVEN, "/bad-zip": archive(True), "/truncated-gzip": gzip.compress(ROWS)[:-5],
-                  "/bad": ROWS+b"example.invalid\n", "/empty": b"# nothing\n", "/encoding": gzip.compress(ROWS)}
+                  "/bad": ROWS+b"example.invalid\n", "/empty": b"# nothing\n", "/encoding": gzip.compress(ROWS),
+                  "/encoded-zip": gzip.compress(archive(False)), "/encoded-gzip": gzip.compress(gzip.compress(ROWS)),
+                  "/truncated-encoding": gzip.compress(ROWS)[:-5], "/bad-encoding": ROWS, "/wrong-gzip": ROWS}
         if self.path in ("/redirect", "/loop", "/downgrade"):
             self.send_response(302)
             self.send_header("Location", {"/redirect": "/encoding", "/loop": "/loop", "/downgrade": self.server.clear_url+"/ipset"}[self.path])
@@ -41,8 +43,10 @@ class Distribution(BaseHTTPRequestHandler):
             data = routes.get(self.path, ROWS)
             self.send_response(200)
             self.send_header("Content-Length", str(len(data) + (100 if self.path == "/partial" else 0)))
-            if self.path == "/encoding":
+            if self.path in ("/encoding", "/encoded-zip", "/encoded-gzip", "/truncated-encoding", "/wrong-gzip"):
                 self.send_header("Content-Encoding", "gzip")
+            elif self.path == "/bad-encoding":
+                self.send_header("Content-Encoding", "unknown")
             self.end_headers()
             self.wfile.write(data)
             return
@@ -83,11 +87,13 @@ def main(exe, work):
         check(https.replace("localhost", "127.0.0.1")+"/ipset", trusted=True, success=False)
         check(https+"/downgrade", trusted=True, success=False)
         check(http+"/gzip")
+        check(http+"/encoded-gzip")
+        check(http+"/encoded-zip", 3)
         check(http+"/members", 4)
         check(http+"/7z")
         check(http+"/zip", 3)
         check(http+"/unchanged", 3)
-        for failure in ("bad", "bad-zip", "truncated-gzip", "empty", "404", "partial", "loop"):
+        for failure in ("bad", "bad-zip", "truncated-gzip", "truncated-encoding", "bad-encoding", "wrong-gzip", "empty", "404", "partial", "loop"):
             check(http+"/"+failure, success=False)
         check(https+"/ipset", trusted=True)
     finally:

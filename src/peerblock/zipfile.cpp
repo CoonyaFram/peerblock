@@ -71,11 +71,11 @@ template<class String> static bool Metadata(const String &name) {
            leaf == "license" || leaf.compare(0,8,"license.") == 0 || leaf == "copying";
 }
 
-static void Gzip(std::istream &input, p2p::list &rows) {
+template<class Write> static void InflateGzip(std::istream &input, Write write) {
     z_stream stream{};
     if (inflateInit2(&stream, MAX_WBITS + 16) != Z_OK) throw runtime_error("Cannot initialize gzip decoder");
     std::unique_ptr<z_stream, decltype(&inflateEnd)> cleanup(&stream, &inflateEnd);
-    vector<char> bytes;
+    size_t total = 0;
     Bytef compressed[32768], expanded[32768];
     bool complete = false;
     for (;;) {
@@ -96,9 +96,15 @@ static void Gzip(std::istream &input, p2p::list &rows) {
         if (status != Z_OK && status != Z_STREAM_END) throw runtime_error("Damaged gzip member");
         complete = status == Z_STREAM_END;
         const size_t n = sizeof(expanded) - stream.avail_out;
-        if (n > MaxBytes - bytes.size()) throw runtime_error("Expanded gzip exceeds list size limit");
-        bytes.insert(bytes.end(), expanded, expanded+n);
+        if (n > MaxBytes - total) throw runtime_error("Expanded gzip exceeds list size limit");
+        total += n;
+        if (n) write(reinterpret_cast<const char*>(expanded), n);
     }
+}
+
+static void Gzip(std::istream &input, p2p::list &rows) {
+    vector<char> bytes;
+    InflateGzip(input, [&](const char *p, size_t n) { bytes.insert(bytes.end(), p, p+n); });
     Parse(bytes.data(), bytes.size(), rows);
 }
 
@@ -227,16 +233,46 @@ void Read(const Path &file, p2p::list &destination) {
     destination.append(rows);
 }
 
-bool Install(const Path &staged, const Path &destination) {
+static void Replace(const Path &source, const Path &destination) {
+#ifdef _WIN32
+    if (!MoveFileExW(source.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+#else
+    if (std::rename(source.c_str(), destination.c_str()) != 0)
+#endif
+        throw runtime_error("Cannot replace list file");
+}
+
+static void DecodeHttpGzip(const Path &staged) {
+#ifdef _WIN32
+    const Path output = staged + L".decoded";
+#else
+    const Path output = staged + ".decoded";
+#endif
+    try {
+        {
+            std::ifstream input(staged.c_str(), std::ios::binary);
+            std::ofstream file(output.c_str(), std::ios::binary);
+            file.exceptions(std::ios::badbit | std::ios::failbit);
+            InflateGzip(input, [&](const char *p, size_t n) { file.write(p, static_cast<std::streamsize>(n)); });
+            file.close();
+        }
+        Replace(output, staged);
+    } catch (...) {
+#ifdef _WIN32
+        _wremove(output.c_str());
+#else
+        std::remove(output.c_str());
+#endif
+        throw;
+    }
+}
+
+bool Install(const Path &staged, const Path &destination, bool httpGzip) {
+    if (httpGzip) DecodeHttpGzip(staged);
     p2p::list rows;
     Read(staged, rows);
     if (!rows.size()) return false;
-#ifdef _WIN32
-    if (!MoveFileExW(staged.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
-#else
-    if (std::rename(staged.c_str(), destination.c_str()) != 0)
-#endif
-        throw runtime_error("Cannot replace the installed list");
+    Replace(staged, destination);
     return true;
 }
 }
