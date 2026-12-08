@@ -37,8 +37,8 @@ enum_callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM
 user.EnumWindows.argtypes = [enum_callback, wintypes.LPARAM]
 user.EnumChildWindows.argtypes = [wintypes.HWND, enum_callback, wintypes.LPARAM]
 user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-user.GetDlgItem.argtypes = [wintypes.HWND, ctypes.c_int]
-user.GetDlgItem.restype = wintypes.HWND
+user.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user.GetDlgCtrlID.argtypes = [wintypes.HWND]
 user.IsWindow.argtypes = [wintypes.HWND]
 user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -64,48 +64,52 @@ def process_windows(pid):
     return windows
 
 
-def dialog_text(hwnd):
-    labels = []
+def controls(hwnd):
+    items = []
 
     @enum_callback
     def visit(child, unused):
         buf = ctypes.create_unicode_buffer(2048)
+        name = ctypes.create_unicode_buffer(80)
+        user.GetClassNameW(child, name, len(name))
         copied = ctypes.c_size_t()
-        # WM_GETTEXT uses Windows' built-in cross-process marshalling for dialog controls.
-        if user.SendMessageTimeoutW(child, 0x000D, len(buf), ctypes.addressof(buf),
-                                    2, 500, ctypes.byref(copied)) and copied.value:
-            labels.append(buf.value)
+        user.SendMessageTimeoutW(child, 0x000D, len(buf), ctypes.addressof(buf), 2, 500, ctypes.byref(copied))
+        items.append((child, name.value, buf.value, user.GetDlgCtrlID(child)))
         return True
 
     user.EnumChildWindows(hwnd, visit, 0)
-    return " ".join(labels)
+    return items
+
+
+def dialog_text(hwnd):
+    return " ".join(item[2] for item in controls(hwnd))
 
 
 def dismiss(proc, title, expected):
     deadline = time.monotonic() + 30
     windows = {}
+    found = None
     while proc.poll() is None and time.monotonic() < deadline:
         windows = process_windows(proc.pid)
         hwnd = windows.get(title)
-        if hwnd and expected in dialog_text(hwnd):
-            button = user.GetDlgItem(hwnd, 1)
-            if not button:
-                raise RuntimeError(f"{title} has no OK button")
-            result = ctypes.c_size_t()
-            # Activate the actual OK control so the system dialog receives BN_CLICKED with its HWND.
-            user.SendMessageTimeoutW(button, 0x00F5, 0, 0, 2, 2000, ctypes.byref(result))  # BM_CLICK
-            for _ in range(20):
-                if not user.IsWindow(hwnd):
-                    return
-                time.sleep(0.05)
-            if not user.PostMessageW(hwnd, 0x0010, 0, 0):  # WM_CLOSE for an inactive desktop
-                raise ctypes.WinError(ctypes.get_last_error())
-            for _ in range(20):
-                if not user.IsWindow(hwnd):
-                    return
-                time.sleep(0.05)
+        if found and hwnd != found:
+            return
+        if hwnd:
+            items = controls(hwnd)
+            if expected in " ".join(item[2] for item in items):
+                found = hwnd
+                result = ctypes.c_size_t()
+                for button, name, label, control_id in items:
+                    if name.lower() == "button" and (label.replace("&", "").strip() == "OK" or control_id == 1):
+                        user.SendMessageTimeoutW(button, 0x00F5, 0, 0, 2, 1000, ctypes.byref(result))  # BM_CLICK
+                        break
+                if user.IsWindow(hwnd):
+                    user.SendMessageTimeoutW(hwnd, 0x0010, 0, 0, 2, 1000, ctypes.byref(result))  # WM_CLOSE
         time.sleep(0.1)
-    raise RuntimeError(f"Expected {title!r}. Windows {list(windows)}, exit {proc.poll()}")
+    if found and (proc.poll() is not None or not user.IsWindow(found)):
+        return
+    details = [(name, label[:120], identifier) for _, name, label, identifier in controls(found)] if found else []
+    raise RuntimeError(f"Expected {title!r}. Windows {list(windows)}, controls {details}, exit {proc.poll()}")
 
 
 def startup(exe, recovery):
