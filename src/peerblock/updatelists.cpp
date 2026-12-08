@@ -21,6 +21,7 @@
 */
 
 #include "stdafx.h"
+#include <boost/algorithm/string/predicate.hpp>
 #include "resource.h"
 #include "versioninfo.h"
 
@@ -157,6 +158,16 @@ private:
 		TRACEV("[UpdateThread] [preconnect_func]  < Leaving routine.");
 
 	} // End of preconnect_func()
+    static curl_socket_t OpenUpdateSocket(void *context, curlsocktype purpose, curl_sockaddr *address) {
+        if (purpose != CURLSOCKTYPE_IPCXN) return CURL_SOCKET_BAD;
+        try {
+            preconnect_func(context, &address->addr, address->addrlen);
+        } catch (const std::exception &) {
+            return CURL_SOCKET_BAD;
+        }
+        return socket(address->family, address->socktype, address->protocol);
+    }
+
 
 
 
@@ -327,7 +338,7 @@ public:
 				maxprogress=total*100.0;
 			}
 
-			curl_global_init(CURL_GLOBAL_WIN32);
+			curl_global_init(CURL_GLOBAL_DEFAULT);
 
 			CURLM *multi=curl_multi_init();
 
@@ -351,9 +362,9 @@ public:
 				if(site)
 				{
 					TRACEV("[UpdateThread] [_Process]    curl returned site, now setting options");
-					curl_easy_setopt(site, CURLOPT_PRECONNECT, preconnect_func);
-					curl_easy_setopt(site, CURLOPT_PRECONNECTDATA, &allowed);
-					curl_easy_setopt(site, CURLOPT_FOLLOWLOCATION, 1);
+					curl_easy_setopt(site, CURLOPT_OPENSOCKETFUNCTION, OpenUpdateSocket);
+					curl_easy_setopt(site, CURLOPT_OPENSOCKETDATA, &allowed);
+					curl_easy_setopt(site, CURLOPT_FOLLOWLOCATION, 1L);
 					curl_easy_setopt(site, CURLOPT_PROGRESSFUNCTION, progress_func);
 					curl_easy_setopt(site, CURLOPT_PROGRESSDATA, data);
 					curl_easy_setopt(site, CURLOPT_NOPROGRESS, 0);
@@ -421,15 +432,14 @@ public:
 				{
 					if(!g_config.DynamicLists[i].Enabled)
 					{
-						tstring strBuf = boost::str(tformat(_T("[UpdateThread] [_Process]    list not enabled, so not updating url: [%1%]")) % g_config.DynamicLists[i].Url );
-						TRACEBUFI(strBuf);
+						TRACEI("[UpdateThread] skipping disabled list");
 						continue;
 					}
 
 					const path file=g_config.DynamicLists[i].File();
 
-					tstring strBuf = boost::str(tformat(_T("[UpdateThread] [_Process]    updating file:[%1%] from url:[%2%]"))
-						%  file.c_str() % g_config.DynamicLists[i].Url );
+					tstring strBuf = boost::str(tformat(_T("[UpdateThread] [_Process]    updating file:[%1%]"))
+						% file.c_str() );
 					TRACEBUFI(strBuf);
 
 					time_t elapsedTime = curtime-g_config.DynamicLists[i].LastUpdate;
@@ -462,31 +472,20 @@ public:
 
 						// check for I-Blocklist Subscription, append params to URL if so
 						tstring url(g_config.DynamicLists[i].Url);
-						if (!g_config.IblUsername.empty() && !g_config.IblPin.empty())
-						{
-							if ((string::npos != url.find(_T("http://list.iblocklist.com/?list="))
-                                || string::npos != url.find(_T("https://list.iblocklist.com/?list="))) 
-								&& string::npos == url.find(_T("username="))
-								&& string::npos == url.find(_T("id="))
-								&& string::npos == url.find(_T("pin="))
-								)
-							{
-								// old style iblocklist.com lists:  http://list.iblocklist.com/?list=tor
-								url += _T("&username=") + g_config.IblUsername + _T("&pin=") + g_config.IblPin;
-							}
-							else if ((string::npos != url.find(_T("http://list.iblocklist.com/lists/"))
-                                || string::npos != url.find(_T("https://list.iblocklist.com/lists/")))
-								&& string::npos == url.find(_T("username="))
-								&& string::npos == url.find(_T("id="))
-								&& string::npos == url.find(_T("pin="))
-								)
-							{
-								// new ("friendly") style iblocklist.com lists:  http://list.iblocklist.com/lists/atma/atma
-								url += _T("?username=") + g_config.IblUsername + _T("&pin=") + g_config.IblPin;
-							}
-						}
+                        const tstring origin = _T("https://list.iblocklist.com/");
+                        if (boost::istarts_with(url, _T("http://list.iblocklist.com/")))
+                            url.insert(4, _T("s"));
+                        const bool provider = boost::istarts_with(url, origin);
+                        if (provider && !g_config.IblUsername.empty() && !g_config.IblPin.empty() &&
+                            (url.compare(origin.size(), 6, _T("?list=")) == 0 ||
+                             url.compare(origin.size(), 6, _T("lists/")) == 0) &&
+                            url.find(_T("username=")) == tstring::npos && url.find(_T("id=")) == tstring::npos &&
+                            url.find(_T("pin=")) == tstring::npos) {
+                            url += url.find(_T('?')) == tstring::npos ? _T("?") : _T("&");
+                            url += _T("username=") + g_config.IblUsername + _T("&pin=") + g_config.IblPin;
+                        }
 
-                        if (string::npos != url.find(_T("list.iblocklist.com")))
+                        if (provider)
                         {
                             if(g_config.EnsureUniqueId())
                             {
@@ -519,14 +518,21 @@ public:
 							CURL *site=curl_easy_init();
 							if(site)
 							{
-								curl_easy_setopt(site, CURLOPT_PRECONNECT, preconnect_func);
-								curl_easy_setopt(site, CURLOPT_PRECONNECTDATA, &allowed);
-								curl_easy_setopt(site, CURLOPT_FOLLOWLOCATION, 1);
+								curl_easy_setopt(site, CURLOPT_OPENSOCKETFUNCTION, OpenUpdateSocket);
+								curl_easy_setopt(site, CURLOPT_OPENSOCKETDATA, &allowed);
+								curl_easy_setopt(site, CURLOPT_FOLLOWLOCATION, 1L);
 								curl_easy_setopt(site, CURLOPT_PROGRESSFUNCTION, progress_func);
 								curl_easy_setopt(site, CURLOPT_PROGRESSDATA, data);
 								curl_easy_setopt(site, CURLOPT_NOPROGRESS, 0);
 								curl_easy_setopt(site, CURLOPT_USERAGENT, g_agent);
-								curl_easy_setopt(site, CURLOPT_URL, data->url.c_str());
+								if (provider) {
+#if LIBCURL_VERSION_NUM >= 0x075500
+                                    curl_easy_setopt(site, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+#else
+                                    curl_easy_setopt(site, CURLOPT_REDIR_PROTOCOLS, (long)CURLPROTO_HTTPS);
+#endif
+                                }
+                                curl_easy_setopt(site, CURLOPT_URL, data->url.c_str());
 								curl_easy_setopt(site, CURLOPT_WRITEFUNCTION, NULL);
 								curl_easy_setopt(site, CURLOPT_WRITEDATA, data->fp);
 								curl_easy_setopt(site, CURLOPT_PRIVATE, data);
@@ -646,26 +652,27 @@ public:
 				///////////////////////////////////////////////
 				/// Perform Updates
 
-				int max;
-				fd_set read, write, error;
-
-				int running;
-				TRACEI("[UpdateThread] [_Process]    performing updates");
-				while(curl_multi_perform(multi, &running)==CURLM_CALL_MULTI_PERFORM);
-
-				TRACEV("[UpdateThread] [_Process]    called initial curl_multi_perform");
-				while(!aborted && running)
-				{
-					FD_ZERO(&read); FD_ZERO(&write); FD_ZERO(&error);
-					curl_multi_fdset(multi, &read, &write, &error, &max);
-
-					timeval tv={2,0};
-
-					if(select(FD_SETSIZE, &read, &write, &error, &tv)!=-1)
-					{
-						while(curl_multi_perform(multi, &running)==CURLM_CALL_MULTI_PERFORM);
-						TRACED("[UpdateThread] [_Process]    called curl_multi_perform");
-
+                int running = 1;
+                bool first = true;
+                while (!aborted && running) {
+                    if (!first) {
+#if LIBCURL_VERSION_NUM >= 0x074200
+                        if (curl_multi_poll(multi, NULL, 0, 250, NULL) != CURLM_OK) break;
+#else
+                        fd_set rd, wr, errors;
+                        FD_ZERO(&rd); FD_ZERO(&wr); FD_ZERO(&errors);
+                        int maxfd = -1;
+                        curl_multi_fdset(multi, &rd, &wr, &errors, &maxfd);
+                        timeval timeout = {0, 250000};
+                        if (maxfd < 0) Sleep(100);
+                        else select(0, &rd, &wr, &errors, &timeout);
+#endif
+                    }
+                    first = false;
+                    CURLMcode result;
+                    do { result = curl_multi_perform(multi, &running); } while (result == CURLM_CALL_MULTI_PERFORM);
+                    if (result != CURLM_OK) break;
+                    {
 						int msgs;
 						while(CURLMsg *msg=curl_multi_info_read(multi, &msgs))
 						{

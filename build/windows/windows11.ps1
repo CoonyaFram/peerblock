@@ -22,7 +22,11 @@ function Build-Target($project, $options) {
 }
 
 if ($Target -in 'all', 'app') {
-    Build-Target 'build/windows/PeerBlock.sln' @('/t:peerblock', '/p:Configuration=Release_(Vista)', '/p:PlatformToolset=v143', '/p:PeerBlockWindows11=true', '/p:WindowsTargetPlatformVersion=10.0.26100.0')
+    $installed = Join-Path $root 'artifacts/dependencies'
+    & vcpkg install "--x-manifest-root=$PSScriptRoot" "--x-install-root=$installed" --triplet x64-windows-static
+    if ($LASTEXITCODE -ne 0) { throw "vcpkg dependency installation failed ($LASTEXITCODE)" }
+    $deps = Join-Path $installed 'x64-windows-static'
+    Build-Target 'build/windows/PeerBlock.sln'  @("/p:PeerBlockDeps=$deps", '/t:peerblock', '/p:Configuration=Release_(Vista)', '/p:PlatformToolset=v143', '/p:PeerBlockWindows11=true', '/p:WindowsTargetPlatformVersion=10.0.26100.0')
 }
 if ($Target -in 'all', 'driver') {
     Build-Target 'src/pbfilter/pbfilter-win11.vcxproj' @('/p:Configuration=Release')

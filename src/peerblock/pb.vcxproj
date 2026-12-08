@@ -243,7 +243,7 @@
       <Command>update_version.bat</Command>
     </PreBuildEvent>
     <ClCompile>
-      <AdditionalIncludeDirectories>..\..\thirdparty\boost;..\..\thirdparty\boost_lockfree;..\..\thirdparty\zlib;..\..\thirdparty\sqlite3;..\..\thirdparty\sqlite3-plus;..\..\thirdparty\miniunzip;..\lib\libp2p\include;..\..\thirdparty\libcurl\include;..\..\thirdparty\lib7z;..\..\thirdparty\tinyxml;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(PeerBlockDepsInclude)..\..\thirdparty\boost;..\..\thirdparty\boost_lockfree;..\..\thirdparty\zlib;..\..\thirdparty\sqlite3;..\..\thirdparty\sqlite3-plus;..\..\thirdparty\miniunzip;..\lib\libp2p\include;..\..\thirdparty\libcurl\include;..\..\thirdparty\lib7z;..\..\thirdparty\tinyxml;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PreprocessorDefinitions Condition="'$(PeerBlockWindows11)'!='true'">NDEBUG;_WIN32_WINNT=0x0600;WINVER=0x0600;WIN64;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <PreprocessorDefinitions Condition="'$(PeerBlockWindows11)'=='true'">NDEBUG;_WIN32_WINNT=0x0A00;WINVER=0x0A00;WIN64;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <PrecompiledHeader>Use</PrecompiledHeader>
@@ -251,7 +251,8 @@
       <CallingConvention>FastCall</CallingConvention>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>comctl32.lib;ws2_32.lib;winmm.lib;dnsapi.lib;iphlpapi.lib;shlwapi.lib;Rpcrt4.lib;fwpuclnt.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalLibraryDirectories Condition="'$(PeerBlockWindows11)'=='true'">$(PeerBlockDeps)\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>$(PeerBlockDepsLibs)comctl32.lib;ws2_32.lib;winmm.lib;dnsapi.lib;iphlpapi.lib;shlwapi.lib;Rpcrt4.lib;fwpuclnt.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
       <TargetMachine>MachineX64</TargetMachine>
       <MinimumRequiredVersion>6.0</MinimumRequiredVersion>
@@ -417,7 +418,7 @@
       <Project>{acef1c3b-0490-47ce-bd75-f90a19f71c97}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
-    <ProjectReference Include="..\..\thirdparty\libcurl\libcurl.vcxproj">
+    <ProjectReference Include="..\..\thirdparty\libcurl\libcurl.vcxproj" Condition="'$(PeerBlockWindows11)'!='true'">
       <Project>{8adb2b86-8213-41ee-9438-d3f8a7a37c33}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
@@ -429,7 +430,7 @@
       <Project>{9592e668-4d58-4b32-8d5f-79cfb912cc41}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
-    <ProjectReference Include="..\..\thirdparty\sqlite3\sqlite3.vcxproj">
+    <ProjectReference Include="..\..\thirdparty\sqlite3\sqlite3.vcxproj" Condition="'$(PeerBlockWindows11)'!='true'">
       <Project>{ed1837d6-2439-45a1-8554-449647ff770b}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
@@ -437,7 +438,7 @@
       <Project>{287feb14-72bd-4cd0-99d9-7d7d2d307ede}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
-    <ProjectReference Include="..\..\thirdparty\zlib\zlib.vcxproj">
+    <ProjectReference Include="..\..\thirdparty\zlib\zlib.vcxproj" Condition="'$(PeerBlockWindows11)'!='true'">
       <Project>{e0597d8e-b4dc-4b46-a4ba-d9c11473fa1b}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>

@@ -12,6 +12,10 @@ jobs:
       - uses: microsoft/setup-msbuild@v2
       - name: Build WFP driver with the Windows 11 WDK
         run: ./build/windows/windows11.ps1 driver
+      - uses: actions/cache@v5
+        with:
+          path: ~/AppData/Local/vcpkg/archives
+          key: vcpkg-x64-static-${{ hashFiles('build/windows/vcpkg.json') }}
       - name: Build desktop application with Visual Studio 2022
         if: success() || failure()
         run: ./build/windows/windows11.ps1 app
@@ -30,6 +34,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Path package
           Copy-Item artifacts/windows11-x64/peerblock.exe, artifacts/windows11-x64/pbfilter.sys, license.txt, README.md -Destination package
+          foreach ($port in 'curl','sqlite3','zlib') {
+            Copy-Item "artifacts/dependencies/x64-windows-static/share/$port/copyright" "package/LICENSE-$port.txt"
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: PeerBlock-Windows11-x64-development
