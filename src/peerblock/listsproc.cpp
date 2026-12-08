@@ -115,6 +115,23 @@ static void Lists_OnClose(HWND hwnd)
 ///   Note that there are two InsertItem routines.  This one takes a List pointer as the third arg.
 /// </remarks>
 //
+static tstring ListTypeText(const List &item) {
+    tstring text = LoadString(item.Type == List::Allow ? IDS_ALLOW : IDS_BLOCK);
+    return text + (item.Direction == rules::Inbound ? L" / Inbound" : item.Direction == rules::Outbound ? L" / Outbound" : L" / Both");
+}
+static tstring UpdateState(const List &item) {
+    const auto *feed = dynamic_cast<const DynamicList*>(&item);
+    if (!feed) return L"Local file";
+    bool cached = path::exists(feed->File());
+    if (feed->FailedUpdate) return cached ? L"Update failed; using saved list" : L"Update failed; no saved list";
+    if (!cached) return L"Awaiting download";
+    tm checked{};
+    wchar_t time[48]{};
+    if (feed->LastUpdate && localtime_s(&checked, &feed->LastUpdate) == 0 &&
+        wcsftime(time, 48, L"%Y-%m-%d %H:%M", &checked)) return tstring(L"Checked ") + time;
+    return L"Saved list";
+}
+
 static void InsertItem(HWND list, int index, List *plist)
 {
 	LVITEM lvi={0};
@@ -133,7 +150,7 @@ static void InsertItem(HWND list, int index, List *plist)
 
 	lvi.mask=LVIF_TEXT;
 
-	tstring buf=LoadString((plist->Type==List::Allow)?IDS_ALLOW:IDS_BLOCK);
+	tstring buf=ListTypeText(*plist);
 
 	lvi.iSubItem=1;
 	lvi.pszText=(LPTSTR)buf.c_str();
@@ -143,7 +160,10 @@ static void InsertItem(HWND list, int index, List *plist)
 	lvi.pszText=(LPTSTR)plist->Description.c_str();
 	ListView_SetItem(list, &lvi);
 
-	ListView_SetCheckState(list, index, plist->Enabled?TRUE:FALSE);
+	tstring status = UpdateState(*plist);
+    ListView_SetItemText(list, index, 3, &status[0]);
+
+    ListView_SetCheckState(list, index, plist->Enabled?TRUE:FALSE);
 
 } // End of InsertItem()
 
@@ -335,7 +355,9 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 					lvi.lParam=(LPARAM)plist;
 					ListView_SetItem(list, &lvi);
 
-					tstring type=LoadString((plist->Type==List::Allow)?IDS_ALLOW:IDS_BLOCK);
+					tstring type=ListTypeText(*plist);
+                    tstring status=UpdateState(*plist);
+                    ListView_SetItemText(list, index, 3, &status[0]);
 
 					ListView_SetItemText(list, index, 1, (LPTSTR)type.c_str());
 					ListView_SetItemText(list, index, 2, (LPTSTR)plist->Description.c_str());
@@ -645,6 +667,7 @@ static BOOL Lists_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	InsertColumn(list, 0, g_config.ListManagerColumns[0], IDS_FILE);
 	InsertColumn(list, 1, g_config.ListManagerColumns[1], IDS_TYPE);
 	InsertColumn(list, 2, g_config.ListManagerColumns[2], IDS_DESCRIPTION);
+    InsertColumn(list, 3, g_config.ListManagerColumns[3], IDS_STATUS);
 
 	int index=0;
 

@@ -123,7 +123,7 @@ def startup(exe, state):
     if state == "list-settings":
         lists = f"""<Lists><List><File>legacy.p2b</File><Type>block</Type></List>
             <List><Key>{key}</Key><Url>https://example.invalid/feed</Url><Description>受信リスト</Description>
-            <Type>block</Type><Direction>1</Direction></List>
+            <Type>block</Type><Direction>1</Direction><LastDownload>2300000000</LastDownload></List>
             <Exception><Target>{key}</Target><First>3221225985</First><Last>3221225985</Last><Direction>1</Direction></Exception>
             <Exception><Target/><First>3221226000</First><Last>3221226015</Last><Direction>2</Direction></Exception></Lists>"""
         config = config.replace(b"</PeerBlock>", lists.encode() + b"</PeerBlock>")
@@ -169,7 +169,7 @@ def startup(exe, state):
                 feed = next(e for e in lists.findall("List") if e.find("Url") is not None)
                 assert old.findtext("Direction") == "3" and len(old.findtext("Key")) == 36
                 assert feed.findtext("Key") == key and feed.findtext("Direction") == "1"
-                assert feed.findtext("Description") == "受信リスト"
+                assert feed.findtext("Description") == "受信リスト" and feed.findtext("LastDownload") == "2300000000"
                 values = [(e.findtext("Target"), e.findtext("First"), e.findtext("Last"), e.findtext("Direction"))
                           for e in lists.findall("Exception")]
                 assert values == [(key, "3221225985", "3221225985", "1"), ("", "3221226000", "3221226015", "2")]

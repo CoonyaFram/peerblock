@@ -22,13 +22,10 @@
 
 #include "stdafx.h"
 #include "resource.h"
-#include <boost/algorithm/string/predicate.hpp>
-#include <boost/algorithm/string/trim.hpp>
 #include "p2p/exception.hpp"
 #include "rule_browser.h"
 
 #include <mutex>
-#include <fstream>
 #include <unordered_map>
 using namespace std;
 
@@ -186,13 +183,14 @@ static void ApplyCurrentLists(HWND parent) {
         }
         return false;
     };
-    if (parent) {
+    HWND progressOwner = parent ? parent : GetLastActivePopup(g_main);
+    if (parent || (progressOwner && IsWindowVisible(progressOwner))) {
         LoadingData data;
         tstring title = LoadString(IDS_GENCACHE);
         data.Title = title.c_str();
         data.InitFunc = [&]() { return static_cast<int>(inputs.size()+1); };
         data.ProcessFunc = process;
-        if (DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LOADING), parent,
+        if (DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LOADING), progressOwner,
                            Loading_DlgProc, reinterpret_cast<LPARAM>(&data)) != 0)
             throw std::runtime_error("Unable to finish loading IP lists; previous policy retained");
     } else while (process()) {}
@@ -224,6 +222,10 @@ void LoadLists(HWND parent, bool requireSuccess) {
             if (requireSuccess || !g_filter->currentPolicy()) throw;
             ExceptionBox(parent, ex, __FILE__, __LINE__);
             return;
+        } catch (...) {
+            lock.lock();
+            loading = false;
+            throw;
         }
         lock.lock();
     } while (requested);

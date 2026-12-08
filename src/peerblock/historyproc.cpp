@@ -22,6 +22,7 @@
 
 #include "stdafx.h"
 #include "rule_browser.h"
+#include "history_origins.h"
 #include <boost/shared_array.hpp>
 #include "resource.h"
 using namespace std;
@@ -44,6 +45,8 @@ static const int MAX_SIZE_IP = 32;
 
 struct HistoryRow {
 	long long id;
+    long long originId = 0;
+    unsigned sourceIp = 0, destIp = 0;
 	bool full;
 
 	tstring time, name, source, dest;
@@ -76,6 +79,12 @@ static void History_OnClose(HWND hwnd) {
 	EndDialog(hwnd, 0);
 }
 
+static rules::Trace HistoryTrace(const HistoryRow &row) {
+    if (!row.originId) return {};
+    sqlite3_lock lock(g_con);
+    return history::ReadOrigin(g_con, row.originId, row.sourceIp, row.destIp);
+}
+
 static tstring FormatIp(unsigned int ip, unsigned short port) {
 	const unsigned char *bytes=reinterpret_cast<const unsigned char*>(&ip);
 
@@ -100,7 +109,7 @@ static LRESULT CALLBACK Tabs_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 				if(!r.full) {
 					sqlite3_lock lock(g_con);
 
-					sqlite3_command cmd(g_con, "select time(time, 'localtime'),name,source,sourceport,destination,destport,protocol,action from t_history,t_names where t_history.ROWID=? and id=nameid order by t_history.ROWID desc;");
+					sqlite3_command cmd(g_con, "select time(time, 'localtime'),name,source,sourceport,destination,destport,protocol,action,originid from t_history,t_names where t_history.ROWID=? and id=nameid order by t_history.ROWID desc;");
 					cmd.bind(1, r.id);
 
 					sqlite3_reader reader=cmd.executereader();
@@ -110,6 +119,9 @@ static LRESULT CALLBACK Tabs_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 
 						r.time=reader.getstring16(0);
 						r.name=reader.getstring16(1);
+                        r.originId=reader.getint64(8);
+                        r.sourceIp=static_cast<unsigned>(reader.getint(2));
+                        r.destIp=static_cast<unsigned>(reader.getint(4));
 
 						r.source=FormatIp((unsigned int)reader.getint(2), srcport);
 						r.dest=FormatIp((unsigned int)reader.getint(4), destport);
@@ -158,7 +170,7 @@ static LRESULT CALLBACK Tabs_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 
 				sqlite3_lock lock(g_con);
 
-				sqlite3_command cmd(g_con, "select time(time, 'localtime'),name,source,sourceport,destination,destport,protocol,action from t_history,t_names where t_history.ROWID=? and id=nameid order by t_history.ROWID desc;");
+				sqlite3_command cmd(g_con, "select time(time, 'localtime'),name,source,sourceport,destination,destport,protocol,action,originid from t_history,t_names where t_history.ROWID=? and id=nameid order by t_history.ROWID desc;");
 
 				for(int i=ch.iFrom; i<=ch.iTo; i++) {
 					HistoryRow &r=g_rows[i];
@@ -174,6 +186,9 @@ static LRESULT CALLBACK Tabs_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 
 						r.time=reader.getstring16(0);
 						r.name=reader.getstring16(1);
+                        r.originId=reader.getint64(8);
+                        r.sourceIp=static_cast<unsigned>(reader.getint(2));
+                        r.destIp=static_cast<unsigned>(reader.getint(4));
 
 						r.source=FormatIp((unsigned int)reader.getint(2), srcport);
 						r.dest=FormatIp((unsigned int)reader.getint(4), destport);
@@ -700,7 +715,11 @@ static INT_PTR History_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh) {
 						allowip=ParseIp(text);
 					}
 
-					ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 1, name, 256);
+					if (static_cast<size_t>(nListViewItemPosition) < g_rowcount) {
+                        auto trace = HistoryTrace(g_rows[nListViewItemPosition]);
+                        if (!trace.hits.empty()) allowip = trace.ip;
+                    }
+                    ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 1, name, 256);
 
 					wstring name_wchar=TSTRING_WCHAR(name);
 					p2p::range r(name_wchar, allowip, allowip);
@@ -941,11 +960,7 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia)
 		HMENU menu=CreatePopupMenu();
         rules::Trace event;
         if (ListView_GetSelectedCount(nmh->hwndFrom) == 1 && nmia->iItem >= 0 && size_t(nmia->iItem) < g_rowcount) {
-            sqlite3_lock lock(g_con);
-            sqlite3_command cmd(g_con, "select details,source,destination from t_history join t_origins on t_origins.id=originid where t_history.rowid=?");
-            cmd.bind(1, g_rows[nmia->iItem].id);
-            auto reader = cmd.executereader();
-            if (reader.read()) event = rules::DecodeHits(reader.getstring16(0), static_cast<unsigned>(reader.getint(1)), static_cast<unsigned>(reader.getint(2)));
+            event = HistoryTrace(g_rows[nmia->iItem]);
         }
         if (!event.hits.empty()) {
             AppendRuleMenu(menu, event);

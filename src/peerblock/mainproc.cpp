@@ -540,9 +540,6 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
         g_config.Save();
     }
 
-	TRACEI("[mainproc] [Main_OnInitDialog]    setting block, forcing to Enabled");
-	SetBlock(true);
-
 	// block ports
 	g_config.PortSet.Merge();
 	g_filter->setdestinationports(g_config.PortSet.DestinationPorts);
@@ -576,14 +573,14 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 		SendMessage(g_tabs[0].Tab, WM_TIMER, TIMER_UPDATE, 0);
 	}
 
-	if (!firsttime)
+	if (!g_filter->currentPolicy())
 	{
 		TRACEI("[mainproc] [Main_OnInitDialog]    loading lists");
 		LoadLists(hwnd);
 		TRACES("[mainproc] [Main_OnInitDialog]    Lists loaded.");
 	}
 
-	SendMessage(g_tabs[0].Tab, WM_LOG_HOOK, 0, g_config.Block?TRUE:FALSE);
+	SetBlock(true);
 
 	TRACEI("[mainproc] [Main_OnInitDialog]    doing other stuff");
 	g_nid.cbSize=sizeof(NOTIFYICONDATA);

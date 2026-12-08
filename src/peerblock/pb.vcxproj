@@ -375,7 +375,11 @@
     <ClInclude Include="getips.h" />
     <ClInclude Include="historycalendarproc.h" />
     <ClInclude Include="historyfindproc.h" />
+    <ClInclude Include="feed_download.h" />
+    <ClInclude Include="history_origins.h" />
     <ClInclude Include="historyproc.h" />
+    <ClInclude Include="rule_browser.h" />
+    <ClInclude Include="rule_index.h" />
     <ClInclude Include="listproc.h" />
     <ClInclude Include="lists.h" />
     <ClInclude Include="listsproc.h" />

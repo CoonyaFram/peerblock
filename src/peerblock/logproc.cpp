@@ -22,6 +22,7 @@
 
 #include "stdafx.h"
 #include "rule_browser.h"
+#include "history_origins.h"
 #include "resource.h"
 using namespace std;
 using namespace sqlite3x;
@@ -372,8 +373,8 @@ private:
 			if(lock.is_locked()) {
 				sqlite3_command cmd_getnameid(g_con, "select id from t_names where name=?;");
 				sqlite3_command cmd_setnameid(g_con, "insert into t_names(name) values(?);");
-				sqlite3_command addOrigins(g_con, "insert or ignore into t_origins(details) values(?);");
-                sqlite3_command cmd_history(g_con, "insert into t_history(time,nameid,source,sourceport,destination,destport,protocol,action,originid) values(julianday(?, 'unixepoch'),?,?,?,?,?,?,?,(select id from t_origins where details=?));");
+				sqlite3_command addOrigins(g_con, history::AddOrigin);
+				sqlite3_command cmd_history(g_con, history::AddEvent);
 
 				for(; !this->dbqueue.empty(); this->dbqueue.pop()) {
 					const Action &a=this->dbqueue.front();
@@ -397,7 +398,7 @@ private:
 							nameid=g_con.insertid();
 						}
 
-						cmd_history.bind(1, (int)a.Time);
+						cmd_history.bind(1, static_cast<long long>(a.Time));
 						cmd_history.bind(2, nameid);
 						cmd_history.bind(3, (int)a.SourceIp);
 						cmd_history.bind(4, (int)a.SourcePort);
@@ -532,7 +533,7 @@ private:
 										ss << "delete from t_history where ROWID < " << midrowid << ";";
 										g_con.executenonquery(ss.str());
 
-										g_con.executenonquery("delete from t_origins where id not in (select distinct originid from t_history where originid is not null);");
+										g_con.executenonquery(history::PruneOrigins);
                                         TRACEI("removed from history");
 
 										// stop it growing over computing size
@@ -853,10 +854,9 @@ static BOOL Log_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 				if(g_con.executeint("select count(*) from sqlite_master where name='t_history';")==0)
 					g_con.executenonquery("create table t_history(time real, nameid integer, source integer, sourceport integer, destination integer, destport integer, protocol integer, action integer);");
 
-				g_con.executenonquery("create table if not exists t_origins(id integer primary key, details text unique);");
-                if (!g_con.executeint("select count(*) from pragma_table_info('t_history') where name='originid'"))
-                    g_con.executenonquery("alter table t_history add column originid integer;");
-                if(g_con.executeint("select count(*) from sqlite_master where name='i_time';")==0)
+				history::EnsureOrigins(g_con);
+
+				if(g_con.executeint("select count(*) from sqlite_master where name='i_time';")==0)
 					g_con.executenonquery("create index i_time on t_history(time);");
 
 				if(g_con.executeint("select count(*) from sqlite_master where name='i_actiontime';")==0)

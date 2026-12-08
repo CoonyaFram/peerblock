@@ -100,8 +100,9 @@ Configuration::Configuration()
 		ListEditorColumns[2]=128;
 
 		ListManagerColumns[0]=192;
-		ListManagerColumns[1]=64;
+		ListManagerColumns[1]=110;
 		ListManagerColumns[2]=192;
+        ListManagerColumns[3]=182;
 
 		UpdateColumns[0]=128;
 		UpdateColumns[1]=102;
@@ -545,7 +546,8 @@ bool Configuration::Load()
 		}
 
 		if(const TiXmlElement *lcol=windowing->FirstChildElement("ListManagerColumns")) {
-			int cols[3]={0};
+			int cols[4]={0,0,0,182};
+            GetChild(lcol, "Status", cols[3]);
 
 			GetChild(lcol, "File", cols[0]);
 			GetChild(lcol, "Type", cols[1]);
@@ -586,7 +588,7 @@ bool Configuration::Load()
 		GetChild(updates, "LastUpdate", lastupdate);
 		if(lastupdate.length()>0) {
 			try {
-				this->LastUpdate=boost::lexical_cast<int>(lastupdate);
+				this->LastUpdate=boost::lexical_cast<time_t>(lastupdate);
 			}
 			catch(...) {
 				// keep going
@@ -596,7 +598,7 @@ bool Configuration::Load()
 		GetChild(updates, "LastArchived", lastupdate);
 		if(lastupdate.length()>0) {
 			try {
-				this->LastArchived=boost::lexical_cast<int>(lastupdate);
+				this->LastArchived=boost::lexical_cast<time_t>(lastupdate);
 			}
 			catch(...) {
 				// keep going
@@ -606,7 +608,7 @@ bool Configuration::Load()
 		GetChild(updates, "LastStarted", lastupdate);
 		if(lastupdate.length()>0) {
 			try {
-				this->LastStarted=boost::lexical_cast<int>(lastupdate);
+				this->LastStarted=boost::lexical_cast<time_t>(lastupdate);
 			}
 			catch(...) {
 				// keep going
@@ -728,7 +730,7 @@ bool Configuration::Load()
 
 				if(lastupdate.length()>0) {
 					try {
-						l.LastUpdate=boost::lexical_cast<int>(lastupdate);
+						l.LastUpdate=boost::lexical_cast<time_t>(lastupdate);
 					}
 					catch(...) {
 						// keep going
@@ -737,7 +739,7 @@ bool Configuration::Load()
 
 				if(lastdownload.length()>0) {
 					try {
-						l.LastDownload=boost::lexical_cast<int>(lastdownload);
+						l.LastDownload=boost::lexical_cast<time_t>(lastdownload);
 					}
 					catch(...) {
 						// keep going
@@ -926,6 +928,7 @@ void Configuration::Save(const TCHAR * _filename)
 			InsertChild(lcol, "File", this->ListManagerColumns[0]);
 			InsertChild(lcol, "Type", this->ListManagerColumns[1]);
 			InsertChild(lcol, "Description", this->ListManagerColumns[2]);
+            InsertChild(lcol, "Status", this->ListManagerColumns[3]);
 		}
 
 		{
@@ -955,19 +958,19 @@ void Configuration::Save(const TCHAR * _filename)
 
 		TiXmlElement *lastupdate=InsertChild(updates, "LastUpdate");
 		if(this->LastUpdate) {
-			string t=boost::lexical_cast<string>((int)this->LastUpdate);
+			string t=boost::lexical_cast<string>(this->LastUpdate);
 			lastupdate->InsertEndChild(TiXmlText(t));
 		}
 
 		TiXmlElement *lastarchived=InsertChild(updates, "LastArchived");
 		if(this->LastArchived) {
-			string t=boost::lexical_cast<string>((int)this->LastArchived);
+			string t=boost::lexical_cast<string>(this->LastArchived);
 			lastarchived->InsertEndChild(TiXmlText(t));
 		}
 
 		TiXmlElement *laststarted=InsertChild(updates, "LastStarted");
 		if(this->LastStarted) {
-			string t=boost::lexical_cast<string>((int)this->LastStarted);
+			string t=boost::lexical_cast<string>(this->LastStarted);
 			laststarted->InsertEndChild(TiXmlText(t));
 		}
 	}
@@ -1041,13 +1044,13 @@ void Configuration::Save(const TCHAR * _filename)
 
 			TiXmlElement *lastupdate=InsertChild(list, "LastUpdate");
 			if(this->DynamicLists[i].LastUpdate) {
-				string s=boost::lexical_cast<string>((int)this->DynamicLists[i].LastUpdate);
+				string s=boost::lexical_cast<string>(this->DynamicLists[i].LastUpdate);
 				lastupdate->InsertEndChild(TiXmlText(s));
 			}
 
 			TiXmlElement *lastdownload=InsertChild(list, "LastDownload");
 			if(this->DynamicLists[i].LastDownload) {
-				string s=boost::lexical_cast<string>((int)this->DynamicLists[i].LastDownload);
+				string s=boost::lexical_cast<string>(this->DynamicLists[i].LastDownload);
 				lastdownload->InsertEndChild(TiXmlText(s));
 			}
 		}

@@ -184,7 +184,7 @@ struct Configuration {
 	int HistoryColumns[6];
 	int LogColumns[6];
 	int ListEditorColumns[3];
-	int ListManagerColumns[3];
+	int ListManagerColumns[4];
 	int UpdateColumns[3];
 	std::vector<rules::Exception> Exceptions;
 	std::vector<StaticList> StaticLists;
