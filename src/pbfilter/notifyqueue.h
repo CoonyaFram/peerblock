@@ -31,12 +31,15 @@ typedef struct _irp_queue {
     LIST_ENTRY readers;
     PBNOTIFICATION notifications[PB_NOTIFICATION_CAPACITY];
     ULONG head, count;
+    ULONGLONG blockedEnqueued;
     BOOLEAN open;
 } NOTIFICATION_QUEUE;
 
 void InitNotificationQueue(NOTIFICATION_QUEUE *queue);
 void OpenNotificationQueue(NOTIFICATION_QUEUE *queue);
 void DestroyNotificationQueue(NOTIFICATION_QUEUE *queue);
+PIRP Notification_Queue(NOTIFICATION_QUEUE *queue, const PBNOTIFICATION *notification);
+void Notification_Finish(PIRP reader);
 void Notification_Send(NOTIFICATION_QUEUE *queue, const PBNOTIFICATION *notification);
 NTSTATUS Notification_Recieve(NOTIFICATION_QUEUE *queue, PIRP irp);
 

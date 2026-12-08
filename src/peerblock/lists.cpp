@@ -22,11 +22,13 @@
 
 #include "stdafx.h"
 #include "resource.h"
+#include <boost/algorithm/string/predicate.hpp>
+#include <boost/algorithm/string/trim.hpp>
 #include "p2p/exception.hpp"
 
 #include <mutex>
 #include <fstream>
-#include "list_policy.h"
+#include <unordered_map>
 using namespace std;
 
 #include "tracelog.h"
@@ -264,253 +266,129 @@ vector<DynamicList>::size_type FindUrl(tstring _url, vector<DynamicList> &_list)
 
 
 
-class GenCacheFuncs {
-private:
-	HWND hwnd;
-	vector<StaticList>::size_type i;
-	bool stat, dyn, opt, save, needupdate;
-	p2p::list allow;
-	p2p::list &block;
-
-	static void ListProblem(HWND hwnd, const path &p, const exception &ex) {
-		const tstring text=boost::str(tformat(LoadString(IDS_LISTERRTEXT))%p.c_str()%typeid(ex).name()%ex.what());
-		MessageBox(hwnd, text, IDS_LISTERR, MB_ICONERROR|MB_OK);
-	}
-
-public:
-	GenCacheFuncs(HWND hwnd, p2p::list &work)
-		: hwnd(hwnd),block(work),stat(false),dyn(false),opt(true),save(true),needupdate(false),i(0) {}
-
-	int Init() {
-		TRACEI("[GenCacheFuncs] [Init]  > Entering routine.");
-		int len=2;
-
-		TCHAR chBuf[128];
-		_stprintf_s(chBuf, _countof(chBuf), _T("[GenCacheFuncs] [Init]    num static lists: [%Iu]"), g_config.StaticLists.size());
-		g_tlog.LogMessage(chBuf, TRACELOG_LEVEL_CRITICAL);
-		_stprintf_s(chBuf, _countof(chBuf), _T("[GenCacheFuncs] [Init]    num dynamic lists: [%Iu]"), g_config.DynamicLists.size());
-		g_tlog.LogMessage(chBuf, TRACELOG_LEVEL_CRITICAL);
-
-		if(g_config.StaticLists.size()>0) {
-			stat=true;
-			for(vector<StaticList>::size_type i=0; i<g_config.StaticLists.size(); i++)
-				if(g_config.StaticLists[i].Enabled) len++;
-		}
-
-		if(g_config.DynamicLists.size()>0) {
-			dyn=true;
-			for(vector<DynamicList>::size_type i=0; i<g_config.DynamicLists.size(); i++)
-				if(g_config.DynamicLists[i].Enabled) len++;
-		}
-
-		TRACEI("[GenCacheFuncs] [Init]  < Leaving routine.");
-		return len;
-	}
-
-
-
-	//============================================================================================
-	//
-	//  Process()
-	//
-	//    - Called by ???
-	//
-	/// <summary>
-	///   Handles the (re)generation of the cache.
-	/// </summary>
-	//
-	bool Process() {
-
-		TRACEI("[GenCacheFuncs] [Process]  > Entering routine.");
-		if(stat) {
-			TRACEI("[GenCacheFuncs] [Process]    static list");
-			if(g_config.StaticLists[i].Enabled) {
-				TRACEI("[GenCacheFuncs] [Process]    list is enabled");
-				p2p::list &l=(g_config.StaticLists[i].Type==List::Allow)?allow:block;
-
-				try {
-					TRACEI("[GenCacheFuncs] [Process]    loading list");
-					if(!LoadList(g_config.StaticLists[i].File, l)) {
-						TRACEE("[GenCacheFuncs] [Process]  ERROR loading list!");
-						tstring str=boost::str(tformat(LoadString(IDS_FILENOTFOUNDTEXT))%g_config.StaticLists[i].File.file_str());
-						throw std::runtime_error(TSTRING_UTF8(str));
-					}
-					TRACEI("[GenCacheFuncs] [Process]    list loaded");
-				}
-				catch(exception &ex) {
-					TRACEE("[GenCacheFuncs] [Process]    EXCEPTION caught while loading list!");
-					ListProblem(hwnd, g_config.StaticLists[i].File, ex);
-
-					throw;
-				}
-			}
-			if(!(stat=(++i < g_config.StaticLists.size())))
-			{
-				TRACEI("[GenCacheFuncs] [Process]    stat funkiness");
-				i=0;
-			}
-		}
-		else if(dyn) {
-			TRACEI("[GenCacheFuncs] [Process]    dynamic list");
-			if(g_config.DynamicLists[i].Enabled) {
-				TRACEI("[GenCacheFuncs] [Process]    list is enabled");
-				p2p::list &l=(g_config.DynamicLists[i].Type==List::Allow)?allow:block;
-
-				try {
-					TRACEI("[GenCacheFuncs] [Process]    loading list");
-					if(!LoadList(g_config.DynamicLists[i].File(), l))
-					{
-						TRACEI("[GenCacheFuncs] [Process]    failure to load list; needs update");
-						needupdate=true;
-					}
-					TRACEI("[GenCacheFuncs] [Process]    list loaded");
-				}
-				catch(exception &ex) {
-					TRACEE("[GenCacheFuncs] [Process]    EXCEPTION caught while loading list!");
-					ListProblem(hwnd, g_config.DynamicLists[i].Url, ex);
-
-					throw;
-				}
-			}
-			if(!(dyn=(++i < g_config.DynamicLists.size()))) i=0;
-		}
-		else if(opt) {
-			TRACEI("[GenCacheFuncs] [Process]    opt");
-			if(block.size()>0) {
-				if(allow.size()>0) block.erase(allow);
-				if(block.size()>0) block.optimize();
-			}
-			opt=false;
-		}
-		else if(save) {
-			TRACEI("[GenCacheFuncs] [Process]    save");
-			const path temporary = path::base_dir()/L"cache.p2b.tmp";
-            std::ofstream cache(temporary.c_str(), std::ios::binary | std::ios::trunc);
-            cache.exceptions(std::ios::failbit | std::ios::badbit);
-            block.save(cache, p2p::list::file_p2b);
-            cache.close();
-            path::move(temporary, path::base_dir()/L"cache.p2b", true);
-			save=false;
-		}
-		else {
-			TRACEI("[GenCacheFuncs] [Process]    default");
-			if(needupdate && hwnd)
-			{
-				TRACEI("[GenCacheFuncs] [Process]    displaying needs-update window");
-				MessageBox(hwnd, IDS_NEEDUPDATETEXT, IDS_NEEDUPDATE, MB_ICONWARNING|MB_OK);
-			}
-			TRACEI("[GenCacheFuncs] [Process]  < Leaving routine.");
-			return false;
-		}
-
-		TRACEI("[GenCacheFuncs] [Process]  < Leaving routine.");
-		return true;
-	}
+namespace {
+struct Input {
+    rules::Source source;
+    path file;
+    bool remote;
 };
 
-static unsigned int CacheSignature() {
-	boost::crc_32_type crc;
-
-	for(vector<StaticList>::size_type i=0; i<g_config.StaticLists.size(); i++) {
-		if(g_config.StaticLists[i].Enabled) {
-			path file=g_config.StaticLists[i].File;
-			if(!file.has_root()) file=path::base_dir()/file;
-
-			HANDLE fp=CreateFile(file.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-			if(fp!=INVALID_HANDLE_VALUE) {
-				tstring str=file.c_str();
-				crc.process_bytes(str.data(), str.size()*sizeof(TCHAR));
-				crc.process_bytes(&g_config.StaticLists[i].Type, sizeof(List::ListType));
-
-				FILETIME ft;
-				if(GetFileTime(fp, NULL, NULL, &ft))
-					crc.process_bytes(&ft, sizeof(ft));
-
-				CloseHandle(fp);
-			}
-		}
-	}
-
-	for(vector<DynamicList>::size_type i=0; i<g_config.DynamicLists.size(); i++) {
-		if(g_config.DynamicLists[i].Enabled) {
-			HANDLE fp=CreateFile(g_config.DynamicLists[i].File().c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-			if(fp!=INVALID_HANDLE_VALUE) {
-				crc.process_bytes(g_config.DynamicLists[i].Url.c_str(), g_config.DynamicLists[i].Url.size()*sizeof(TCHAR));
-				crc.process_bytes(&g_config.DynamicLists[i].Type, sizeof(List::ListType));
-
-				FILETIME ft;
-				if(GetFileTime(fp, NULL, NULL, &ft))
-					crc.process_bytes(&ft, sizeof(ft));
-
-				CloseHandle(fp);
-			}
-		}
-	}
-
-    return crc.checksum();
-}
-
-static void GenCache(HWND hwnd, p2p::list &work) {
-    GenCacheFuncs funcs(hwnd, work);
-    if (!hwnd) {
-        funcs.Init();
-        while (funcs.Process()) {}
-        return;
-    }
-    tstring title = LoadString(IDS_GENCACHE);
-    LoadingData data;
-    data.Title = title.c_str();
-    data.InitFunc = boost::bind(&GenCacheFuncs::Init, &funcs);
-    data.ProcessFunc = boost::bind(&GenCacheFuncs::Process, &funcs);
-    if (DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LOADING), hwnd,
-                       Loading_DlgProc, reinterpret_cast<LPARAM>(&data)) != 0)
-        throw std::runtime_error("Unable to finish loading IP lists");
-}
-
 static void ApplyCurrentLists(HWND parent) {
-
-	TRACEI("[LoadLists]  > Entering routine.");
-
-	p2p::list block;
-
-	TRACEI("[LoadLists]    generating cache");
-    {
-        const unsigned int signature = CacheSignature();
-        bool cached = false;
-        if (signature == g_config.CacheCrc) {
-            const path file = path::base_dir()/L"cache.p2b";
-            std::ifstream stream(file.c_str(), std::ios::binary);
-            if (stream) {
-                try {
-                    block.load(stream, p2p::list::file_p2b);
-                    cached = true;
-                } catch (const p2p::p2p_error &) {
-                    TRACEW("[LoadLists] Invalid binary cache, rebuilding from configured sources");
-                }
-            }
-        }
-        if (!cached) {
-            GenCache(parent, block);
-            g_config.CacheCrc = signature;
-        }
+    const auto previous = g_filter->currentPolicy();
+    auto next = std::make_shared<rules::Index>();
+    next->exceptions = g_config.Exceptions;
+    std::vector<Input> inputs;
+    auto addInput = [&](const List &list, const path &file, const tstring &fallback, bool remote) {
+        const auto kind = list.Type == List::Allow ? rules::Kind::Allow : rules::Kind::Block;
+        rules::Source source{list.Key, list.Description.empty() ? fallback : list.Description,
+                             kind, list.Direction, list.Enabled};
+        path absolute = file.has_root() ? file : path::base_dir()/file;
+        source.file = absolute.file_str();
+        inputs.push_back({std::move(source), absolute, remote});
+    };
+    for (const auto &list : g_config.StaticLists) addInput(list, list.File, list.File.file_str(), false);
+    for (const auto &list : g_config.DynamicLists) {
+        // Credentials and query strings have no place in persistent connection history.
+        tstring name = list.Url.substr(0, list.Url.find_first_of(L"?#"));
+        const size_t userinfo = name.find(L'@');
+        const size_t scheme = name.find(L"://");
+        if (userinfo != tstring::npos && scheme != tstring::npos && userinfo > scheme+2)
+            name.erase(scheme+3, userinfo-scheme-2);
+        addInput(list, list.File(), name, true);
     }
-
-	TRACEI("[LoadLists]    performing random setup");
+    auto addRanges = [&](const rules::Source &source, const p2p::list &list) {
+        unsigned id = next->AddSource(source);
+        for (const auto &r : list) next->Add(id, {r.start.ipl, r.end.ipl}, r.name);
+    };
     p2p::list allowed = g_tempallow;
     if (g_config.AllowLocal) {
-        set<unsigned int> locals;
-        GetLocalIps(locals, LOCALIP_ADAPTER|LOCALIP_GATEWAY|LOCALIP_DHCP|LOCALIP_DNS);
-        for (unsigned int ip : locals) allowed.insert(p2p::range(L"", ip, ip));
+        std::set<unsigned> ips;
+        GetLocalIps(ips, LOCALIP_ADAPTER|LOCALIP_GATEWAY|LOCALIP_DHCP|LOCALIP_DNS);
+        for (unsigned ip : ips) allowed.insert(p2p::range(L"", ip, ip));
     }
-    ApplyListOverrides(block, g_tempblock, allowed);
-
-	TRACEI("[LoadLists]    setting up filter-driver ranges");
-	g_filter->setranges(block, true);
-	TRACEI("[LoadLists]    driver ranges set");
-
-	SendMessage(g_tabs[0].Tab, WM_LOG_RANGES, 0, 0);
-
-	TRACEI("[LoadLists]  < Exiting routine.");
+    addRanges({L"@allow", L"Local / temporary permits", rules::Kind::OverrideAllow, rules::Both, true}, allowed);
+    addRanges({L"@block", L"Temporary blocks", rules::Kind::TemporaryBlock, rules::Both, true}, g_tempblock);
+    std::unordered_map<tstring, unsigned> oldSources;
+    std::vector<int> reuse;
+    if (previous) {
+        reuse.resize(previous->sources.size(), -1);
+        for (unsigned i = 0; i < previous->sources.size(); ++i)
+            oldSources.emplace(previous->sources[i].key, i);
+    }
+    bool missing = false;
+    size_t step = 0;
+    auto process = [&]() -> bool {
+        if (step < inputs.size()) {
+            Input &input = inputs[step++];
+            auto &source = input.source;
+            WIN32_FILE_ATTRIBUTE_DATA attr{};
+            const auto old = oldSources.find(source.key);
+            const bool exists = GetFileAttributesExW(input.file.c_str(), GetFileExInfoStandard, &attr) != FALSE;
+            if (exists) {
+                source.modified = (static_cast<uint64_t>(attr.ftLastWriteTime.dwHighDateTime) << 32) | attr.ftLastWriteTime.dwLowDateTime;
+                source.bytes = (static_cast<uint64_t>(attr.nFileSizeHigh) << 32) | attr.nFileSizeLow;
+            }
+            const unsigned id = next->AddSource(source);
+            if (old != oldSources.end()) {
+                const auto &cached = previous->sources[old->second];
+                if (cached.file == source.file && cached.modified &&
+                    ((!exists && input.remote) || (cached.modified == source.modified && cached.bytes == source.bytes))) {
+                    if (!exists && source.enabled) missing = true;
+                    next->sources[id].modified = cached.modified;
+                    next->sources[id].bytes = cached.bytes;
+                    reuse[old->second] = static_cast<int>(id);
+                    return true;
+                }
+            }
+            if (!exists && (input.remote || !source.enabled)) {
+                if (source.enabled) missing = true;
+                return true;
+            }
+            try {
+                p2p::list rows;
+                if (!LoadList(input.file, rows)) throw std::runtime_error("List file is missing");
+                for (const auto &r : rows) next->Add(id, {r.start.ipl, r.end.ipl}, r.name);
+            } catch (const std::exception &ex) {
+                if (source.enabled) throw std::runtime_error(TSTRING_UTF8(source.name) + ": " + ex.what());
+                next->sources[id].modified = 0; // Retry the disabled file when it is enabled.
+            }
+            return true;
+        }
+        if (step++ == inputs.size()) {
+            if (previous) for (const auto &e : previous->entries) {
+                int id = reuse[e.source];
+                if (id >= 0) next->Add(static_cast<unsigned>(id), e.range, previous->labels[e.label]);
+            }
+            for (const auto &ex : next->exceptions) {
+                const bool global = ex.target.empty();
+                tstring title = L"All lists";
+                if (!global) {
+                    auto found = std::find_if(inputs.begin(), inputs.end(), [&](const Input &i) { return i.source.key == ex.target; });
+                    title = found == inputs.end() ? L"Removed source" : found->source.name;
+                }
+                unsigned id = next->AddSource({ex.target, title, global ? rules::Kind::OverrideAllow : rules::Kind::Exception,
+                                                ex.direction, true});
+                next->Add(id, ex.range, global ? L"Global exception" : L"Source exception");
+            }
+            next->Build();
+            return true;
+        }
+        return false;
+    };
+    if (parent) {
+        LoadingData data;
+        tstring title = LoadString(IDS_GENCACHE);
+        data.Title = title.c_str();
+        data.InitFunc = [&]() { return static_cast<int>(inputs.size()+1); };
+        data.ProcessFunc = process;
+        if (DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LOADING), parent,
+                           Loading_DlgProc, reinterpret_cast<LPARAM>(&data)) != 0)
+            throw std::runtime_error("Unable to finish loading IP lists; previous policy retained");
+    } else while (process()) {}
+    g_filter->setpolicy(next);
+    SendMessage(g_tabs[0].Tab, WM_LOG_RANGES, 0, 0);
+    if (missing && parent) MessageBox(parent, IDS_NEEDUPDATETEXT, IDS_NEEDUPDATE, MB_ICONWARNING|MB_OK);
+}
 }
 
 // A modal progress dialog can dispatch another list change while the cache is being built.

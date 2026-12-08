@@ -174,6 +174,38 @@ void pbfilter_base::setranges(const p2p::list &ranges, bool block)
     (block ? m_blockcount : m_allowcount) = addresses;
 }
 
+std::shared_ptr<const rules::Index> pbfilter_base::currentPolicy() const {
+    mutex::scoped_lock lock(m_labelslock);
+    return m_policy;
+}
+
+void pbfilter_base::setpolicy(std::shared_ptr<const rules::Index> index) {
+    const size_t header = offsetof(PBRANGES, ranges);
+    if (index->policy.size() > (MAXDWORD - header) / sizeof(PBIPRANGE))
+        throw std::length_error("IPv4 policy exceeds driver transfer limit");
+    const DWORD bytes = static_cast<DWORD>(header + index->policy.size() * sizeof(PBIPRANGE));
+    std::unique_ptr<PBRANGES, decltype(&free)> data(static_cast<PBRANGES*>(calloc(1, bytes)), &free);
+    if (!data) throw std::bad_alloc();
+    data->block = 1;
+    data->count = static_cast<ULONG>(index->policy.size());
+    if (data->count) memcpy(data->ranges, index->policy.data(), bytes-header);
+    mutex::scoped_lock lock(m_labelslock);
+    data->labelsid = m_blocklabelsid + 1;
+    std::uint64_t cutoff = 0;
+    m_retired.push_back({0, m_blocklabelsid, m_policy});
+    const DWORD error = m_filter.rawio(IOCTL_PEERBLOCK_SETDIRECTIONS, data.get(), bytes, &cutoff, sizeof(cutoff));
+    if (error != ERROR_SUCCESS) {
+        m_retired.pop_back();
+        throw win32_error("Installing connection policy (matching pbfilter.sys required)", error);
+    }
+    if (cutoff <= m_consumed || cutoff == m_cutoff || !m_policy) m_retired.pop_back();
+    else m_retired.back().until = cutoff;
+    m_cutoff = cutoff;
+    m_blocklabelsid = data->labelsid;
+    m_policy = std::move(index);
+    m_blockcount = m_policy->addressCount;
+}
+
 static void WritePorts(driver &device, DWORD request, const std::set<USHORT> &ports)
 {
     std::vector<USHORT> values(ports.begin(), ports.end());
@@ -258,7 +290,30 @@ void pbfilter_base::thread_func()
 				a.dest.addr6 = pbn.dest.addr6;
 			}
 
-            if (pbn.label && a.type != action::none) {
+            if (a.type == action::blocked) {
+                std::shared_ptr<const rules::Index> index;
+                {
+                    mutex::scoped_lock guard(m_labelslock);
+                    if (pbn.labelsid == m_blocklabelsid) index = m_policy;
+                    else for (const auto &retired : m_retired)
+                        if (retired.generation == pbn.labelsid) { index = retired.index; break; }
+                    ++m_consumed;
+                    while (!m_retired.empty() && m_retired.front().until <= m_consumed) m_retired.pop_front();
+                }
+                if (index) {
+                    auto trace = std::make_shared<rules::Trace>(index->Explain(static_cast<unsigned>(pbn.label >> 2),
+                                                                                static_cast<unsigned>(pbn.label & 3)));
+                    if (!trace->hits.empty()) {
+                        for (const auto &hit : trace->hits) {
+                            if (!a.label.empty()) a.label += L"; ";
+                            a.label += hit.source;
+                            if (!hit.label.empty()) a.label += L" / " + hit.label;
+                        }
+                        a.trace = std::move(trace);
+                    }
+                }
+                if (!a.trace) a.label = L"Source information unavailable";
+            } else if (pbn.label && a.type == action::allowed) {
                 mutex::scoped_lock guard(m_labelslock);
                 const bool blocked = a.type == action::blocked;
                 const auto &names = blocked ? m_blocklabels : m_allowlabels;

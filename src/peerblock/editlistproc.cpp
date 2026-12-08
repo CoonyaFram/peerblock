@@ -22,6 +22,8 @@
 
 #include "stdafx.h"
 #include "resource.h"
+#include <boost/algorithm/string/predicate.hpp>
+#include <boost/algorithm/string/trim.hpp>
 using namespace std;
 
 static INT_PTR g_ret;
@@ -60,7 +62,7 @@ static void EditList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 			OPENFILENAME ofn={0};
 			ofn.lStructSize=sizeof(ofn);
 			ofn.hwndOwner=hwnd;
-			ofn.lpstrFilter=_T("PeerBlock Lists (*.p2p; *.p2b; *.txt)\0*.p2p;*.p2p;*.p2b;*.txt\0")_T("All Files (*.*)\0*.*\0");
+			ofn.lpstrFilter=_T("IPv4 lists and archives\0*.p2p;*.p2b;*.txt;*.dat;*.ipset;*.netset;*.cidr;*.gz;*.zip;*.7z\0")_T("All Files (*.*)\0*.*\0");
 			ofn.lpstrFile=file;
 			ofn.nMaxFile=MAX_PATH;
 			ofn.Flags=OFN_PATHMUSTEXIST|OFN_FILEMUSTEXIST;
@@ -132,7 +134,11 @@ static void EditList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 				g_ret|=LISTS_NEEDRELOAD;
 			}
 
-			(*list)->Description=GetDlgItemText(hwnd, IDC_DESCRIPTION);
+			const auto name = GetDlgItemText(hwnd, IDC_DESCRIPTION);
+            const auto direction = ReadListDirection(hwnd);
+            if (direction != (*list)->Direction || name != (*list)->Description) g_ret |= LISTS_NEEDRELOAD;
+            (*list)->Description = name;
+            (*list)->Direction = direction;
 
 			EndDialog(hwnd, g_ret);
 		} break;
@@ -155,6 +161,7 @@ static BOOL EditList_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam) {
 		ComboBox_AddString(url, g_presets[i]);
 	ComboBox_SetCurSel(url, 3);
 
+	InitListDirection(hwnd, (*list)->Direction);
 	CheckDlgButton(hwnd, ((*list)->Type==List::Allow)?IDC_ALLOW:IDC_BLOCK, BST_CHECKED);
 	SetDlgItemText(hwnd, IDC_DESCRIPTION, (*list)->Description.c_str());
 

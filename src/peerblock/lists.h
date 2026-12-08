@@ -21,6 +21,7 @@
 
 #pragma once
 
+#include "resource.h"
 #include <p2p/list.hpp>
 #include <windows.h>
 #include "pathx.hpp"
@@ -32,3 +33,15 @@ vector<DynamicList>::size_type FindUrl(tstring _url, vector<DynamicList> &_list)
 
 extern p2p::list g_tempallow;
 extern p2p::list g_tempblock;
+
+inline void InitListDirection(HWND hwnd, unsigned direction) {
+    HWND combo = GetDlgItem(hwnd, IDC_RULE_DIRECTION);
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Inbound"));
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Outbound"));
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Both"));
+    SendMessageW(combo, CB_SETCURSEL, direction - 1, 0);
+}
+inline unsigned ReadListDirection(HWND hwnd) {
+    LRESULT row = SendDlgItemMessageW(hwnd, IDC_RULE_DIRECTION, CB_GETCURSEL, 0, 0);
+    return row >= 0 && row <= 2 ? static_cast<unsigned>(row+1) : rules::Both;
+}

@@ -10,6 +10,7 @@ typedef struct TAG_PBIPRANGE {
 typedef struct {
     PBIPRANGE *ranges;
     unsigned int count, labelsid;
+    int directional;
 } PB_RANGE_TABLE;
 
 typedef struct { unsigned char bits[65536 / 8]; } PB_PORT_MAP;
@@ -47,7 +48,7 @@ static __inline int PbHasPort(const PB_PORT_MAP *map, unsigned short port)
 }
 
 static __inline PB_MATCH PbClassifyRemote(const PB_POLICY *policy, unsigned int ip, int tcp,
-                                         unsigned short localPort, unsigned short remotePort)
+                                         unsigned short localPort, unsigned short remotePort, unsigned int direction)
 {
     PB_MATCH result = {2, 0, 0};
     const PBIPRANGE *range;
@@ -59,7 +60,7 @@ static __inline PB_MATCH PbClassifyRemote(const PB_POLICY *policy, unsigned int 
         result.labelsid = policy->allowed.labelsid;
     } else {
         range = inranges(policy->blocked.ranges, policy->blocked.count, ip);
-        if (!range) return result;
+        if (!range || (policy->blocked.directional && !(range->label & direction))) return result;
         result.action = 0;
         result.labelsid = policy->blocked.labelsid;
     }

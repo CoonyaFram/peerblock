@@ -1,0 +1,214 @@
+#include "rule_index.h"
+#include <algorithm>
+#include <iomanip>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+#include <utility>
+
+namespace rules {
+using std::vector;
+using std::wstring;
+
+wstring FormatIP(unsigned ip) {
+    return std::to_wstring(ip >> 24) + L"." + std::to_wstring((ip >> 16) & 255) + L"." +
+           std::to_wstring((ip >> 8) & 255) + L"." + std::to_wstring(ip & 255);
+}
+
+bool ParseIP(const wstring &text, unsigned &ip) {
+    size_t pos = 0;
+    unsigned result = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (i && (pos == text.size() || text[pos++] != L'.')) return false;
+        if (pos == text.size() || text[pos] < L'0' || text[pos] > L'9') return false;
+        unsigned octet = 0;
+        do {
+            octet = octet * 10 + text[pos++] - L'0';
+            if (octet > 255) return false;
+        } while (pos < text.size() && text[pos] >= L'0' && text[pos] <= L'9');
+        result = (result << 8) | octet;
+    }
+    if (pos != text.size()) return false;
+    ip = result;
+    return true;
+}
+
+wstring EncodeHits(const Trace &trace) {
+    if (trace.hits.empty()) return {};
+    std::wostringstream out;
+    out << trace.direction;
+    for (const auto &hit : trace.hits)
+        out << L' ' << hit.range.first << L' ' << hit.range.last << L' ' << hit.direction << L' '
+            << std::quoted(hit.key) << L' ' << std::quoted(hit.source) << L' ' << std::quoted(hit.label);
+    return out.str();
+}
+
+Trace DecodeHits(const wstring &data, unsigned sourceIp, unsigned destIp) {
+    Trace trace;
+    std::wistringstream in(data);
+    if (!(in >> trace.direction) || (trace.direction != Inbound && trace.direction != Outbound)) return {};
+    trace.ip = trace.direction == Inbound ? sourceIp : destIp;
+    while (in >> std::ws && !in.eof()) {
+        Hit hit;
+        if (!(in >> hit.range.first >> hit.range.last >> hit.direction >> std::quoted(hit.key) >>
+              std::quoted(hit.source) >> std::quoted(hit.label)) ||
+            trace.ip < hit.range.first || trace.ip > hit.range.last || !(hit.direction & trace.direction)) return {};
+        trace.hits.push_back(std::move(hit));
+    }
+    return trace;
+}
+
+unsigned Index::AddSource(Source source) {
+    sources.push_back(std::move(source));
+    return static_cast<unsigned>(sources.size() - 1);
+}
+void Index::Add(unsigned source, Span range, const wstring &name) {
+    if (entries.size() >= static_cast<size_t>((std::numeric_limits<int>::max)())) throw std::length_error("Too many list entries");
+    auto label = names.emplace(name, static_cast<unsigned>(labels.size()));
+    if (label.second) labels.push_back(name);
+    entries.push_back({range, source, label.first->second, 0});
+}
+
+static bool Before(Span a, Span b) {
+    return a.first < b.first || (a.first == b.first && a.last < b.last);
+}
+static void Union(vector<Span> &spans) {
+    std::sort(spans.begin(), spans.end(), Before);
+    size_t n = 0;
+    for (Span s : spans) {
+        if (n && static_cast<std::uint64_t>(spans[n-1].last) + 1 >= s.first)
+            spans[n-1].last = (std::max)(spans[n-1].last, s.last);
+        else spans[n++] = s;
+    }
+    spans.resize(n);
+}
+static vector<Span>::const_iterator FirstEndingAt(const vector<Span> &v, unsigned ip) {
+    return std::lower_bound(v.begin(), v.end(), ip, [](Span s, unsigned value) { return s.last < value; });
+}
+struct Change {
+    std::uint64_t at;
+    Kind kind;
+    unsigned direction;
+    int delta;
+};
+
+void Index::Build() {
+    exclusions.clear();
+    exclusions.resize(sources.size());
+    for (unsigned s = 0; s < sources.size(); ++s) {
+        if (sources[s].kind != Kind::Block && sources[s].kind != Kind::TemporaryBlock) continue;
+        for (const auto &ex : exceptions) {
+            if (ex.target.empty() || ex.target != sources[s].key) continue;
+            for (unsigned d = 0; d < 2; ++d)
+                if (ex.direction & (1u << d)) exclusions[s][d].push_back(ex.range);
+        }
+        for (auto &v : exclusions[s]) Union(v);
+    }
+    std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+        if (Before(a.range, b.range)) return true;
+        if (Before(b.range, a.range)) return false;
+        return a.source < b.source || (a.source == b.source && a.label < b.label);
+    });
+    names.clear();
+    names.rehash(0);
+    if (!entries.empty()) BuildTree(0, entries.size());
+    vector<Change> changes;
+    auto add = [&](std::uint64_t first, unsigned last, Kind kind, unsigned direction) {
+        if (first > last) return;
+        changes.push_back({first, kind, direction, 1});
+        changes.push_back({static_cast<std::uint64_t>(last) + 1, kind, direction, -1});
+    };
+    for (const Entry &e : entries) {
+        const Source &source = sources[e.source];
+        if (!source.enabled || source.kind == Kind::Exception) continue;
+        const auto &except = exclusions[e.source];
+        if (except[0].empty() && except[1].empty()) {
+            add(e.range.first, e.range.last, source.kind, source.direction);
+            continue;
+        }
+        for (unsigned d = 0; d < 2; ++d) {
+            unsigned dir = 1u << d;
+            if (!(dir & source.direction)) continue;
+            std::uint64_t start = e.range.first;
+            for (auto it = FirstEndingAt(except[d], e.range.first); it != except[d].end() && it->first <= e.range.last; ++it) {
+                if (start < it->first) add(start, it->first - 1, source.kind, dir);
+                start = static_cast<std::uint64_t>(it->last) + 1;
+            }
+            add(start, e.range.last, source.kind, dir);
+        }
+    }
+    std::sort(changes.begin(), changes.end(), [](const Change &a, const Change &b) { return a.at < b.at; });
+    int counts[2][4] = {};
+    policy.clear();
+    addressCount = 0;
+    for (size_t i = 0; i < changes.size();) {
+        const auto at = changes[i].at;
+        do {
+            const Change &change = changes[i++];
+            for (unsigned d = 0; d < 2; ++d)
+                if (change.direction & (1u << d)) counts[d][static_cast<size_t>(change.kind)] += change.delta;
+        } while (i < changes.size() && changes[i].at == at);
+        if (i == changes.size()) break;
+        unsigned mask = 0;
+        for (unsigned d = 0; d < 2; ++d) {
+            const int *c = counts[d];
+            if (!c[static_cast<int>(Kind::OverrideAllow)] &&
+                (c[static_cast<int>(Kind::TemporaryBlock)] || (c[static_cast<int>(Kind::Block)] && !c[static_cast<int>(Kind::Allow)])))
+                mask |= 1u << d;
+        }
+        if (!mask) continue;
+        const unsigned last = static_cast<unsigned>(changes[i].at - 1);
+        addressCount += changes[i].at - at;
+        if (!policy.empty() && policy.back().label == mask && policy.back().end + 1ull == at) policy.back().end = last;
+        else policy.push_back({mask, static_cast<unsigned>(at), last});
+    }
+}
+
+unsigned Index::BuildTree(size_t begin, size_t end) {
+    const size_t mid = begin + (end - begin) / 2;
+    unsigned last = entries[mid].range.last;
+    if (begin < mid) last = (std::max)(last, BuildTree(begin, mid));
+    if (mid+1 < end) last = (std::max)(last, BuildTree(mid+1, end));
+    return entries[mid].maxEnd = last;
+}
+void Index::Find(size_t begin, size_t end, unsigned ip, vector<unsigned> &found) const {
+    if (begin == end || entries[begin].range.first > ip) return;
+    const size_t mid = begin + (end - begin) / 2;
+    const Entry &e = entries[mid];
+    if (e.maxEnd < ip) return;
+    Find(begin, mid, ip, found);
+    if (e.range.first <= ip && ip <= e.range.last) found.push_back(static_cast<unsigned>(mid));
+    Find(mid+1, end, ip, found);
+}
+vector<unsigned> Index::Containing(unsigned ip) const {
+    vector<unsigned> found;
+    Find(0, entries.size(), ip, found);
+    return found;
+}
+bool Index::Excluded(unsigned source, unsigned ip, unsigned direction) const {
+    const auto &v = exclusions[source][direction == Inbound ? 0 : 1];
+    auto it = FirstEndingAt(v, ip);
+    return it != v.end() && it->first <= ip;
+}
+Trace Index::Explain(unsigned ip, unsigned direction) const {
+    Trace trace;
+    trace.ip = ip;
+    trace.direction = direction;
+    const auto *effective = inranges(policy.data(), static_cast<unsigned>(policy.size()), ip);
+    if (!effective || !(effective->label & direction)) return trace;
+    auto found = Containing(ip);
+    bool listAllow = false;
+    for (auto id : found) {
+        const Source &s = sources[entries[id].source];
+        if (s.enabled && s.kind == Kind::Allow && (s.direction & direction)) listAllow = true;
+    }
+    for (auto id : found) {
+        const Entry &entry = entries[id];
+        const Source &s = sources[entry.source];
+        if (!s.enabled || !(s.direction & direction) || Excluded(entry.source, ip, direction)) continue;
+        if (s.kind == Kind::TemporaryBlock || (s.kind == Kind::Block && !listAllow))
+            trace.hits.push_back({s.key, s.name, labels[entry.label], entry.range, s.direction});
+    }
+    return trace;
+}
+}

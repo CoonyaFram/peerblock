@@ -36,6 +36,7 @@ void OpenNotificationQueue(NOTIFICATION_QUEUE *queue)
 {
     KIRQL irql;
     KeAcquireSpinLock(&queue->lock, &irql);
+    queue->blockedEnqueued = 0;
     queue->open = TRUE;
     KeReleaseSpinLock(&queue->lock, irql);
 }
@@ -91,13 +92,14 @@ void DestroyNotificationQueue(NOTIFICATION_QUEUE *queue)
     }
 }
 
-void Notification_Send(NOTIFICATION_QUEUE *queue, const PBNOTIFICATION *notification)
+PIRP Notification_Queue(NOTIFICATION_QUEUE *queue, const PBNOTIFICATION *notification)
 {
     KIRQL irql;
     PIRP reader = NULL;
     KeAcquireSpinLock(&queue->lock, &irql);
     if (queue->open) {
         reader = TakeReader(queue);
+        if (!notification->action && (reader || queue->count < PB_NOTIFICATION_CAPACITY)) ++queue->blockedEnqueued;
         if (reader) {
             RtlCopyMemory(reader->AssociatedIrp.SystemBuffer, notification, sizeof(*notification));
         } else if (queue->count < PB_NOTIFICATION_CAPACITY) {
@@ -106,7 +108,15 @@ void Notification_Send(NOTIFICATION_QUEUE *queue, const PBNOTIFICATION *notifica
         }
     }
     KeReleaseSpinLock(&queue->lock, irql);
+    return reader;
+}
+
+void Notification_Finish(PIRP reader) {
     if (reader) CompleteRead(reader, STATUS_SUCCESS);
+}
+
+void Notification_Send(NOTIFICATION_QUEUE *queue, const PBNOTIFICATION *notification) {
+    Notification_Finish(Notification_Queue(queue, notification));
 }
 
 NTSTATUS Notification_Recieve(NOTIFICATION_QUEUE *queue, PIRP irp)

@@ -30,14 +30,19 @@
 #include "tstring.h"
 #include "pathx.hpp"
 
+#include "rule_index.h"
+
+tstring NewListKey();
+
 struct List {
 	enum ListType { Block, Allow };
 
-	tstring Description;
+	tstring Description, Key;
+    unsigned Direction = rules::Both;
 	ListType Type;
 	bool Enabled;
 
-	List() : Enabled(true) {}
+	List() : Key(NewListKey()), Type(Block), Enabled(true) {}
 	virtual ~List() {}
 
 	virtual path Path() const=0;
@@ -178,6 +183,7 @@ struct Configuration {
 	int ListEditorColumns[3];
 	int ListManagerColumns[3];
 	int UpdateColumns[3];
+	std::vector<rules::Exception> Exceptions;
 	std::vector<StaticList> StaticLists;
 	std::vector<DynamicList> DynamicLists;
 	PortSet PortSet;

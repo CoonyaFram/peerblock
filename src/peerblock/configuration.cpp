@@ -687,13 +687,20 @@ bool Configuration::Load()
 			if(!GetChild(list, "Enabled", enabled))
 				enabled=true;
 
-			if(file.length()>0) {
+			unsigned direction = rules::Both;
+            GetChild(list, "Direction", direction);
+            if (direction < 1 || direction > 3) direction = rules::Both;
+            tstring key;
+            GetChild(list, "Key", key);
+            if(file.length()>0) {
 				StaticList l;
 
 				l.Type=(type=="allow")?List::Allow:List::Block;
 				l.File=UTF8_TSTRING(file);
 				l.Description=UTF8_TSTRING(description);
 				l.Enabled=enabled;
+                l.Direction = direction;
+                if (!key.empty()) l.Key = key;
 
 				this->StaticLists.push_back(l);
 			}
@@ -704,6 +711,8 @@ bool Configuration::Load()
 				l.Url=UTF8_TSTRING(url);
 				l.Description=UTF8_TSTRING(description);
 				l.Enabled=enabled;
+                l.Direction = direction;
+                if (!key.empty()) l.Key = key;
 				l.FailedUpdate=failedupdate;
 
 				if(lastupdate.length()>0) {
@@ -727,6 +736,13 @@ bool Configuration::Load()
 				this->DynamicLists.push_back(l);
 			}
 		}
+        for (auto e = lists->FirstChildElement("Exception"); e; e = e->NextSiblingElement("Exception")) {
+            rules::Exception ex{};
+            GetChild(e, "Target", ex.target);
+            if (GetChild(e, "First", ex.range.first) && GetChild(e, "Last", ex.range.last) &&
+                GetChild(e, "Direction", ex.direction) && ex.range.first <= ex.range.last &&
+                ex.direction >= 1 && ex.direction <= 3) Exceptions.push_back(ex);
+        }
 	}
 
 	TRACEI("[Configuration] [Load]    parsing I-Blocklist Subscription element");
@@ -970,6 +986,14 @@ void Configuration::Save(const TCHAR * _filename)
 
 	{
 		TiXmlElement *lists=InsertChild(root, "Lists");
+        for (const auto &ex : Exceptions) {
+            auto e = InsertChild(lists, "Exception");
+            InsertChild(e, "Target", ex.target);
+            InsertChild(e, "First", ex.range.first);
+            InsertChild(e, "Last", ex.range.last);
+            InsertChild(e, "Direction", ex.direction);
+        }
+
 
 		for(vector<StaticList>::size_type i=0; i<this->StaticLists.size(); i++) {
 			TiXmlElement *list=InsertChild(lists, "List");
@@ -978,6 +1002,8 @@ void Configuration::Save(const TCHAR * _filename)
 			InsertChild(list, "Type", (this->StaticLists[i].Type==List::Allow)?"allow":"block");
 			InsertChild(list, "Description", this->StaticLists[i].Description);
 			InsertChild(list, "Enabled", this->StaticLists[i].Enabled);
+            InsertChild(list, "Direction", this->StaticLists[i].Direction);
+            InsertChild(list, "Key", this->StaticLists[i].Key);
 		}
 
 		for(vector<DynamicList>::size_type i=0; i<this->DynamicLists.size(); i++) {
@@ -987,6 +1013,8 @@ void Configuration::Save(const TCHAR * _filename)
 			InsertChild(list, "Type", (this->DynamicLists[i].Type==List::Allow)?"allow":"block");
 			InsertChild(list, "Description", this->DynamicLists[i].Description);
 			InsertChild(list, "Enabled", this->DynamicLists[i].Enabled);
+            InsertChild(list, "Direction", this->DynamicLists[i].Direction);
+            InsertChild(list, "Key", this->DynamicLists[i].Key);
 			InsertChild(list, "FailedUpdate", this->DynamicLists[i].FailedUpdate);
 
 			TiXmlElement *lastupdate=InsertChild(list, "LastUpdate");
@@ -1045,6 +1073,16 @@ void Configuration::Save(const TCHAR * _filename)
 ///   True if we generated a new ID, false if not.
 /// </returns>
 //
+tstring NewListKey() {
+    UUID uuid;
+    const auto status = UuidCreate(&uuid);
+    if (status != RPC_S_OK && status != RPC_S_UUID_LOCAL_ONLY) throw std::runtime_error("Cannot assign a list identifier");
+    RPC_WSTR text = nullptr;
+    if (UuidToStringW(&uuid, &text) != RPC_S_OK) throw std::runtime_error("Cannot format list identifier");
+    std::unique_ptr<std::remove_pointer<RPC_WSTR>::type, void(*)(RPC_WSTR)> guard(text, [](RPC_WSTR p) { RpcStringFreeW(&p); });
+    return reinterpret_cast<const wchar_t*>(text);
+}
+
 bool Configuration::EnsureUniqueId()
 {
     if (!UniqueId.empty()) {

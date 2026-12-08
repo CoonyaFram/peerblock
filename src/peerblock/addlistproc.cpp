@@ -28,6 +28,8 @@
 
 #include "stdafx.h"
 #include "resource.h"
+#include <boost/algorithm/string/predicate.hpp>
+#include <boost/algorithm/string/trim.hpp>
 #include "listurls.h"
 using namespace std;
 
@@ -233,7 +235,7 @@ static void AddList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify) 
 			OPENFILENAME ofn={0};
 			ofn.lStructSize=sizeof(ofn);
 			ofn.hwndOwner=hwnd;
-			ofn.lpstrFilter=_T("PeerBlock Lists (*.p2p; *.p2b; *.txt)\0*.p2p;*.p2p;*.p2b;*.txt\0")_T("All Files (*.*)\0*.*\0");
+			ofn.lpstrFilter=_T("IPv4 lists and archives\0*.p2p;*.p2b;*.txt;*.dat;*.ipset;*.netset;*.cidr;*.gz;*.zip;*.7z\0")_T("All Files (*.*)\0*.*\0");
 			ofn.lpstrFile=file;
 			ofn.nMaxFile=MAX_PATH;
 			ofn.Flags=OFN_PATHMUSTEXIST|OFN_FILEMUSTEXIST;
@@ -308,6 +310,7 @@ static void AddList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify) 
 			if (addedList)
 			{
 				TRACEI("[addlistproc] [AddList_OnCommand]    finishing list-add");
+				(*list)->Direction=ReadListDirection(hwnd);
 				(*list)->Type=(IsDlgButtonChecked(hwnd, IDC_BLOCK)==BST_CHECKED)?List::Block:List::Allow;
 				(*list)->Description=GetDlgItemText(hwnd, IDC_DESCRIPTION);
 			}
@@ -340,6 +343,7 @@ static BOOL AddList_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	ComboBox_SetCurSel(url, 2);
 
 	CheckDlgButton(hwnd, IDC_ADDURL, BST_CHECKED);
+	InitListDirection(hwnd, rules::Both);
 	CheckDlgButton(hwnd, IDC_BLOCK, BST_CHECKED);
 	EnableWindow(GetDlgItem(hwnd, IDC_FILE), FALSE);
 	EnableWindow(GetDlgItem(hwnd, IDC_BROWSE), FALSE);

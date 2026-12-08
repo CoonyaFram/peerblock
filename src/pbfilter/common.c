@@ -37,7 +37,7 @@ static void *AllocatePolicy(SIZE_T bytes)
 #endif
 }
 
-NTSTATUS SetRanges(const PBRANGES *input, int block)
+NTSTATUS ReplaceRanges(const PBRANGES *input, int block, ULONGLONG *cutoff)
 {
     PB_RANGE_TABLE replacement = {0};
     PB_RANGE_TABLE *table = block ? &g_internal->policy.blocked : &g_internal->policy.allowed;
@@ -46,8 +46,10 @@ NTSTATUS SetRanges(const PBRANGES *input, int block)
     if (input && input->count) {
         SIZE_T bytes = (SIZE_T)input->count * sizeof(PBIPRANGE);
         ULONG i;
+        replacement.directional = block == 2;
         for (i = 0; i < input->count; ++i) {
-            if (input->ranges[i].start > input->ranges[i].end ||
+            if ((replacement.directional && (input->ranges[i].label == 0 || input->ranges[i].label > 3)) ||
+                input->ranges[i].start > input->ranges[i].end ||
                 (i && input->ranges[i-1].end >= input->ranges[i].start))
                 return STATUS_INVALID_PARAMETER;
         }
@@ -60,10 +62,17 @@ NTSTATUS SetRanges(const PBRANGES *input, int block)
     KeAcquireSpinLock(&g_internal->rangeslock, &irql);
     old = table->ranges;
     *table = replacement;
+    if (cutoff) {
+        KeAcquireSpinLockAtDpcLevel(&g_internal->queue.lock);
+        *cutoff = g_internal->queue.blockedEnqueued;
+        KeReleaseSpinLockFromDpcLevel(&g_internal->queue.lock);
+    }
     KeReleaseSpinLock(&g_internal->rangeslock, irql);
     if (old) ExFreePoolWithTag(old, '02GP');
     return STATUS_SUCCESS;
 }
+
+NTSTATUS SetRanges(const PBRANGES *input, int block) { return ReplaceRanges(input, block, NULL); }
 
 static NTSTATUS SetPorts(PB_PORT_MAP **slot, const USHORT *ports, ULONG count)
 {

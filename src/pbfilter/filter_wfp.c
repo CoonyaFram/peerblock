@@ -101,17 +101,27 @@ static void NTAPI Classify(const FWPS_INCOMING_VALUES0 *in, const FWPS_INCOMING_
 
     if (hasIPv4) {
         KeAcquireSpinLock(&g_internal->rangeslock, &irql);
-        match = PbClassifyRemote(&g_internal->policy, ip, notice.protocol == IPPROTO_TCP, localPort, remotePort);
-        KeReleaseSpinLock(&g_internal->rangeslock, irql);
+        match = PbClassifyRemote(&g_internal->policy, ip, notice.protocol == IPPROTO_TCP, localPort, remotePort, inbound ? 1u : 2u);
+        /* The x64 front end resolves the original range(s) using this policy generation. */
+        if (!match.action && g_internal->policy.blocked.directional)
+            match.label = (size_t)(((UINT64)ip << 2) | (inbound ? 1u : 2u));
+        notice.action = match.action;
+        notice.label = match.label;
+        notice.labelsid = match.labelsid;
+        /* Publish in policy order. Complete an IRP only after both spin locks have been released. */
+        {
+            PIRP reader = Notification_Queue(&g_internal->queue, &notice);
+            KeReleaseSpinLock(&g_internal->rangeslock, irql);
+            Notification_Finish(reader);
+        }
+    } else {
+        notice.action = 2;
+        Notification_Send(&g_internal->queue, &notice);
     }
     if (match.action == 0) {
         out->actionType = FWP_ACTION_BLOCK;
         out->rights &= ~FWPS_RIGHT_ACTION_WRITE;
     }
-    notice.action = match.action;
-    notice.label = match.label;
-    notice.labelsid = match.labelsid;
-    Notification_Send(&g_internal->queue, &notice);
 }
 
 static NTSTATUS NTAPI NullNotify(FWPS_CALLOUT_NOTIFY_TYPE type, const GUID *key, FWPS_FILTER0 *filter)
@@ -243,6 +253,7 @@ static NTSTATUS Driver_OnDeviceControl(PDEVICE_OBJECT device, PIRP irp)
 		DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:  < IOCTL_PEERBLOCK_HOOK\n");
 		break;
 
+	case IOCTL_PEERBLOCK_SETDIRECTIONS:
 	case IOCTL_PEERBLOCK_SETRANGES:
 	{
 		PBRANGES *ranges;
@@ -256,7 +267,17 @@ static NTSTATUS Driver_OnDeviceControl(PDEVICE_OBJECT device, PIRP irp)
 		   ranges->count <= (inputlen - offsetof(PBRANGES, ranges)) / sizeof(PBIPRANGE))
 		{
 			DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:    setting ranges\n");
-			irp->IoStatus.Status = SetRanges(ranges, ranges->block);
+			if (controlcode == IOCTL_PEERBLOCK_SETDIRECTIONS) {
+                ULONGLONG cutoff = 0;
+                irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
+                if (irpstack->Parameters.DeviceIoControl.OutputBufferLength >= sizeof(cutoff)) {
+                    irp->IoStatus.Status = ReplaceRanges(ranges, 2, &cutoff);
+                    if (NT_SUCCESS(irp->IoStatus.Status)) {
+                        RtlCopyMemory(irp->AssociatedIrp.SystemBuffer, &cutoff, sizeof(cutoff));
+                        irp->IoStatus.Information = sizeof(cutoff);
+                    }
+                }
+            } else irp->IoStatus.Status = SetRanges(ranges, !!ranges->block);
 		}
 		else
 		{

@@ -13,21 +13,30 @@ int main(void)
     unsigned int i, ip = 0;
     PB_MATCH match;
     CHECK(!inranges(NULL, 0, 0));
-    CHECK(PbClassifyRemote(&rules, 0, 0, 0, 0).action == 0);
-    CHECK(PbClassifyRemote(&rules, 0xffffffffu, 0, 0, 0).action == 0);
+    CHECK(PbClassifyRemote(&rules, 0, 0, 0, 0, 3).action == 0);
+    CHECK(PbClassifyRemote(&rules, 0xffffffffu, 0, 0, 0, 3).action == 0);
     for (i = 1; i <= 255; ++i) {
         unsigned int expected = i >= 120 && i <= 129 ? 1 : i >= 100 && i <= 199 ? 0 : 2;
-        match = PbClassifyRemote(&rules, i, 1, 49152, 443);
+        match = PbClassifyRemote(&rules, i, 1, 49152, 443, 3);
         CHECK(match.action == expected);
         if (expected == 0) CHECK(match.label == 11 && match.labelsid == 7);
         if (expected == 1) CHECK(match.label == 20 && match.labelsid == 3);
     }
+    rules.blocked.directional = 1;
+    blocks[1].label = 1;
+    CHECK(PbClassifyRemote(&rules, 110, 1, 443, 54321, 1).action == 0);
+    CHECK(PbClassifyRemote(&rules, 110, 1, 54321, 443, 2).action == 2);
+    CHECK(PbClassifyRemote(&rules, 125, 1, 443, 54321, 1).action == 1);
+    blocks[1].label = 2;
+    CHECK(PbClassifyRemote(&rules, 110, 0, 1234, 53, 2).action == 0);
+    CHECK(PbClassifyRemote(&rules, 110, 0, 1234, 53, 1).action == 2);
+    rules.blocked.directional = 0;
     PbAddPort(&local, 0);
     PbAddPort(&remote, 65535);
-    CHECK(PbClassifyRemote(&rules, 110, 1, 0, 9).action == 2);
-    CHECK(PbClassifyRemote(&rules, 110, 1, 9, 65535).action == 2);
-    CHECK(PbClassifyRemote(&rules, 110, 1, 65535, 0).action == 0);
-    CHECK(PbClassifyRemote(&rules, 110, 0, 0, 65535).action == 0);
+    CHECK(PbClassifyRemote(&rules, 110, 1, 0, 9, 3).action == 2);
+    CHECK(PbClassifyRemote(&rules, 110, 1, 9, 65535, 3).action == 2);
+    CHECK(PbClassifyRemote(&rules, 110, 1, 65535, 0, 3).action == 0);
+    CHECK(PbClassifyRemote(&rules, 110, 0, 0, 65535, 3).action == 0);
     for (i = 0; i < 65536; i += 3) PbAddPort(&local, (unsigned short)i);
     for (i = 0; i < 65536; ++i) CHECK(!!PbHasPort(&local, (unsigned short)i) == (i % 3 == 0));
     CHECK(PbTunnelIPv4(tunnel, &ip) && ip == 0xc0000209u);

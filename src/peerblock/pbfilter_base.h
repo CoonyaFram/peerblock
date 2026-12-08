@@ -23,6 +23,9 @@
 
 #pragma once
 
+#include <deque>
+#include <memory>
+#include "rule_index.h"
 #include <string>
 #include <vector>
 #include <boost/cstdint.hpp>
@@ -41,6 +44,7 @@ class pbfilter_base {
 public:
 	struct action {
 		std::wstring label;
+        std::shared_ptr<const rules::Trace> trace;
 		union {
 			sockaddr addr;
 			sockaddr_in addr4;
@@ -53,6 +57,8 @@ public:
 
 	void setblock(bool block);
 
+	void setpolicy(std::shared_ptr<const rules::Index> index);
+    std::shared_ptr<const rules::Index> currentPolicy() const;
 	void setranges(const p2p::list &ranges, bool block);
 
 	void setdestinationports(const std::set<USHORT> &ports);
@@ -80,6 +86,10 @@ private:
 
 	std::vector<wchar_t> m_blocklabels, m_allowlabels;
 	unsigned int m_blocklabelsid, m_allowlabelsid;
+    std::shared_ptr<const rules::Index> m_policy;
+    struct Retired { std::uint64_t until; unsigned generation; std::shared_ptr<const rules::Index> index; };
+    std::deque<Retired> m_retired;
+    std::uint64_t m_consumed = 0, m_cutoff = 0;
 
 	boost::uint64_t m_blockcount, m_allowcount;
 

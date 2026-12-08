@@ -62,6 +62,7 @@ static void CreateList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotif
 			*list=new StaticList;
 
 			(*list)->File=GetDlgItemText(hwnd, IDC_FILE);
+			(*list)->Direction=ReadListDirection(hwnd);
 			(*list)->Type=(IsDlgButtonChecked(hwnd, IDC_BLOCK)==BST_CHECKED)?List::Block:List::Allow;
 			(*list)->Description=GetDlgItemText(hwnd, IDC_DESCRIPTION);
 
@@ -78,6 +79,7 @@ static BOOL CreateList_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam) {
 
 	SetWindowLongPtr(hwnd, DWLP_USER, (LONG_PTR)lParam);
 
+	InitListDirection(hwnd, rules::Both);
 	CheckDlgButton(hwnd, IDC_BLOCK, BST_CHECKED);
 
 	// Load peerblock icon in the dialogs titlebar

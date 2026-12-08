@@ -13,6 +13,9 @@ add_executable(list-test lists.cpp "${lib}/src/compact_list.cpp" "${lib}/src/lis
 target_include_directories(list-test PRIVATE "${lib}/include" "${root}/thirdparty/boost")
 add_test(NAME lists COMMAND list-test)
 
+add_executable(rule-test rules.cpp "${root}/src/peerblock/rule_index.cpp")
+add_test(NAME directional-rules COMMAND rule-test)
+
 if(WIN32)
     add_executable(windows-test windows.cpp "${root}/src/peerblock/driver.cpp" "${root}/src/peerblock/wfp_rules.cpp")
     target_compile_definitions(windows-test PRIVATE UNICODE _UNICODE _WIN32_WINNT=0x0A00)
