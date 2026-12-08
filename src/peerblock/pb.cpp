@@ -151,8 +151,6 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE, LPTSTR, int nCmdShow)
 	swprintf_s(buf, _countof(buf), L"%S", PB_BLDSTR);
 	TRACEBUFC(buf);
 
-	g_tlog.ProcessMessages();
-	TRACES("Flushed tracelog");
 
 	if(!CheckOS())
 	{

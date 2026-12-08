@@ -30,8 +30,6 @@
 #include "messagebox.h"
 #include "win32_error.h"
 
-#include "tracelog.h"
-extern TraceLog g_tlog;
 
 
 class thread : boost::noncopyable {
