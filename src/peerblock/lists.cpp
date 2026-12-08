@@ -110,7 +110,7 @@ bool LoadList(path file, p2p::list &list)
 		case File_Gzip:
 		{
 			TRACEV("[LoadList]    found gzip file");
-            auto buf = UngzipFile(file);
+            const auto buf = UngzipFile(file);
             if (!buf.empty()) {
                 istrstream input(buf.data(), static_cast<streamsize>(buf.size()));
                 list.load(input);
@@ -420,44 +420,30 @@ static unsigned int CacheSignature() {
 }
 
 static void GenCache(HWND hwnd, p2p::list &work) {
-		TRACEI("[GenCache]    cache not valid");
-
-		GenCacheFuncs funcs(hwnd, work);
-
-		if(hwnd) {
-
-			TRACEI("[GenCache]    no window, creating dialog box");
-
-			tstring title=LoadString(IDS_GENCACHE);
-
-			// setting up data to be used by Loading Thread
-			LoadingData data;
-			data.Title=title.c_str();
-			data.InitFunc=boost::bind(&GenCacheFuncs::Init, &funcs);
-			data.ProcessFunc=boost::bind(&GenCacheFuncs::Process, &funcs);
-
-			if (DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LOADING), hwnd,
-                               Loading_DlgProc, (LPARAM)&data) != 0)
-                throw std::runtime_error("Unable to finish loading IP lists");
-		}
-		else {
-			TRACEI("[GenCache]    window found, spawning thread");
-			funcs.Init();
-			while(funcs.Process());
-		}
-
+    GenCacheFuncs funcs(hwnd, work);
+    if (!hwnd) {
+        funcs.Init();
+        while (funcs.Process()) {}
+        return;
+    }
+    tstring title = LoadString(IDS_GENCACHE);
+    LoadingData data;
+    data.Title = title.c_str();
+    data.InitFunc = boost::bind(&GenCacheFuncs::Init, &funcs);
+    data.ProcessFunc = boost::bind(&GenCacheFuncs::Process, &funcs);
+    if (DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LOADING), hwnd,
+                       Loading_DlgProc, reinterpret_cast<LPARAM>(&data)) != 0)
+        throw std::runtime_error("Unable to finish loading IP lists");
 }
 
-void LoadLists(HWND parent) {
+static void ApplyCurrentLists(HWND parent) {
 
 	TRACEI("[LoadLists]  > Entering routine.");
 
 	p2p::list block;
-    static std::mutex cacheLock;
 
 	TRACEI("[LoadLists]    generating cache");
     {
-        std::lock_guard<std::mutex> lock(cacheLock);
         const unsigned int signature = CacheSignature();
         bool cached = false;
         if (signature == g_config.CacheCrc) {
@@ -494,6 +480,30 @@ void LoadLists(HWND parent) {
 	SendMessage(g_tabs[0].Tab, WM_LOG_RANGES, 0, 0);
 
 	TRACEI("[LoadLists]  < Exiting routine.");
+}
+
+// A modal progress dialog can dispatch another list change while the cache is being built.
+void LoadLists(HWND parent) {
+    static std::mutex state;
+    static bool loading = false, requested = false;
+    std::unique_lock<std::mutex> lock(state);
+    if (loading) {
+        requested = true;
+        return;
+    }
+    loading = true;
+    do {
+        requested = false;
+        lock.unlock();
+        try { ApplyCurrentLists(parent); }
+        catch (...) {
+            lock.lock();
+            loading = false;
+            throw;
+        }
+        lock.lock();
+    } while (requested);
+    loading = false;
 }
 
 path DynamicList::File() const {
