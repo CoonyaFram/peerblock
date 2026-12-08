@@ -26,6 +26,7 @@
 #ifndef __SQLITE3X_HPP__
 #define __SQLITE3X_HPP__
 
+#include <stdexcept>
 #include <string>
 #include <boost/utility.hpp>
 

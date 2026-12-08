@@ -39,6 +39,8 @@ typedef enum TRACELOG_LEVEL {
 	TRACELOG_LEVEL_MAX
 } TracelogLevel;
 
+static const TracelogLevel TRACELOG_LEVEL_DEFAULT = TRACELOG_LEVEL_INFO;
+
 class TraceLog {
     ::mutex lock;
     volatile LONG level;
