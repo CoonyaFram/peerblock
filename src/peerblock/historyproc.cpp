@@ -21,6 +21,7 @@
 */
 
 #include "stdafx.h"
+#include "rule_browser.h"
 #include "resource.h"
 using namespace std;
 using namespace sqlite3x;
@@ -943,6 +944,19 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia)
 
 		// Create Menu
 		HMENU menu=CreatePopupMenu();
+        rules::Trace event;
+        if (ListView_GetSelectedCount(nmh->hwndFrom) == 1 && nmia->iItem >= 0 && size_t(nmia->iItem) < g_rowcount) {
+            sqlite3_lock lock(g_con);
+            sqlite3_command cmd(g_con, "select details,source,destination from t_history join t_origins on t_origins.id=originid where t_history.rowid=?");
+            cmd.bind(1, g_rows[nmia->iItem].id);
+            auto reader = cmd.executereader();
+            if (reader.read()) event = rules::DecodeHits(reader.getstring16(0), static_cast<unsigned>(reader.getint(1)), static_cast<unsigned>(reader.getint(2)));
+        }
+        if (!event.hits.empty()) {
+            AppendRuleMenu(menu, event);
+            lstrcpynW(text, rules::FormatIP(event.ip).c_str(), MAX_SIZE_IP);
+        }
+
 
 		tstring str=boost::str(tformat(LoadString(IDS_ALLOWXFOR15MIN))%text);
 		AppendMenu(menu, MF_STRING, ID_LIST_ALLOWFOR15MIN, str.c_str());
@@ -978,6 +992,7 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia)
 		ret=TrackPopupMenuEx(menu, TPM_TOPALIGN|TPM_RETURNCMD, rect.left+nmia->ptAction.x, rect.top+nmia->ptAction.y, hwnd, NULL);
 
 		DestroyMenu(menu);
+        if (RunRuleMenu(hwnd, ret, event)) return 0;
 	}
 
 	return ret;

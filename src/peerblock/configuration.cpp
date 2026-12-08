@@ -692,6 +692,7 @@ bool Configuration::Load()
             if (direction < 1 || direction > 3) direction = rules::Both;
             tstring key;
             GetChild(list, "Key", key);
+            if (key.empty()) isDirty = true;
             if(file.length()>0) {
 				StaticList l;
 

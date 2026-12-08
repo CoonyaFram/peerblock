@@ -254,7 +254,11 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 {
 	switch(id)
 	{
-		case IDC_P2PLIST:
+		case IDC_BROWSE_RULES:
+            g_ret |= LISTS_BROWSE;
+            Lists_OnClose(hwnd);
+            break;
+        case IDC_P2PLIST:
 		{
 			TRACED("[listsproc] [Lists_OnCommand]    clicked on IDC_P2PLIST");
 			if (IsDlgButtonChecked(hwnd, IDC_P2PLIST)==BST_CHECKED)
@@ -1034,7 +1038,7 @@ static void Lists_OnSize(HWND hwnd, UINT state, int cx, int cy)
 	HWND add=GetDlgItem(hwnd, IDC_ADD);
 	HWND edit=GetDlgItem(hwnd, IDC_EDIT);
 	HWND remove=GetDlgItem(hwnd, IDC_REMOVE);
-	HWND morelists=GetDlgItem(hwnd, IDC_MORELISTS);
+	HWND morelists=GetDlgItem(hwnd, IDC_BROWSE_RULES);
 	HWND defgroup=GetDlgItem(hwnd, IDC_DEFGROUP);
 
 	RECT openRect;
@@ -1060,7 +1064,7 @@ static void Lists_OnSize(HWND hwnd, UINT state, int cx, int cy)
 	DeferWindowPos(dwp, add, NULL, cx-((buttonWidth+padding)*3), cy-padding-buttonHeight, 0, 0, SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_NOSIZE);
 	DeferWindowPos(dwp, edit, NULL, cx-((buttonWidth+padding)*2), cy-padding-buttonHeight, 0, 0, SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_NOSIZE);
 	DeferWindowPos(dwp, remove, NULL, cx-(buttonWidth+padding), cy-padding-buttonHeight, 0, 0, SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_NOSIZE);
-	DeferWindowPos(dwp, morelists, NULL, cx/2-100, cy-padding-buttonHeight-(3*padding), 0, 0, SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_NOSIZE);
+	DeferWindowPos(dwp, morelists, NULL, (cx-(morelistsRect.right-morelistsRect.left))/2, cy-2*padding-buttonHeight-morelistsHeight, 0, 0, SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_NOSIZE);
 
 	EndDeferWindowPos(dwp);
 

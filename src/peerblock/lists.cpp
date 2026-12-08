@@ -25,6 +25,7 @@
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include "p2p/exception.hpp"
+#include "rule_browser.h"
 
 #include <mutex>
 #include <fstream>
@@ -413,6 +414,27 @@ void LoadLists(HWND parent) {
         lock.lock();
     } while (requested);
     loading = false;
+}
+
+std::shared_ptr<const rules::Index> ActiveRules() { return g_filter->currentPolicy(); }
+
+void SaveRuleException(HWND owner, const rules::Exception &ex, bool remove) {
+    auto previous = g_config.Exceptions;
+    auto it = std::find_if(g_config.Exceptions.begin(), g_config.Exceptions.end(), [&](const rules::Exception &item) {
+        return item.target == ex.target && item.range.first == ex.range.first && item.range.last == ex.range.last &&
+               item.direction == ex.direction;
+    });
+    if (remove && it != g_config.Exceptions.end()) g_config.Exceptions.erase(it);
+    else if (!remove && it == g_config.Exceptions.end()) g_config.Exceptions.push_back(ex);
+    else return;
+    try { g_config.Save(); }
+    catch (...) { g_config.Exceptions.swap(previous); throw; }
+    try { LoadLists(owner); }
+    catch (...) {
+        g_config.Exceptions.swap(previous);
+        g_config.Save();
+        throw;
+    }
 }
 
 path DynamicList::File() const {

@@ -313,6 +313,7 @@
     <ClCompile Include="historyproc.cpp" />
     <ClCompile Include="listproc.cpp" />
     <ClCompile Include="lists.cpp" />
+    <ClCompile Include="rule_browser.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="rule_index.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="listsproc.cpp" />
     <ClCompile Include="listupdateerrorwin.cpp" />

@@ -21,6 +21,7 @@
 */
 
 #include "stdafx.h"
+#include "rule_browser.h"
 #include "resource.h"
 using namespace std;
 using namespace sqlite3x;
@@ -50,11 +51,21 @@ mutex g_lastupdatelock;	// lock to protect against checking g_config.LastUpdate 
 
 HWND g_hLogDlg = NULL;
 
+// Status-only rows retain the original 0/1/2 color values.
+struct LiveOrigin { LPARAM color; std::shared_ptr<const rules::Trace> trace; };
+static LiveOrigin *Origin(LPARAM value) {
+    return static_cast<UINT_PTR>(value) > 2 ? reinterpret_cast<LiveOrigin*>(value) : nullptr;
+}
+static LPARAM RowColor(LPARAM value) {
+    const auto *origin = Origin(value);
+    return origin ? origin->color : value;
+}
 class LogFilterAction {
 private:
 	struct Action {
 		time_t Time;
 		std::string Name;
+        std::shared_ptr<const rules::Trace> trace;
 		unsigned int SourceIp, DestIp;
 		unsigned short SourcePort, DestPort;
 		int Protocol;
@@ -220,7 +231,7 @@ public:
 				_stprintf_s(chBuf, _countof(chBuf), _T("[LogFilterAction] [operator()]    log:[%p], cnt:[%d], lsz:[%d]"), log, count, g_config.LogSize);
 				g_tlog.LogMessage(chBuf, TRACELOG_LEVEL_VERBOSE);
 
-				while(count-- >= (int)g_config.LogSize) ListView_DeleteItem(log, g_config.LogSize-1);
+				while(g_config.LogSize && count-- >= (int)g_config.LogSize) ListView_DeleteItem(log, g_config.LogSize-1);
 
 				if(g_config.LogSize>0) {
 					TRACEV("[LogFilterAction] [operator()]    logsize > 0");
@@ -261,7 +272,12 @@ public:
 						lvi.lParam=(LPARAM)0;
 					}
 
-					ListView_InsertItem(log, &lvi);
+					std::unique_ptr<LiveOrigin> origin;
+                    if (action.trace) {
+                        origin.reset(new LiveOrigin{lvi.lParam, action.trace});
+                        lvi.lParam = reinterpret_cast<LPARAM>(origin.get());
+                    }
+                    if (ListView_InsertItem(log, &lvi) != -1) origin.release();
 
 					lvi.mask=LVIF_TEXT;
 					lvi.iSubItem=1;
@@ -325,6 +341,7 @@ public:
 					LogFilterAction::Action a;
 					a.Time = arrival;
 					a.Name=TSTRING_UTF8(action.label);
+                    a.trace=action.trace;
 					a.SourceIp=htonl(action.src.addr4.sin_addr.s_addr);
 					a.SourcePort=htons(action.src.addr4.sin_port);
 					a.DestIp=htonl(action.dest.addr4.sin_addr.s_addr);
@@ -355,7 +372,8 @@ private:
 			if(lock.is_locked()) {
 				sqlite3_command cmd_getnameid(g_con, "select id from t_names where name=?;");
 				sqlite3_command cmd_setnameid(g_con, "insert into t_names(name) values(?);");
-				sqlite3_command cmd_history(g_con, "insert into t_history values(julianday(?, 'unixepoch'),?,?,?,?,?,?,?);");
+				sqlite3_command addOrigins(g_con, "insert or ignore into t_origins(details) values(?);");
+                sqlite3_command cmd_history(g_con, "insert into t_history(time,nameid,source,sourceport,destination,destport,protocol,action,originid) values(julianday(?, 'unixepoch'),?,?,?,?,?,?,?,(select id from t_origins where details=?));");
 
 				for(; !this->dbqueue.empty(); this->dbqueue.pop()) {
 					const Action &a=this->dbqueue.front();
@@ -387,6 +405,12 @@ private:
 						cmd_history.bind(6, (int)a.DestPort);
 						cmd_history.bind(7, a.Protocol);
 						cmd_history.bind(8, a.Blocked?1:0);
+                        if (a.trace) {
+                            const auto details = rules::EncodeHits(*a.trace);
+                            addOrigins.bind(1, details);
+                            addOrigins.executenonquery();
+                            cmd_history.bind(9, details);
+                        } else cmd_history.bind(9);
 						cmd_history.executenonquery();
 
 						currentinserted++;
@@ -508,7 +532,8 @@ private:
 										ss << "delete from t_history where ROWID < " << midrowid << ";";
 										g_con.executenonquery(ss.str());
 
-										TRACEI("removed from history");
+										g_con.executenonquery("delete from t_origins where id not in (select distinct originid from t_history where originid is not null);");
+                                        TRACEI("removed from history");
 
 										// stop it growing over computing size
 										// normal is 1000 = 1k
@@ -713,7 +738,11 @@ static void Log_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 				SendMessage(hwnd, WM_TIMER, TIMER_UPDATE, 0);
 				g_config.Save();
 			}
-			if(g_filter.get()) LoadLists(hwnd);
+			if (ret >= 0 && g_filter) {
+                if ((ret & (LISTS_NEEDUPDATE | LISTS_NEEDRELOAD)) || !ActiveRules()) LoadLists(hwnd);
+                g_config.Save();
+                if (ret & LISTS_BROWSE) ShowRuleBrowser(hwnd);
+            }
 		} break;
 
 		case IDC_UPDATE:
@@ -823,7 +852,10 @@ static BOOL Log_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 				if(g_con.executeint("select count(*) from sqlite_master where name='t_history';")==0)
 					g_con.executenonquery("create table t_history(time real, nameid integer, source integer, sourceport integer, destination integer, destport integer, protocol integer, action integer);");
 
-				if(g_con.executeint("select count(*) from sqlite_master where name='i_time';")==0)
+				g_con.executenonquery("create table if not exists t_origins(id integer primary key, details text unique);");
+                if (!g_con.executeint("select count(*) from pragma_table_info('t_history') where name='originid'"))
+                    g_con.executenonquery("alter table t_history add column originid integer;");
+                if(g_con.executeint("select count(*) from sqlite_master where name='i_time';")==0)
 					g_con.executenonquery("create index i_time on t_history(time);");
 
 				if(g_con.executeint("select count(*) from sqlite_master where name='i_actiontime';")==0)
@@ -885,7 +917,11 @@ static unsigned int ParseIp(LPCTSTR str) {
 static INT_PTR Log_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 {
 	TRACED("[LogProc] [Log_OnNotify]  > Entering routine.");
-	if(nmh->code==NM_CUSTOMDRAW && nmh->idFrom==IDC_LIST && g_config.ColorCode)
+	if (nmh->code == LVN_DELETEITEM && nmh->idFrom == IDC_LIST) {
+        delete Origin(reinterpret_cast<NMLISTVIEW*>(nmh)->lParam);
+        return FALSE;
+    }
+    if(nmh->code==NM_CUSTOMDRAW && nmh->idFrom==IDC_LIST && g_config.ColorCode)
 	{
 		TRACED("[LogProc] [Log_OnNotify]    custom draw list colorcode");
 		NMLVCUSTOMDRAW *cd=(NMLVCUSTOMDRAW*)nmh;
@@ -896,7 +932,7 @@ static INT_PTR Log_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 			case CDDS_ITEMPREPAINT: {
 				Color c;
 
-				switch((int)cd->nmcd.lItemlParam) {
+				switch(static_cast<int>(RowColor(cd->nmcd.lItemlParam))) {
 					case 0:
 						c=g_config.AllowedColor;
 						break;
@@ -958,7 +994,12 @@ static INT_PTR Log_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 						allowip=ParseIp(text);
 					}
 
-					ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 1, name, 256);
+					LVITEM selected{};
+                    selected.mask = LVIF_PARAM;
+                    selected.iItem = nListViewItemPosition;
+                    if (ListView_GetItem(nmh->hwndFrom, &selected) && Origin(selected.lParam))
+                        allowip = Origin(selected.lParam)->trace->ip;
+                    ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 1, name, 256);
 
 					wstring name_wchar=TSTRING_WCHAR(name);
 					p2p::range r(name_wchar, allowip, allowip);
@@ -1256,9 +1297,16 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia, LVITEM
 
 		// Create Menu
 		HMENU menu=CreatePopupMenu();
+        std::shared_ptr<const rules::Trace> event;
+        if (ListView_GetSelectedCount(nmh->hwndFrom) == 1 && Origin(lvi.lParam)) {
+            event = Origin(lvi.lParam)->trace;
+            AppendRuleMenu(menu, *event);
+            lstrcpynW(text, rules::FormatIP(event->ip).c_str(), MAX_SIZE_IP);
+        }
+
 
 		tstring str;
-		if(lvi.lParam) {
+		if(RowColor(lvi.lParam)) {
 			str=boost::str(tformat(LoadString(IDS_ALLOWXFOR15MIN))%text);
 			AppendMenu(menu, MF_STRING, ID_LIST_ALLOWFOR15MIN, str.c_str());
 
@@ -1291,6 +1339,7 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia, LVITEM
 		ret=TrackPopupMenuEx(menu, TPM_TOPALIGN|TPM_RETURNCMD, rect.left+nmia->ptAction.x, rect.top+nmia->ptAction.y, hwnd, NULL);
 
 		DestroyMenu(menu);
+        if (event && RunRuleMenu(hwnd, ret, *event)) return 0;
 	}
 
 	return ret;
