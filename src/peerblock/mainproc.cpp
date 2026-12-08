@@ -245,6 +245,7 @@ void SetBlockHttp(bool _block, unsigned int _time)
 void Shutdown()
 {
 	TRACES("[mainproc] [Shutdown]    Shutting down PeerBlock.");
+    StopListUpdates();
 
 	if(g_filter)
 	{
@@ -429,7 +430,7 @@ static void Main_OnEndSession(HWND hwnd, BOOL fEnding)
 	if(fEnding)
 	{
 		TRACEW("[mainproc] [Main_OnEndSession]    System requires immediate termination, due to shutdown/logoff.");
-		Main_OnDestroy(hwnd);
+		DestroyWindow(hwnd);
 		Shutdown();
 		TRACES("PeerBlock is now exiting, due to Windows shutdown/logoff.  Have a nice day!");
 	}

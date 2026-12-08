@@ -25,6 +25,7 @@
 #include <windows.h>
 
 int UpdateLists(HWND parent);
+void StopListUpdates();
 
 extern const unsigned long long g_build;
 
