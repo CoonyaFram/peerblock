@@ -2,7 +2,13 @@
 param([ValidateSet('x64','ARM64')][string]$Architecture = 'x64')
 $ErrorActionPreference = 'Stop'
 $log = Join-Path ([System.IO.Path]::GetTempPath()) 'peerblock-test-build.log'
-cmake -S tests -B artifacts/tests -A $Architecture
+$exe = if ($Architecture -eq 'x64') { 'artifacts/windows11-x64/peerblock.exe' } else { 'package/peerblock.exe' }
+$options = @("-DPEERBLOCK_EXE=$(Join-Path (Get-Location) $exe)")
+if ($Architecture -eq 'x64') {
+    $deps = Join-Path (Get-Location) 'artifacts/dependencies/x64-windows-static'
+    $options += "-DPEERBLOCK_DEPS=$deps", "-DCMAKE_PREFIX_PATH=$deps"
+}
+cmake -S tests -B artifacts/tests -A $Architecture @options
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 cmake --build artifacts/tests --config Release --parallel 2 2>&1 | Tee-Object $log
 if ($LASTEXITCODE) {
@@ -11,6 +17,6 @@ if ($LASTEXITCODE) {
 }
 ctest --test-dir artifacts/tests -C Release --output-on-failure --no-tests=error
 if ($LASTEXITCODE) {
-  Get-Content artifacts/tests/Testing/Temporary/LastTest.log | Select-String -Pattern 'failed with|Failed at line' | ForEach-Object { Write-Output "::error::$($_.Line)" }
+  Get-Content artifacts/tests/Testing/Temporary/LastTest.log | Select-String -Pattern 'failed with|Failed at|AssertionError|Error:' | ForEach-Object { Write-Output "::error::$($_.Line)" }
   exit 1
 }

@@ -790,6 +790,7 @@ static void Log_OnDestroy(HWND hwnd)
 	if (g_log) g_log->StopDelivery();
 	if (g_filter) g_filter->setactionfunc();
 	if (g_log) g_log->Drain();
+    ListView_DeleteAllItems(list);
 	TRACEI("[LogProc] [Log_OnInitDialog]    setting g_log to empty LogFilterAction");
 	g_log=boost::shared_ptr<LogFilterAction>();
 	

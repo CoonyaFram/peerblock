@@ -45,13 +45,11 @@ static void AddToDefLists(tstring _url, tstring _desc, List::ListType _type)
 	tstring strBuf = boost::str(tformat(_T("[listsproc] [AddToDefLists]    adding url:[%1%] desc:[%2%]")) % _url % _desc );
 	TRACEBUFD(strBuf);
 
-	DynamicList *list = new DynamicList;
-	list->Url = _url;
-	list->Description = _desc;
-	list->Type = _type;
-	list->Enabled = true;
-
-	g_deflists.push_back(*list);
+	DynamicList list;
+    list.Url = _url;
+    list.Description = _desc;
+    list.Type = _type;
+    g_deflists.push_back(list);
 	g_ret|=LISTS_NEEDUPDATE;
 
 } // End of AddToDefLists()
@@ -711,7 +709,10 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 
 					StaticList *sl=new StaticList;
 					sl->File=p;
-					sl->Type=dl->Type;
+					sl->Key = dl->Key;
+                    sl->Direction = dl->Direction;
+                    sl->Enabled = dl->Enabled;
+                    sl->Type=dl->Type;
 					sl->Description=dl->Description;
 
 					delete dl;

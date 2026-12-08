@@ -21,6 +21,7 @@
 */
 
 #include "stdafx.h"
+#include "feed_download.h"
 #include <boost/algorithm/string/predicate.hpp>
 #include "resource.h"
 #include "versioninfo.h"
@@ -89,8 +90,7 @@ private:
 		UpdateThread *ut;
 		string url;
 		path tempfile;
-		FILE *fp;
-        size_t received = 0;
+		feeds::Sink sink;
 		DynamicList *list;
 		int index;
 		bool finished;
@@ -98,7 +98,6 @@ private:
 
 		HandleData(UpdateThread *ut)
 			: ut(ut)
-			, fp(NULL)
 			, list(NULL)
 			, finished(false)
 			, progress(0.0)
@@ -108,15 +107,6 @@ private:
 		}
 	};
 
-    static size_t WriteList(char *buffer, size_t size, size_t count, void *context) {
-        HandleData &data = *static_cast<HandleData*>(context);
-        if (size && count > (MaxListBytes - data.received) / size) return 0;
-        const size_t bytes = size * count;
-        const size_t written = fwrite(buffer, 1, bytes, data.fp);
-        data.received += written;
-        return written;
-    }
-
 	set<unsigned int> allowed;
 
 	vector<HandleData*> hdata;
@@ -124,6 +114,10 @@ private:
 
 	HWND hwnd, list, progress;
 	bool autoupdate;
+    vector<DynamicList> feedsToUpdate;
+    bool updateApp = false, updateFeeds = false;
+    long proxyType = 0;
+    tstring proxyAddress, subscriber, pin, providerId;
 
 
 
@@ -184,9 +178,11 @@ private:
 
 
 	static size_t append_func(void *data, size_t size, size_t count, void *arg) {
-		size_t ret=size*count;
+		if (size && count > 4096 / size) return 0;
+        size_t ret=size*count;
 
-		((string*)arg)->append((const char*)data, ret);
+		if (ret > 4096 || ((string*)arg)->size() > 4096-ret) return 0;
+        try { ((string*)arg)->append((const char*)data, ret); } catch (...) { return 0; }
 
 		return ret;
 	}
@@ -297,8 +293,32 @@ public:
 		, progressmod(0.0)
 		, maxprogress(0.0)
 	{
-		TRACEI("[UpdateThread] [UpdateThread]    created thread class");
+		feedsToUpdate = g_config.DynamicLists;
+        updateApp = g_config.UpdatePeerBlock;
+        updateFeeds = g_config.UpdateLists;
+        proxyType = g_config.UpdateProxyType;
+        proxyAddress = g_config.UpdateProxy;
+        subscriber = g_config.IblUsername;
+        pin = g_config.IblPin;
+        if (updateFeeds && std::any_of(feedsToUpdate.begin(), feedsToUpdate.end(), [](const DynamicList &l) {
+                return l.Enabled && (boost::istarts_with(l.Url, L"https://list.iblocklist.com/") ||
+                                     boost::istarts_with(l.Url, L"http://list.iblocklist.com/")); }) && g_config.EnsureUniqueId())
+            g_config.Save();
+        providerId = g_config.UniqueId;
 	}
+
+    void PublishResults() {
+        for (const auto &result : feedsToUpdate) {
+            auto it = std::find_if(g_config.DynamicLists.begin(), g_config.DynamicLists.end(), [&](const DynamicList &item) {
+                return item.Key == result.Key && item.Url == result.Url;
+            });
+            if (it != g_config.DynamicLists.end()) {
+                it->LastUpdate = result.LastUpdate;
+                it->LastDownload = result.LastDownload;
+                it->FailedUpdate = result.FailedUpdate;
+            }
+        }
+    }
 
     void ClearUpdateAddresses() {
         if (!allowed.empty()) {
@@ -324,11 +344,11 @@ public:
 		bool updatelists=false;
 
 
-		if(g_config.UpdatePeerBlock) total+=1;
-		if(g_config.UpdateLists)
+		if(updateApp) total+=1;
+		if(updateFeeds)
 		{
-			for(vector<DynamicList>::size_type i=0; i<g_config.DynamicLists.size(); i++) {
-				if(g_config.DynamicLists[i].Enabled) {
+			for(vector<DynamicList>::size_type i=0; i<feedsToUpdate.size(); i++) {
+				if(feedsToUpdate[i].Enabled) {
 					total++;
 					updatelists=true;
 				}
@@ -337,7 +357,7 @@ public:
 
 		if(total>0)
 		{
-			const string proxy=TSTRING_UTF8(g_config.UpdateProxy);
+			const string proxy=TSTRING_UTF8(proxyAddress);
 
 			string build;
 			vector<CURL*> handles;
@@ -359,7 +379,7 @@ public:
 			///////////////////////////////////////////////
 			/// Update PeerBlock
 
-			if(g_config.UpdatePeerBlock)
+			if(updateApp)
 			{
 				TRACEI("[UpdateThread] [_Process]    updating peerblock");
 				TCHAR buf[128];
@@ -400,7 +420,7 @@ public:
 					if(proxy.length()>0)
 					{
 						curl_easy_setopt(site, CURLOPT_PROXY, proxy.c_str());
-						curl_easy_setopt(site, CURLOPT_PROXYTYPE, g_config.UpdateProxyType);
+						curl_easy_setopt(site, CURLOPT_PROXYTYPE, proxyType);
 					}
 
 					hdata.push_back(data);
@@ -445,26 +465,26 @@ public:
 			///////////////////////////////////////////////
 			/// Update dynamic lists
 
-			if(g_config.UpdateLists && updatelists)
+			if(updateFeeds && updatelists)
 			{
 				TRACEI("[UpdateThread] [_Process]    updating dynamic lists");
 				time_t curtime=time(NULL);
 
-				for(vector<DynamicList>::size_type i=0; i<g_config.DynamicLists.size(); i++)
+				for(vector<DynamicList>::size_type i=0; i<feedsToUpdate.size(); i++)
 				{
-					if(!g_config.DynamicLists[i].Enabled)
+					if(!feedsToUpdate[i].Enabled)
 					{
 						TRACEI("[UpdateThread] skipping disabled list");
 						continue;
 					}
 
-					const path file=g_config.DynamicLists[i].File();
+					const path file=feedsToUpdate[i].File();
 
 					tstring strBuf = boost::str(tformat(_T("[UpdateThread] [_Process]    updating file:[%1%]"))
 						% file.c_str() );
 					TRACEBUFI(strBuf);
 
-					time_t elapsedTime = curtime-g_config.DynamicLists[i].LastUpdate;
+					time_t elapsedTime = curtime-feedsToUpdate[i].LastUpdate;
 					bool fileExists = path::exists(file);
 					DWORD fileSize = 0;
 
@@ -485,39 +505,35 @@ public:
 						TRACEI("[UpdateThread] [_Process]    + file does not exist");
 					}
 
-					if(elapsedTime >= 43200 || !fileExists || fileSize==0)
+					if(elapsedTime >= 43200 || feedsToUpdate[i].FailedUpdate || !fileExists || fileSize==0)
 					{
 						HandleData *data=new HandleData(this);
 
-						data->list=&g_config.DynamicLists[i];
-						data->tempfile=g_config.DynamicLists[i].TempFile();
+						data->list=&feedsToUpdate[i];
+						data->tempfile=feedsToUpdate[i].TempFile();
 
 						// check for I-Blocklist Subscription, append params to URL if so
-						tstring url(g_config.DynamicLists[i].Url);
+						tstring url(feedsToUpdate[i].Url);
                         const tstring origin = _T("https://list.iblocklist.com/");
                         if (boost::istarts_with(url, _T("http://list.iblocklist.com/")))
                             url.insert(4, _T("s"));
                         const bool provider = boost::istarts_with(url, origin);
-                        if (provider && !g_config.IblUsername.empty() && !g_config.IblPin.empty() &&
+                        if (provider && !subscriber.empty() && !pin.empty() &&
                             (url.compare(origin.size(), 6, _T("?list=")) == 0 ||
                              url.compare(origin.size(), 6, _T("lists/")) == 0) &&
                             url.find(_T("username=")) == tstring::npos && url.find(_T("id=")) == tstring::npos &&
                             url.find(_T("pin=")) == tstring::npos) {
                             url += url.find(_T('?')) == tstring::npos ? _T("?") : _T("&");
-                            url += _T("username=") + g_config.IblUsername + _T("&pin=") + g_config.IblPin;
+                            url += _T("username=") + subscriber + _T("&pin=") + pin;
                         }
 
                         if (provider)
                         {
-                            if(g_config.EnsureUniqueId())
-                            {
-                                g_config.Save();
-                            }
                             if (string::npos != url.find(_T("?")))
                             {
-                                url += _T("&uid=") + g_config.UniqueId;
+                                url += _T("&uid=") + providerId;
                             } else {
-                                url += _T("?uid=") + g_config.UniqueId;
+                                url += _T("?uid=") + providerId;
                             }
 
                             if (!fileExists || fileSize == 0)
@@ -533,50 +549,38 @@ public:
 
 						if(!path::exists(data->tempfile.without_leaf())) path::create_directory(data->tempfile.without_leaf());
 
-						data->fp=_tfopen(data->tempfile.c_str(), _T("wbT"));
+						data->sink.file=_tfopen(data->tempfile.c_str(), _T("wbT"));
 
-						if(data->fp)
+						if(data->sink.file)
 						{
 							CURL *site=curl_easy_init();
+                                if (site && !feeds::Configure(site, data->url.c_str(), boost::istarts_with(url, L"https://"), data->sink)) {
+                                    curl_easy_cleanup(site);
+                                    site = nullptr;
+                                }
 							if(site)
 							{
 								curl_easy_setopt(site, CURLOPT_OPENSOCKETFUNCTION, OpenUpdateSocket);
 								curl_easy_setopt(site, CURLOPT_OPENSOCKETDATA, &allowed);
-								curl_easy_setopt(site, CURLOPT_FOLLOWLOCATION, 1L);
-                    curl_easy_setopt(site, CURLOPT_CONNECTTIMEOUT, 20L);
-                    curl_easy_setopt(site, CURLOPT_LOW_SPEED_LIMIT, 1L);
-                    curl_easy_setopt(site, CURLOPT_LOW_SPEED_TIME, 60L);
 								curl_easy_setopt(site, CURLOPT_PROGRESSFUNCTION, progress_func);
 								curl_easy_setopt(site, CURLOPT_PROGRESSDATA, data);
 								curl_easy_setopt(site, CURLOPT_NOPROGRESS, 0);
 								curl_easy_setopt(site, CURLOPT_USERAGENT, g_agent);
-								const bool tls = boost::istarts_with(url, L"https://");
-                                curl_easy_setopt(site, CURLOPT_PROTOCOLS_STR, "http,https");
-                                curl_easy_setopt(site, CURLOPT_REDIR_PROTOCOLS_STR, tls ? "https" : "http,https");
-                                curl_easy_setopt(site, CURLOPT_MAXREDIRS, 8L);
-                                curl_easy_setopt(site, CURLOPT_SSL_VERIFYPEER, 1L);
-                                curl_easy_setopt(site, CURLOPT_SSL_VERIFYHOST, 2L);
-                                curl_easy_setopt(site, CURLOPT_ACCEPT_ENCODING, "");
-                                curl_easy_setopt(site, CURLOPT_TIMEOUT, 600L);
-                                curl_easy_setopt(site, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(MaxListBytes));
-                                curl_easy_setopt(site, CURLOPT_URL, data->url.c_str());
-                                curl_easy_setopt(site, CURLOPT_WRITEFUNCTION, WriteList);
-                                curl_easy_setopt(site, CURLOPT_WRITEDATA, data);
-                                curl_easy_setopt(site, CURLOPT_PRIVATE, data);
+								curl_easy_setopt(site, CURLOPT_PRIVATE, data);
 								curl_easy_setopt(site, CURLOPT_ERRORBUFFER, data->errbuf);
 
 								if(proxy.length()>0)
 								{
 									curl_easy_setopt(site, CURLOPT_PROXY, proxy.c_str());
-									curl_easy_setopt(site, CURLOPT_PROXYTYPE, g_config.UpdateProxyType);
+									curl_easy_setopt(site, CURLOPT_PROXYTYPE, proxyType);
 								}
 
-								if(g_config.DynamicLists[i].LastDownload && fileExists && fileSize)
+								if(feedsToUpdate[i].LastDownload && fileExists && fileSize)
 								{
-									tstring strBuf = boost::str(tformat(_T("[UpdateThread] [_Process]    + checking against last-downloaded time:[%1%]")) % g_config.DynamicLists[i].LastDownload );
+									tstring strBuf = boost::str(tformat(_T("[UpdateThread] [_Process]    + checking against last-downloaded time:[%1%]")) % feedsToUpdate[i].LastDownload );
 									TRACEBUFI(strBuf);
 									curl_easy_setopt(site, CURLOPT_TIMECONDITION, CURL_TIMECOND_IFMODSINCE);
-									curl_easy_setopt(site, CURLOPT_TIMEVALUE, g_config.DynamicLists[i].LastDownload);
+									curl_easy_setopt(site, CURLOPT_TIMEVALUE_LARGE, static_cast<curl_off_t>(feedsToUpdate[i].LastDownload));
 								}
 								else curl_easy_setopt(site, CURLOPT_TIMECONDITION, CURL_TIMECOND_NONE);
 
@@ -588,7 +592,7 @@ public:
 							else
 							{
 								TRACEW("[UpdateThread] [_Process]    *  Dynamic-list site not found by curl!");
-								fclose(data->fp);
+								fclose(data->sink.file);
 								{
 									try
 									{
@@ -602,16 +606,16 @@ public:
 
 								delete data;
 								data=NULL;
-								g_config.DynamicLists[i].FailedUpdate=true;
+								feedsToUpdate[i].FailedUpdate=true;
 							}
 						}
 						else
 						{
-							TRACEW("[UpdateThread] [_Process]    *  Couldn't open data->fp!");
+							TRACEW("[UpdateThread] [_Process]    *  Couldn't open data->sink.file!");
 							delete data;
 							data=NULL;
 
-							g_config.DynamicLists[i].FailedUpdate=true;
+							feedsToUpdate[i].FailedUpdate=true;
 						}
 
 						if(list)
@@ -619,11 +623,11 @@ public:
 							TRACEI("[UpdateThread] [_Process]    found list, adding stuff to list-view");
 
 							lvi.iSubItem=0;
-							lvi.pszText=(LPTSTR)g_config.DynamicLists[i].Description.c_str();
+							lvi.pszText=(LPTSTR)feedsToUpdate[i].Description.c_str();
 							ListView_InsertItem(list, &lvi);
 
 							lvi.iSubItem=1;
-							lvi.pszText=(LPTSTR)g_config.DynamicLists[i].Url.c_str();
+							lvi.pszText=(LPTSTR)feedsToUpdate[i].Url.c_str();
 							ListView_SetItem(list, &lvi);
 
 							const tstring str=LoadString(data?IDS_CONNECTING:IDS_ERRFILEOPEN);
@@ -647,11 +651,11 @@ public:
 							TRACEV("[UpdateThread] [_Process]    setting list-items, \"no update needed\"");
 
 							lvi.iSubItem=0;
-							lvi.pszText=(LPTSTR)g_config.DynamicLists[i].Description.c_str();
+							lvi.pszText=(LPTSTR)feedsToUpdate[i].Description.c_str();
 							ListView_InsertItem(list, &lvi);
 
 							lvi.iSubItem=1;
-							lvi.pszText=(LPTSTR)g_config.DynamicLists[i].Url.c_str();
+							lvi.pszText=(LPTSTR)feedsToUpdate[i].Url.c_str();
 							ListView_SetItem(list, &lvi);
 
 							const tstring str=LoadString(IDS_NOUPDATENEEDED);
@@ -663,7 +667,7 @@ public:
 						}
 
 						TRACEV("[UpdateThread] [_Process]    finished updating list");
-						g_config.DynamicLists[i].FailedUpdate=false;
+						feedsToUpdate[i].FailedUpdate=false;
 					}
 				}
 			}
@@ -714,10 +718,10 @@ public:
 								data->progress=100.0;
 								if(this->progress) this->UpdateProgress();
 
-								if(data->fp)
+								if(data->sink.file)
 								{
-									if (fclose(data->fp) != 0) msg->data.result = CURLE_WRITE_ERROR;
-									data->fp=NULL;
+									if (fclose(data->sink.file) != 0) msg->data.result = CURLE_WRITE_ERROR;
+									data->sink.file=NULL;
 								}
 
 								if(msg->data.result==CURLE_OK)
@@ -744,17 +748,16 @@ public:
 											try
 											{
 												// Verify that list is useful
-												p2p::list testlist;
-												LoadList(data->tempfile, testlist);
-												if (testlist.size() > 0)
+												if (feeds::Install(data->tempfile.file_str(), data->list->File().file_str()))
 												{
 													// Overwrite old list-file
 													TRACES("[UpdateThread] [_Process]    Verified newly downloaded list, so overwriting old list");
-													path::move(data->tempfile, data->list->File(), true);
 													data->list->FailedUpdate=false;
 
 													time(&data->list->LastUpdate);
-													time(&data->list->LastDownload);
+													curl_off_t modified = -1;
+                                                    curl_easy_getinfo(msg->easy_handle, CURLINFO_FILETIME_T, &modified);
+                                                    data->list->LastDownload = modified > 0 ? static_cast<time_t>(modified) : 0;
 													changes++;
 												}
 												else
@@ -1120,7 +1123,7 @@ public:
 						ListView_SetItem(list, &lvi);
 					}
 
-					if(data->fp) fclose(data->fp);
+					if(data->sink.file) fclose(data->sink.file);
 
 					if(data->list) {
 						try {
@@ -1235,6 +1238,7 @@ static void UpdateLists_OnDestroy(HWND hwnd)
         g_updatethread->join_dispatch();
         g_updatethread.reset();
     }
+    g_ut.PublishResults();
     if (!interrupted && !stoppingUpdates && g_filter && g_ut.changes > 0) LoadLists(GetParent(hwnd));
 
 	TRACEI("[UpdateLists_OnDestroy]    updating list columns");

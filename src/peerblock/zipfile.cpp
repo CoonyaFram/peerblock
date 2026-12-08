@@ -19,90 +19,222 @@
 
 */
 
-#include "stdafx.h"
-using namespace std;
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "zipfile.h"
+#include <algorithm>
+#include <cctype>
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <streambuf>
+#include <vector>
+#include <unzip.h>
+#include <zlib.h>
+#include <7z.h>
+#include <7zCrc.h>
+#include <7zFile.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 
-ZipFile::ZipFile() : fp(NULL) {
+namespace feeds {
+using std::runtime_error;
+using std::vector;
+
+class Buffer : public std::streambuf {
+public:
+    Buffer(const char *p, size_t n) {
+        // std::streambuf requires mutable pointers even for a read-only get area.
+        char *begin = const_cast<char*>(p);
+        setg(begin, begin, begin+n);
+    }
+};
+static void Parse(const char *p, size_t n, p2p::list &rows) {
+    if (!n) return;
+    Buffer buffer(p, n);
+    std::istream stream(&buffer);
+    rows.load(stream);
 }
 
-ZipFile::ZipFile(const path &file) : fp(NULL) {
-	this->Open(file);
+template<class String> static bool Metadata(const String &name) {
+    const size_t pos = name.find_last_of(static_cast<typename String::value_type>('/'));
+    std::string leaf;
+    for (size_t i = pos == String::npos ? 0 : pos+1; i < name.size(); ++i) {
+        unsigned ch = static_cast<unsigned>(name[i]);
+        leaf.push_back(ch < 128 ? static_cast<char>(std::tolower(ch)) : '?');
+    }
+    return leaf.empty() || leaf == "readme" || leaf.compare(0,7,"readme.") == 0 ||
+           leaf == "license" || leaf.compare(0,8,"license.") == 0 || leaf == "copying";
 }
 
-ZipFile::~ZipFile() {
-	if (fp) unzClose(fp);
+static void Gzip(const Path &file, p2p::list &rows) {
+#ifdef _WIN32
+    int fd = _wopen(file.c_str(), _O_RDONLY | _O_BINARY);
+    if (fd < 0) throw runtime_error("Cannot open gzip list");
+    gzFile opened = gzdopen(fd, "rb");
+    if (!opened) _close(fd);
+#else
+    gzFile opened = gzopen(file.c_str(), "rb");
+#endif
+    std::unique_ptr<std::remove_pointer<gzFile>::type, decltype(&gzclose)> gzip(opened, &gzclose);
+    if (!gzip) throw runtime_error("Cannot open gzip list");
+    vector<char> bytes;
+    char chunk[32768];
+    int n;
+    while ((n = gzread(gzip.get(), chunk, sizeof(chunk))) > 0) {
+        if (size_t(n) > MaxBytes-bytes.size()) throw runtime_error("Expanded gzip exceeds list size limit");
+        bytes.insert(bytes.end(), chunk, chunk+n);
+    }
+    int error;
+    gzerror(gzip.get(), &error);
+    if (n < 0 || (error != Z_OK && error != Z_STREAM_END) || gzclose(gzip.release()) != Z_OK)
+        throw runtime_error("Incomplete or damaged gzip list");
+    Parse(bytes.data(), bytes.size(), rows);
 }
 
-void ZipFile::Open(const path &file) {
-	this->Close();
-	this->fp=unzOpen(TSTRING_MBS(file.file_str()).c_str());
-	if(this->fp==NULL) throw zip_error("unzOpen");
+#ifdef _WIN32
+static voidpf ZCALLBACK OpenZip(voidpf, const void *file, int) {
+    return _wfopen(static_cast<const wchar_t*>(file), L"rb");
+}
+#endif
+static void Zip(const Path &file, p2p::list &rows) {
+    zlib_filefunc64_def funcs;
+    fill_fopen64_filefunc(&funcs);
+#ifdef _WIN32
+    funcs.zopen64_file = OpenZip;
+#endif
+    std::unique_ptr<std::remove_pointer<unzFile>::type, decltype(&unzClose)> zip(unzOpen2_64(file.c_str(), &funcs), &unzClose);
+    if (!zip) throw runtime_error("Invalid ZIP list");
+    unz_global_info64 archive{};
+    if (unzGetGlobalInfo64(zip.get(), &archive) != UNZ_OK || archive.number_entry > 4096)
+        throw runtime_error("Invalid ZIP member count");
+    size_t remaining = MaxBytes;
+    int status = unzGoToFirstFile(zip.get());
+    for (size_t i = 0; i < archive.number_entry; ++i) {
+        unz_file_info64 info{};
+        char name[1024]{};
+        if (status != UNZ_OK || unzGetCurrentFileInfo64(zip.get(), &info, name, sizeof(name), nullptr,0,nullptr,0) != UNZ_OK ||
+            info.size_filename >= sizeof(name)) throw runtime_error("Invalid ZIP member");
+        if (!Metadata(std::string(name))) {
+            if (info.uncompressed_size > remaining) throw runtime_error("Expanded ZIP exceeds list size limit");
+            const size_t n = static_cast<size_t>(info.uncompressed_size);
+            remaining -= n;
+            if (unzOpenCurrentFile(zip.get()) != UNZ_OK) throw runtime_error("Cannot open ZIP member");
+            vector<char> bytes(n);
+            size_t offset = 0;
+            while (offset < n) {
+                int got = unzReadCurrentFile(zip.get(), bytes.data()+offset, static_cast<unsigned>(n-offset));
+                if (got <= 0) throw runtime_error("Truncated ZIP member");
+                offset += got;
+            }
+            char extra;
+            if (unzReadCurrentFile(zip.get(), &extra, 1) != 0 || unzCloseCurrentFile(zip.get()) != UNZ_OK)
+                throw runtime_error("Invalid ZIP member length or checksum");
+            Parse(bytes.data(), n, rows);
+        }
+        status = unzGoToNextFile(zip.get());
+    }
+    if (status != UNZ_END_OF_LIST_OF_FILE) throw runtime_error("Invalid end of ZIP");
 }
 
-void ZipFile::Close() {
-	if(this->IsOpen()) {
-		int ret=unzClose(this->fp);
-		if(ret!=UNZ_OK) throw zip_error("unzClose", ret);
-		this->fp=NULL;
-	}
+struct ArchiveMemory {
+    ISzAlloc api{Allocate, Free};
+    size_t used = 0;
+    struct alignas(std::max_align_t) Header { size_t bytes; };
+    static void *Allocate(void *context, size_t size) {
+        auto &mem = *static_cast<ArchiveMemory*>(context);
+        if (!size || size > MaxBytes-mem.used) return nullptr;
+        Header *p = static_cast<Header*>(std::malloc(sizeof(Header)+size));
+        if (!p) return nullptr;
+        p->bytes = size;
+        mem.used += size;
+        return p+1;
+    }
+    static void Free(void *context, void *address) {
+        if (!address) return;
+        Header *p = static_cast<Header*>(address)-1;
+        static_cast<ArchiveMemory*>(context)->used -= p->bytes;
+        std::free(p);
+    }
+};
+static void SevenZip(const Path &file, p2p::list &rows) {
+    static std::once_flag crc;
+    std::call_once(crc, CrcGenerateTable);
+    CFileInStream input;
+#ifdef _WIN32
+    auto error = InFile_OpenW(&input.file, file.c_str());
+#else
+    auto error = InFile_Open(&input.file, file.c_str());
+#endif
+    if (error) throw runtime_error("Cannot open 7-Zip list");
+    std::unique_ptr<CSzFile, decltype(&File_Close)> handle(&input.file, &File_Close);
+    FileInStream_CreateVTable(&input);
+    CLookToRead look;
+    LookToRead_CreateVTable(&look, False);
+    look.realStream = &input.s;
+    LookToRead_Init(&look);
+    ArchiveMemory memory;
+    CSzArEx db;
+    SzArEx_Init(&db);
+    Byte *bytes = nullptr;
+    auto cleanup = [&](CSzArEx *p) { memory.Free(&memory, bytes); SzArEx_Free(p, &memory.api); };
+    std::unique_ptr<CSzArEx, decltype(cleanup)> owner(&db, cleanup);
+    if (SzArEx_Open(&db, &look.s, &memory.api, &memory.api) != SZ_OK || db.db.NumFiles > 4096)
+        throw runtime_error("Invalid or oversized 7-Zip list");
+    UInt32 block = 0xffffffffu;
+    size_t buffered = 0, remaining = MaxBytes;
+    for (UInt32 i = 0; i < db.db.NumFiles; ++i) {
+        if (db.db.Files[i].IsDir) continue;
+        const size_t length = SzArEx_GetFileNameUtf16(&db, i, nullptr);
+        if (!length || length > 32768) throw runtime_error("Invalid 7-Zip member name");
+        vector<UInt16> name(length);
+        SzArEx_GetFileNameUtf16(&db, i, name.data());
+        if (Metadata(std::wstring(name.begin(), name.end()-1))) continue;
+        if (db.db.Files[i].Size > remaining) throw runtime_error("Expanded 7-Zip exceeds list size limit");
+        size_t offset = 0, n = 0;
+        if (SzArEx_Extract(&db, &look.s, i, &block, &bytes, &buffered, &offset, &n, &memory.api, &memory.api) != SZ_OK ||
+            n != db.db.Files[i].Size) throw runtime_error("Damaged or oversized 7-Zip member");
+        remaining -= n;
+        if (n) Parse(reinterpret_cast<const char*>(bytes+offset), n, rows);
+    }
 }
 
-bool ZipFile::IsOpen() const {
-	return (this->fp!=NULL);
+void Read(const Path &file, p2p::list &destination) {
+    std::ifstream input(file.c_str(), std::ios::binary | std::ios::ate);
+    auto size = input.tellg();
+    if (size < 0 || size > static_cast<std::streamoff>(MaxBytes)) throw runtime_error("Unreadable or oversized list");
+    input.seekg(0);
+    unsigned char magic[6]{};
+    input.read(reinterpret_cast<char*>(magic), sizeof(magic));
+    const auto n = input.gcount();
+    input.clear();
+    input.seekg(0);
+    p2p::list rows;
+    if (n >= 2 && magic[0] == 31 && magic[1] == 139) Gzip(file, rows);
+    else if (n >= 4 && std::memcmp(magic, "PK\x03\x04", 4) == 0) Zip(file, rows);
+    else if (n == 6 && std::memcmp(magic,"7z\xbc\xaf\x27\x1c",6) == 0) SevenZip(file, rows);
+    else rows.load(input);
+    destination.append(rows);
 }
 
-bool ZipFile::GoToFirstFile() {
-	return (unzGoToFirstFile(this->fp)==UNZ_OK);
+bool Install(const Path &staged, const Path &destination) {
+    p2p::list rows;
+    Read(staged, rows);
+    if (!rows.size()) return false;
+#ifdef _WIN32
+    if (!MoveFileExW(staged.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+#else
+    if (std::rename(staged.c_str(), destination.c_str()) != 0)
+#endif
+        throw runtime_error("Cannot replace the installed list");
+    return true;
 }
-
-bool ZipFile::GoToNextFile() {
-	int result = unzGoToNextFile(fp);
-    if (result != UNZ_OK && result != UNZ_END_OF_LIST_OF_FILE) throw zip_error("unzGoToNextFile", result);
-    return result == UNZ_OK;
-}
-
-void ZipFile::OpenCurrentFile() {
-	int ret=unzOpenCurrentFile(this->fp);
-	if(ret!=UNZ_OK) throw zip_error("unzOpenCurrentFile", ret);
-}
-
-void ZipFile::CloseCurrentFile() {
-	int ret=unzCloseCurrentFile(this->fp);
-	if(ret!=UNZ_OK) throw zip_error("unzCloseCurrentFile", ret);
-}
-
-string ZipFile::GetCurrentFileName() {
-	char buf[1024] = {};
-
-	int ret=unzGetCurrentFileInfo(this->fp, NULL, buf, sizeof(buf)-1, NULL, 0, NULL, 0);
-	if(ret!=UNZ_OK) throw zip_error("unzGetCurrentFileInfo", ret);
-
-	return buf;
-}
-
-pair<boost::shared_array<char>,size_t> ZipFile::ReadCurrentFile(size_t remaining) {
-	unz_file_info info;
-	int ret=unzGetCurrentFileInfo(this->fp, &info, NULL, 0, NULL, 0, NULL, 0);
-	if(ret!=UNZ_OK) throw zip_error("unzGetCurrentFileInfo", ret);
-
-	if (info.uncompressed_size > remaining) throw zip_error("Archive exceeds the expanded list size limit");
-    boost::shared_array<char> buf(new char[info.uncompressed_size]);
-
-	ret=unzReadCurrentFile(fp, buf.get(), info.uncompressed_size);
-	if(ret!=info.uncompressed_size) throw zip_error("unzReadCurrentFile", ret);
-
-	return make_pair(buf, info.uncompressed_size);
-}
-
-string zip_error::errmsg(int e) {
-	switch(e) {
-		case UNZ_END_OF_LIST_OF_FILE:		return "end of file list reached";
-		case UNZ_EOF:						return "end of file reached";
-		case UNZ_PARAMERROR:				return "invalid parameter given";
-		case UNZ_BADZIPFILE:				return "bad zip file";
-		case UNZ_INTERNALERROR:				return "internal error";
-		case UNZ_CRCERROR:					return "crc error, file is corrupt";
-		case UNZ_ERRNO:						return strerror(errno);
-		default:							return "unknown error ("+boost::lexical_cast<string>(e)+")";
-	}
 }

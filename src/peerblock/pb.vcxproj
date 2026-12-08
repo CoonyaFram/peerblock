@@ -357,7 +357,7 @@
     </ClCompile>
     <ClCompile Include="tracelog.cpp" />
     <ClCompile Include="updatelists.cpp" />
-    <ClCompile Include="zipfile.cpp" />
+    <ClCompile Include="zipfile.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="aboutproc.h" />

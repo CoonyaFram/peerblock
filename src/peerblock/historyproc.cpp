@@ -284,21 +284,15 @@ static void History_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify) 
 			if(MessageBox(hwnd, IDS_CLEARDBTEXT, IDS_CLEARDB, MB_ICONWARNING|MB_YESNO|MB_DEFBUTTON2)==IDYES) {
 				ListView_DeleteAllItems(g_list);
 				g_rows=boost::shared_array<HistoryRow>();
+                g_rowcount = 0;
 
 				try {
 					sqlite3_lock lock(g_con, true);
 
-					g_con.executenonquery("drop index i_actiontime;");
-					g_con.executenonquery("drop index i_time;");
-					g_con.executenonquery("drop table t_history;");
-					g_con.executenonquery("drop table t_names;");
-
-					g_con.executenonquery("create table t_names(id integer primary key, name text unique);");
-					g_con.executenonquery("create table t_history(time real, nameid integer, source integer, sourceport integer, destination integer, destport integer, protocol integer, action integer);");
-					g_con.executenonquery("create index i_time on t_history(time);");
-					g_con.executenonquery("create index i_actiontime on t_history(action,time);");
-
-					lock.commit();
+					g_con.executenonquery("delete from t_history;");
+                    g_con.executenonquery("delete from t_names;");
+                    g_con.executenonquery("delete from t_origins;");
+                    lock.commit();
 
 					g_con.executenonquery("vacuum;");
 				}

@@ -64,6 +64,7 @@ private:
 	void _save_p2b(ostream_type &stream) const;
 
 public:
+	void append(list &parsed) { _ranges.splice(_ranges.end(), parsed._ranges); }
 	void insert(const range &r);
 	void insert(const list &l);
 	void erase(const range &r);

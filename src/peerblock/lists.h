@@ -26,7 +26,6 @@
 #include <windows.h>
 #include "pathx.hpp"
 
-constexpr size_t MaxListBytes = 128u * 1024 * 1024;
 void LoadLists(HWND parent);
 bool LoadList(path file, p2p::list &list);
 vector<DynamicList>::size_type FindUrl(tstring _url, vector<DynamicList> &_list);
