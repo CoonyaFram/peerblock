@@ -113,4 +113,5 @@ int wmain(int argc, wchar_t **argv) {
     CHECK(saved[2].target.empty() && saved[2].range.first==ip && saved[2].range.last==ip);
     FreeLibrary(resources);
     std::cout << "PASS native browser search, event origins, scoped and global permissions\n";
+    return 0;
 }

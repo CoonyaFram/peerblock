@@ -47,4 +47,5 @@ int wmain(int argc, wchar_t **argv) {
     CloseHandle(entered);
     FreeLibrary(module);
     std::cout << "PASS independent simultaneous progress dialogs and failed reload reporting\n";
+    return 0;
 }
