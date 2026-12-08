@@ -25,30 +25,6 @@ using namespace std;
 
 typedef p2p::compact_list::range_type range_type;
 
-struct add_pred {
-	unsigned int res;
-
-	add_pred() : res(0) {}
-	void operator()(const range_type &r) {
-		res+=r.second-r.first+1;
-	}
-};
-
-inline static bool operator<(const range_type &left, const range_type &right) {
-	return
-		(left.first<right.first) |
-		(left.first==right.first && left.second<right.second);
-}
-
-inline static bool mergepred(range_type &left, const range_type &right) {
-	if(left.first<=right.first && right.first<=left.second) {
-		left.first=min(left.first, right.first);
-		left.second=max(left.second, right.second);
-		return true;
-	}
-	else return false;
-}
-
 namespace p2p {
 compact_list::compact_list(const list &l) : _ranges(new range_type[l.size()]),_rangecount((int)l.size()) {
 	size_t i=0;
@@ -59,14 +35,22 @@ compact_list::compact_list(const list &l) : _ranges(new range_type[l.size()]),_r
 	}
 
 	sort(_ranges.get(), _ranges.get()+_rangecount);
-	range_type *r=unique(_ranges.get(), _ranges.get()+_rangecount, mergepred);
-	_rangecount=(int)distance(_ranges.get(), r);
+    int used = 0;
+    for (int j = 0; j < _rangecount; ++j) {
+        const range_type next = _ranges[j];
+        if (used && next.first <= _ranges[used-1].second)
+            _ranges[used-1].second = max(_ranges[used-1].second, next.second);
+        else
+            _ranges[used++] = next;
+    }
+    _rangecount = used;
 }
 
-unsigned int compact_list::ip_count() const {
-	add_pred p;
-	for_each<range_type*,add_pred&>(_ranges.get(), _ranges.get()+_rangecount, p);
-	return p.res;
+unsigned long long compact_list::ip_count() const {
+    unsigned long long count = 0;
+    for (int i = 0; i < _rangecount; ++i)
+        count += static_cast<unsigned long long>(_ranges[i].second) - _ranges[i].first + 1;
+    return count;
 }
 
 const compact_list::range_type *compact_list::operator()(const range &r) const {

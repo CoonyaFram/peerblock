@@ -156,30 +156,26 @@ void list::optimize(bool aggressive) {
 }
 
 static list::file_type get_file_type(list::istream_type &stream) {
-	char buf[6];
-	stream.read(buf, 6);
-
-	stream.putback(buf[5]);
-	stream.putback(buf[4]);
-	stream.putback(buf[3]);
-	stream.putback(buf[2]);
-	stream.putback(buf[1]);
-	stream.putback(buf[0]);
-
-	if(memcmp(buf, "\xFF\xFF\xFF\xFFP2B", 6)==0) return list::file_p2b;
-	else return list::file_p2p;
+    const char magic[] = "\xff\xff\xff\xffP2B";
+    char buf[sizeof(magic) - 1];
+    std::streambuf *source = stream.rdbuf();
+    const std::streamsize n = source->sgetn(buf, sizeof(buf));
+    for (std::streamsize i = n; i > 0; --i)
+        if (source->sputbackc(buf[i-1]) == std::char_traits<char>::eof())
+            throw p2p_error("cannot inspect list format");
+    return n == sizeof(buf) && memcmp(buf, magic, sizeof(buf)) == 0 ? list::file_p2b : list::file_p2p;
 }
 
 void list::load(istream_type &stream, file_type type) {
-	switch(type) {
-	case file_auto:
-		this->load(stream, get_file_type(stream));
-		break;
+	if (type == file_auto) type = get_file_type(stream);
+    list parsed;
+    parsed._loadpath = _loadpath;
+    switch(type) {
 	case file_p2p:
-		this->_load_p2p(stream);
+		parsed._load_p2p(stream);
 		break;
 	case file_p2b:
-		this->_load_p2b(stream);
+		parsed._load_p2b(stream);
 		break;
 	default:
         {
@@ -191,6 +187,7 @@ void list::load(istream_type &stream, file_type type) {
             throw invalid_argument(ss.str());
         }
 	}
+    _ranges.splice(_ranges.end(), parsed._ranges);
 }
 
 void list::load(const path_type &file, file_type type) {

@@ -72,7 +72,7 @@ void list::_load_p2b(istream &stream) {
 
 			r.name.reserve(name.length());
 			if(version==1) { // P2B v1 is expected to be ISO-8859-1 encoded.
-				copy(name.begin(), name.end(), back_inserter(r.name));
+				for (unsigned char ch : name) r.name.push_back(ch);
 			}
 			else if(version==2) utf8_wchar(name, r.name);
 
@@ -99,11 +99,11 @@ void list::_load_p2b(istream &stream) {
         }
 		namecount=ntohl(namecount);
 
-		boost::scoped_array<wstring> names(new wstring[namecount]);
+		vector<wstring> names;
 
 		for(unsigned int i=0; i<namecount; i++) {
 			string name;
-			if(!getline(stream, name, '\0')) {
+			if(!getline(stream, name, '\0') || stream.eof()) {
                 std::stringstream ss;
                 ss << "invalid p2b stream (name expected for name "<< i << " of " << namecount << 
                     ") while parsing V3 stream for loading";
@@ -113,7 +113,9 @@ void list::_load_p2b(istream &stream) {
                 throw p2p_error(ss.str().c_str());
             }
 
-			utf8_wchar(name, names[i]);
+			names.emplace_back();
+			utf8_wchar(name, names.back());
+			boost::trim(names.back());
 		}
 
 		unsigned int rangecount;
@@ -148,8 +150,8 @@ void list::_load_p2b(istream &stream) {
 			start=ntohl(start);
 			end=ntohl(end);
 
+			if (name >= names.size()) throw p2p_error("unknown P2B label index");
 			range r(names[name], min(start,end), max(start,end));
-			boost::trim(r.name);
 
 			this->insert(r);
 		}

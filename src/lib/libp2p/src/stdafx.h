@@ -36,6 +36,7 @@
 #include <boost/scoped_array.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <climits>
+#include <cstring>
 
 #ifdef _WIN32
 #include <winsock2.h>

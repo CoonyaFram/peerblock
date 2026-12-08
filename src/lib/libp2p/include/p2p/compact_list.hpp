@@ -43,7 +43,7 @@ public:
 	int size() const {
 		return _rangecount;
 	}
-	unsigned int ip_count() const;
+	unsigned long long ip_count() const;
 
 	const range_type& operator[](int index) const {
 		return _ranges[index];

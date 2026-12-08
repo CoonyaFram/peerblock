@@ -51,7 +51,7 @@ void list::_load_p2p(istream &stream) {
 
 		// P2P format is expected to be ISO-8859-1 encoded.
 		r.name.reserve(name.size());
-		copy(name.begin(), name.end(), back_inserter(r.name));
+		for (unsigned char ch : name) r.name.push_back(ch);
 
 		unsigned int start=make_ip(sa, sb, sc, sd);
 		unsigned int end=make_ip(ea, eb, ec, ed);

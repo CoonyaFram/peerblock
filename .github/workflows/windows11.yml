@@ -6,7 +6,7 @@ jobs:
   windows:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           fetch-depth: 0
       - uses: microsoft/setup-msbuild@v2
@@ -15,6 +15,15 @@ jobs:
       - name: Build desktop application with Visual Studio 2022
         if: success() || failure()
         run: ./build/windows/windows11.ps1 app
+      - name: Run native regression tests
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          cmake -S tests -B artifacts/tests -A x64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build artifacts/tests --config Release --parallel 2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ctest --test-dir artifacts/tests -C Release --output-on-failure --no-tests=error
       - name: Stage development binaries
         shell: pwsh
         run: |
