@@ -812,6 +812,7 @@ static void Main_ProcessDb()
 				// first delete all data from the t_history table
 				ss << "delete from t_history where time <= julianday('now', '-" << g_config.CleanupInterval << " days');";
 				g_con.executenonquery(ss.str());
+                g_con.executenonquery("delete from t_origins where id not in (select distinct originid from t_history where originid is not null);");
 				lock.commit();
 
 				// now delete all free btree page structures, as per

@@ -203,11 +203,12 @@ static void ApplyCurrentLists(HWND parent) {
 }
 
 // A modal progress dialog can dispatch another list change while the cache is being built.
-void LoadLists(HWND parent) {
+void LoadLists(HWND parent, bool requireSuccess) {
     static std::mutex state;
     static bool loading = false, requested = false;
     std::unique_lock<std::mutex> lock(state);
     if (loading) {
+        if (requireSuccess) throw std::runtime_error("A list reload is already in progress. Retry after it finishes.");
         requested = true;
         return;
     }
@@ -216,10 +217,13 @@ void LoadLists(HWND parent) {
         requested = false;
         lock.unlock();
         try { ApplyCurrentLists(parent); }
-        catch (...) {
+        catch (const std::exception &ex) {
             lock.lock();
             loading = false;
-            throw;
+            lock.unlock();
+            if (requireSuccess || !g_filter->currentPolicy()) throw;
+            ExceptionBox(parent, ex, __FILE__, __LINE__);
+            return;
         }
         lock.lock();
     } while (requested);
@@ -239,7 +243,7 @@ void SaveRuleException(HWND owner, const rules::Exception &ex, bool remove) {
     else return;
     try { g_config.Save(); }
     catch (...) { g_config.Exceptions.swap(previous); throw; }
-    try { LoadLists(owner); }
+    try { LoadLists(owner, true); }
     catch (...) {
         g_config.Exceptions.swap(previous);
         g_config.Save();

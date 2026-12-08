@@ -98,10 +98,14 @@ BEGIN
     PUSHBUTTON      "View",IDC_OPENSPY,80,30,30,10,WS_DISABLED
     PUSHBUTTON      "View",IDC_OPENADS,80,45,30,10,WS_DISABLED
     PUSHBUTTON      "View",IDC_OPENEDU,80,60,30,10,WS_DISABLED
-    LTEXT           "Anti-P2P organizations",IDC_STATIC,138,16,150,8
-    LTEXT           "Malicious spyware and adware servers",IDC_STATIC,138,31,150,8
-    LTEXT           "Advertising and data tracker servers",IDC_STATIC,138,46,150,8
-    LTEXT           "Educational institutions and universities",IDC_STATIC,138,61,150,8
+    LTEXT           "Anti-P2P organizations",IDC_STATIC,117,16,134,8
+    LTEXT           "Malicious spyware and adware servers",IDC_STATIC,117,31,134,8
+    LTEXT           "Advertising and data tracker servers",IDC_STATIC,117,46,134,8
+    LTEXT           "Educational institutions and universities",IDC_STATIC,117,61,134,8
+    COMBOBOX        IDC_DIR_P2P,255,13,75,55,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    COMBOBOX        IDC_DIR_SPY,255,28,75,55,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    COMBOBOX        IDC_DIR_ADS,255,43,75,55,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    COMBOBOX        IDC_DIR_EDU,255,58,75,55,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     PUSHBUTTON      "Browse all entries...",IDC_BROWSE_RULES,112,181,104,12
 END
 

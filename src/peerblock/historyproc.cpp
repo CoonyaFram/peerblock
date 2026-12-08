@@ -22,6 +22,7 @@
 
 #include "stdafx.h"
 #include "rule_browser.h"
+#include <boost/shared_array.hpp>
 #include "resource.h"
 using namespace std;
 using namespace sqlite3x;

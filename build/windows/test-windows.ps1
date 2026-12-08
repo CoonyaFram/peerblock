@@ -8,8 +8,11 @@ if ($Architecture -eq 'x64') {
     $deps = Join-Path (Get-Location) 'artifacts/dependencies/x64-windows-static'
     $options += "-DPEERBLOCK_DEPS=$deps", "-DCMAKE_PREFIX_PATH=$deps"
 }
-cmake -S tests -B artifacts/tests -A $Architecture @options
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
+cmake -S tests -B artifacts/tests -A $Architecture @options 2>&1 | Tee-Object $log
+if ($LASTEXITCODE) {
+  Get-Content $log | Select-Object -Last 15 | ForEach-Object { Write-Output "::error::$_" }
+  exit 1
+}
 cmake --build artifacts/tests --config Release --parallel 2 2>&1 | Tee-Object $log
 if ($LASTEXITCODE) {
   Select-String -Path $log -Pattern 'error [A-Z]+[0-9]+' | Select-Object -First 8 | ForEach-Object { Write-Output "::error::$($_.Line)" }
