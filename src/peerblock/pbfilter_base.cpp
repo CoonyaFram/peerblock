@@ -132,7 +132,7 @@ void pbfilter_base::setblock(bool block)
 
 void pbfilter_base::setranges(const p2p::list &ranges, bool block)
 {
-	typedef stdext::hash_map<std::wstring, const wchar_t*> hmap_type;
+	typedef std::unordered_map<std::wstring, const wchar_t*> hmap_type;
 
 	TRACEV("[pbfilter_base] [setranges]  > Entering routine.");
 

@@ -45,7 +45,7 @@
 #include <iomanip>
 #include <fstream>
 #include <sstream>
-#include <hash_map>
+#include <unordered_map>
 #include <strstream>
 #include <algorithm>
 #include <functional>
@@ -121,6 +121,7 @@ extern "C" {
 #include "zipfile.h"
 #include "pathx.hpp"
 #include "threadx.hpp"
+#include "tracelog.h"
 #include "preseturls.h"
 #include "threaded_sqlite3x.hpp"
 
