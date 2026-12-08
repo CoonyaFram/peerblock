@@ -46,3 +46,6 @@ if ($Target -in 'all', 'driver') {
     & "$kit/bin/10.0.26100.0/x86/Inf2Cat.exe" "/driver:$package" /os:10_CO_X64,10_NI_X64,10_GE_X64
     if ($LASTEXITCODE -ne 0) { throw "Inf2Cat failed ($LASTEXITCODE)" }
 }
+if ($Target -eq 'all') {
+    Copy-Item "$PSScriptRoot/Manage-Driver.ps1", "$root/README.md", "$root/license.txt" -Destination $output
+}
