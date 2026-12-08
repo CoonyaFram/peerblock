@@ -131,7 +131,9 @@ void driver::load(const std::wstring &name, const std::wstring &file, const std:
 		ret = QueryServiceConfig(service, qsc, bytes, &bytes);
 		if(!ret)
 		{
-			TRACEERR("[driver] [load(3)]", L"second call to QueryServiceConfig", err = GetLastError());
+			err = GetLastError();
+			free(qsc);
+			TRACEERR("[driver] [load(3)]", L"second call to QueryServiceConfig", err);
 			CloseServiceHandle(service);
 			CloseServiceHandle(manager);
 			throw win32_error("QueryServiceConfig", err);
@@ -580,32 +582,23 @@ void driver::stop()
 
 DWORD driver::rawio(DWORD ioctl, void *inbuf, DWORD insize, void *outbuf, DWORD outsize, OVERLAPPED *ovl)
 {
-	TRACEV("[driver] [rawio]  > Entering routine.");
-	DWORD bytes;
-
-	BOOL ret = DeviceIoControl(m_dev, ioctl, inbuf, insize, outbuf, outsize, &bytes, ovl);
-	if(ret)
-	{
-		TRACEV("[driver] [rawio]    Successfully sent IOCTL to driver");
-		TRACEV("[driver] [rawio]  < Leaving routine.");
-		return ERROR_SUCCESS;
-	}
-	else
-	{
-		DWORD err = GetLastError();
-		if (err == ERROR_IO_PENDING)
-		{
-			TRACEV("[driver] [rawio]    IO_PENDING while sending IOCTL to driver");
-			err = ERROR_SUCCESS;
-		}
-		else
-		{
-			TRACEE("[driver] [rawio]    ERROR sending IOCTL to driver");
-		}
-
-		TRACEV("[driver] [rawio]  < Leaving routine.");
-		return err;
-	}
+    DWORD bytes = 0;
+    OVERLAPPED local = {};
+    if (!ovl) {
+        local.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+        if (!local.hEvent) return GetLastError();
+        ovl = &local;
+    }
+    BOOL ok = DeviceIoControl(m_dev, ioctl, inbuf, insize, outbuf, outsize, &bytes, ovl);
+    DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+    if (error == ERROR_IO_PENDING) {
+        if (local.hEvent && !GetOverlappedResult(m_dev, ovl, &bytes, TRUE))
+            error = GetLastError();
+        else
+            error = ERROR_SUCCESS;
+    }
+    if (local.hEvent) CloseHandle(local.hEvent);
+    return error;
 
 } // End of rawio()
 

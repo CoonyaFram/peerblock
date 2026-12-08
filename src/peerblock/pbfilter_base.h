@@ -60,8 +60,8 @@ public:
 
 	void setactionfunc(const action_function &func = action_function());
 
-	unsigned int blockcount() const { return m_blockcount; }
-	unsigned int allowcount() const { return m_allowcount; }
+	boost::uint64_t blockcount() const { mutex::scoped_lock guard(m_labelslock); return m_blockcount; }
+	boost::uint64_t allowcount() const { mutex::scoped_lock guard(m_labelslock); return m_allowcount; }
 
 	driver m_filter;
 protected:
@@ -80,12 +80,12 @@ private:
 	std::vector<wchar_t> m_blocklabels, m_allowlabels;
 	unsigned int m_blocklabelsid, m_allowlabelsid;
 
-	unsigned int m_blockcount, m_allowcount;
+	boost::uint64_t m_blockcount, m_allowcount;
 
 	action_function m_onaction;
 
 	bool m_block, m_blockhttp;
-	volatile bool m_runthread;
+	mutable mutex m_labelslock;
 
 	mutex m_lock;
 	mutex m_blocklock;

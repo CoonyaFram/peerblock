@@ -31,300 +31,95 @@
 #include <fwpsk.h>
 #include "internal.h"
 
-static ULONG CheckRanges(PBNOTIFICATION *pbn, ULONG ip) {
-	const PBIPRANGE *range = {0};
-	KIRQL irq;
-	ULONG action = 2;
+#include <wdmsec.h>
 
-	KeAcquireSpinLock(&g_internal->rangeslock, &irq);
+typedef struct {
+    UINT protocol, localAddress, localPort, remoteAddress, remotePort;
+} ALE_FIELDS;
 
-	if(g_internal->allowedcount) {
-		range = inranges(g_internal->allowedranges, g_internal->allowedcount, ip);
-		if(range) {
-			pbn->label = range->label;
-			pbn->labelsid = g_internal->allowedlabelsid;
-			action = 1;
-		}
-	}
+#define ALE_FIELDS_FOR(layer) { FWPS_FIELD_ALE_##layer##_IP_PROTOCOL, \
+    FWPS_FIELD_ALE_##layer##_IP_LOCAL_ADDRESS, FWPS_FIELD_ALE_##layer##_IP_LOCAL_PORT, \
+    FWPS_FIELD_ALE_##layer##_IP_REMOTE_ADDRESS, FWPS_FIELD_ALE_##layer##_IP_REMOTE_PORT }
 
-	if(!range) {
-		if(g_internal->blockedcount) {
-			range = inranges(g_internal->blockedranges, g_internal->blockedcount, ip);
-			if(range) {
-				pbn->label = range->label;
-				pbn->labelsid = g_internal->blockedlabelsid;
-				action = 0;
-			}
-		}
-		else {
-			range = NULL;
-		}
-	}
+static const ALE_FIELDS Connect4 = ALE_FIELDS_FOR(AUTH_CONNECT_V4);
+static const ALE_FIELDS Accept4 = ALE_FIELDS_FOR(AUTH_RECV_ACCEPT_V4);
+static const ALE_FIELDS Connect6 = ALE_FIELDS_FOR(AUTH_CONNECT_V6);
+static const ALE_FIELDS Accept6 = ALE_FIELDS_FOR(AUTH_RECV_ACCEPT_V6);
 
-	KeReleaseSpinLock(&g_internal->rangeslock, irq);
-
-	return action;
-}
-
-static void FillAddrs(PBNOTIFICATION *pbn, ULONG srcAddr, const IN6_ADDR *srcAddr6, USHORT srcPort, ULONG destAddr, const IN6_ADDR *destAddr6, USHORT destPort)
+static void NTAPI Classify(const FWPS_INCOMING_VALUES0 *in, const FWPS_INCOMING_METADATA_VALUES0 *meta,
+    void *packet, const FWPS_FILTER0 *filter, UINT64 flow, FWPS_CLASSIFY_OUT0 *out)
 {
-	if(!srcAddr6) {
-		pbn->source.addr4.sin_family = AF_INET;
-		pbn->source.addr4.sin_addr.s_addr = NTOHL(srcAddr);
-		pbn->source.addr4.sin_port = NTOHS(srcPort);
-	}
-	else {
-		pbn->source.addr6.sin6_family = AF_INET6;
-		pbn->source.addr6.sin6_addr = *srcAddr6;
-		pbn->source.addr6.sin6_port = NTOHS(srcPort);
-	}
+    const ALE_FIELDS *fields;
+    const FWPS_INCOMING_VALUE0 *v = in->incomingValue;
+    BOOLEAN inbound, ipv6;
+    const BOOLEAN writable = (out->rights & FWPS_RIGHT_ACTION_WRITE) != 0;
+    PB_MATCH match = {2, 0, 0};
+    PBNOTIFICATION notice = {0};
+    PBADDR *local, *remote;
+    unsigned int ip = 0;
+    int hasIPv4 = 1;
+    USHORT localPort, remotePort;
+    KIRQL irql;
 
-	if(!destAddr6) {
-		pbn->dest.addr4.sin_family = AF_INET;
-		pbn->dest.addr4.sin_addr.s_addr = NTOHL(destAddr);
-		pbn->dest.addr4.sin_port = NTOHS(destPort);
-	}
-	else {
-		pbn->dest.addr6.sin6_family = AF_INET6;
-		pbn->dest.addr6.sin6_addr = *destAddr6;
-		pbn->dest.addr6.sin6_port = NTOHS(destPort);
-	}
+    UNREFERENCED_PARAMETER(meta);
+    UNREFERENCED_PARAMETER(packet);
+    UNREFERENCED_PARAMETER(filter);
+    UNREFERENCED_PARAMETER(flow);
+    /* WFP allows a veto of a prior permit, but a callout cannot undo a prior block. */
+    if (!writable && out->actionType != FWP_ACTION_PERMIT) return;
+    if (writable) out->actionType = FWP_ACTION_CONTINUE;
+    if (!g_internal->block) return;
+
+    switch (in->layerId) {
+    case FWPS_LAYER_ALE_AUTH_CONNECT_V4: fields = &Connect4; inbound = FALSE; ipv6 = FALSE; break;
+    case FWPS_LAYER_ALE_AUTH_RECV_ACCEPT_V4: fields = &Accept4; inbound = TRUE; ipv6 = FALSE; break;
+    case FWPS_LAYER_ALE_AUTH_CONNECT_V6: fields = &Connect6; inbound = FALSE; ipv6 = TRUE; break;
+    case FWPS_LAYER_ALE_AUTH_RECV_ACCEPT_V6: fields = &Accept6; inbound = TRUE; ipv6 = TRUE; break;
+    default: return;
+    }
+    local = inbound ? &notice.dest : &notice.source;
+    remote = inbound ? &notice.source : &notice.dest;
+    notice.protocol = v[fields->protocol].value.uint8;
+    localPort = v[fields->localPort].value.uint16;
+    remotePort = v[fields->remotePort].value.uint16;
+    if (ipv6) {
+        const UINT8 *addr = v[fields->remoteAddress].value.byteArray16->byteArray16;
+        local->addr6.sin6_family = remote->addr6.sin6_family = AF_INET6;
+        local->addr6.sin6_port = NTOHS(localPort);
+        remote->addr6.sin6_port = NTOHS(remotePort);
+        RtlCopyMemory(&local->addr6.sin6_addr, v[fields->localAddress].value.byteArray16->byteArray16, 16);
+        RtlCopyMemory(&remote->addr6.sin6_addr, addr, 16);
+        hasIPv4 = PbTunnelIPv4(addr, &ip);
+    } else {
+        ip = v[fields->remoteAddress].value.uint32;
+        local->addr4.sin_family = remote->addr4.sin_family = AF_INET;
+        local->addr4.sin_port = NTOHS(localPort);
+        remote->addr4.sin_port = NTOHS(remotePort);
+        local->addr4.sin_addr.s_addr = NTOHL(v[fields->localAddress].value.uint32);
+        remote->addr4.sin_addr.s_addr = NTOHL(ip);
+    }
+
+    if (hasIPv4) {
+        KeAcquireSpinLock(&g_internal->rangeslock, &irql);
+        match = PbClassifyRemote(&g_internal->policy, ip, notice.protocol == IPPROTO_TCP, localPort, remotePort);
+        KeReleaseSpinLock(&g_internal->rangeslock, irql);
+    }
+    if (match.action == 0) {
+        out->actionType = FWP_ACTION_BLOCK;
+        out->rights &= ~FWPS_RIGHT_ACTION_WRITE;
+    }
+    notice.action = match.action;
+    notice.label = match.label;
+    notice.labelsid = match.labelsid;
+    Notification_Send(&g_internal->queue, &notice);
 }
 
-static ULONG RealClassifyV4Connect(ULONG protocol, ULONG localAddr, const IN6_ADDR *localAddr6, USHORT localPort, ULONG remoteAddr, const IN6_ADDR *remoteAddr6, USHORT remotePort) {
-	PBNOTIFICATION pbn = {0};
-
-	if(protocol == IPPROTO_TCP && (DestinationPortAllowed(remotePort) || SourcePortAllowed(localPort))) {
-		pbn.action = 2;
-	}
-	else {
-		pbn.action = CheckRanges(&pbn, remoteAddr);
-	}
-
-	pbn.protocol = protocol;
-	FillAddrs(&pbn, localAddr, localAddr6, localPort, remoteAddr, remoteAddr6, remotePort);
-
-	Notification_Send(&g_internal->queue, &pbn);
-	return pbn.action;
-}
-
-static NTSTATUS ClassifyV4Connect(const FWPS_INCOMING_VALUES0* inFixedValues, const FWPS_INCOMING_METADATA_VALUES0* inMetaValues,
-								  VOID* packet, const FWPS_FILTER0* filter, UINT64 flowContext, FWPS_CLASSIFY_OUT0* classifyOut)
+static NTSTATUS NTAPI NullNotify(FWPS_CALLOUT_NOTIFY_TYPE type, const GUID *key, FWPS_FILTER0 *filter)
 {
-	ULONG protocol, localAddr, remoteAddr;
-	USHORT localPort, remotePort;
-
-	if(!g_internal->block) return STATUS_SUCCESS;
-
-	protocol = inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_CONNECT_V4_IP_PROTOCOL].value.uint16;
-	localAddr = inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_CONNECT_V4_IP_LOCAL_ADDRESS].value.uint32;
-	localPort = inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_CONNECT_V4_IP_LOCAL_PORT].value.uint16;
-	remoteAddr = inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_CONNECT_V4_IP_REMOTE_ADDRESS].value.uint32;
-	remotePort = inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_CONNECT_V4_IP_REMOTE_PORT].value.uint16;
-
-	if(!RealClassifyV4Connect(protocol, localAddr, NULL, localPort, remoteAddr, NULL, remotePort)) {
-		// Action is block, clear the write flag of the rights member of the FWPS_CLASSIFY_OUT0 structure.
-		classifyOut->rights &= ~FWPS_RIGHT_ACTION_WRITE;
-		classifyOut->actionType = FWP_ACTION_BLOCK;
-
-		return STATUS_SUCCESS;
-	}
-
-	// Action is allow, clear the write flag of the rights member of the FWPS_CLASSIFY_OUT0 structure,
-	// IF the FWPS_FILTER_FLAG_CLEAR_ACTION_RIGHT of the flags member in the FWPS_FILTER0 structure is set.
-	if((filter->flags & FWPS_FILTER_FLAG_CLEAR_ACTION_RIGHT)) {
-		classifyOut->rights &= ~FWPS_RIGHT_ACTION_WRITE;
-	}
-	classifyOut->actionType = FWP_ACTION_CONTINUE;
-
-	return STATUS_SUCCESS;
-}
-
-static ULONG RealClassifyV4Accept(ULONG protocol, ULONG localAddr, const IN6_ADDR *localAddr6, USHORT localPort, ULONG remoteAddr, const IN6_ADDR *remoteAddr6, USHORT remotePort) {
-	PBNOTIFICATION pbn = {0};
-
-	if (protocol == IPPROTO_TCP && (DestinationPortAllowed(remotePort) || SourcePortAllowed(localPort))) {
-		pbn.action = 2;
-	}
-	else {
-		pbn.action = CheckRanges(&pbn, remoteAddr);
-	}
-
-	pbn.protocol = protocol;
-
-	FillAddrs(&pbn, remoteAddr, remoteAddr6, remotePort, localAddr, localAddr6, localPort);
-
-	Notification_Send(&g_internal->queue, &pbn);
-	return pbn.action;
-}
-
-static NTSTATUS ClassifyV4Accept(const FWPS_INCOMING_VALUES0* inFixedValues, const FWPS_INCOMING_METADATA_VALUES0* inMetaValues,
-								 VOID* packet, const FWPS_FILTER0* filter, UINT64 flowContext, FWPS_CLASSIFY_OUT0* classifyOut)
-{
-	ULONG protocol, localAddr, remoteAddr;
-	USHORT localPort, remotePort;
-
-	if(!g_internal->block) return STATUS_SUCCESS;
-
-	protocol = inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_RECV_ACCEPT_V4_IP_PROTOCOL].value.uint16;
-	localAddr = inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_RECV_ACCEPT_V4_IP_LOCAL_ADDRESS].value.uint32;
-	localPort = inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_RECV_ACCEPT_V4_IP_LOCAL_PORT].value.uint16;
-	remoteAddr = inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_RECV_ACCEPT_V4_IP_REMOTE_ADDRESS].value.uint32;
-	remotePort = inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_RECV_ACCEPT_V4_IP_REMOTE_PORT].value.uint16;
-
-	if(!RealClassifyV4Accept(protocol, localAddr, NULL, localPort, remoteAddr, NULL, remotePort)) {
-		// Action is block, clear the write flag of the rights member of the FWPS_CLASSIFY_OUT0 structure.
-		classifyOut->rights &= ~FWPS_RIGHT_ACTION_WRITE;
-		classifyOut->actionType = FWP_ACTION_BLOCK;
-
-		return STATUS_SUCCESS;
-	}
-
-	// Action is allow, clear the write flag of the rights member of the FWPS_CLASSIFY_OUT0 structure,
-	// IF the FWPS_FILTER_FLAG_CLEAR_ACTION_RIGHT of the flags member in the FWPS_FILTER0 structure is set.
-	if((filter->flags & FWPS_FILTER_FLAG_CLEAR_ACTION_RIGHT)) {
-		classifyOut->rights &= ~FWPS_RIGHT_ACTION_WRITE;
-	}
-	classifyOut->actionType = FWP_ACTION_CONTINUE;
-
-	return STATUS_SUCCESS;
-}
-
-static NTSTATUS ClassifyV6Connect(const FWPS_INCOMING_VALUES0* inFixedValues, const FWPS_INCOMING_METADATA_VALUES0* inMetaValues,
-								  VOID* packet, const FWPS_FILTER0* filter, UINT64 flowContext, FWPS_CLASSIFY_OUT0* classifyOut)
-{
-	const IN6_ADDR *localAddr, *remoteAddr;
-	const FAKEV6ADDR *fakeremoteAddr;
-	ULONG protocol;
-	USHORT localPort, remotePort;
-	int action;
-
-	if(!g_internal->block) return STATUS_SUCCESS;
-
-	protocol = inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_CONNECT_V6_IP_PROTOCOL].value.uint16;
-	localAddr = (const IN6_ADDR *)inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_CONNECT_V6_IP_LOCAL_ADDRESS].value.byteArray16->byteArray16;
-	remoteAddr = (const IN6_ADDR *)inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_CONNECT_V6_IP_REMOTE_ADDRESS].value.byteArray16->byteArray16;
-	localPort = inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_CONNECT_V6_IP_LOCAL_PORT].value.uint16;
-	remotePort = inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_CONNECT_V6_IP_REMOTE_PORT].value.uint16;
-	fakeremoteAddr = (const FAKEV6ADDR*)remoteAddr;
-
-	if(fakeremoteAddr->teredo.prefix == 0x0000120) {
-		ULONG realRemoteAddr = ~NTOHL(fakeremoteAddr->teredo.clientip);
-		//TODO: get local address.
-		action = RealClassifyV4Connect(protocol, 0, localAddr, localPort, realRemoteAddr, remoteAddr, remotePort);
-	}
-	else if(fakeremoteAddr->sixtofour.prefix == 0x0220) {
-		ULONG realRemoteAddr = NTOHL(fakeremoteAddr->sixtofour.clientip);
-		action = RealClassifyV4Connect(protocol, 0, localAddr, localPort, realRemoteAddr, remoteAddr, remotePort);
-	}
-	else {
-		fakeremoteAddr = NULL;
-		action = 2;
-	}
-
-	if(!action) {
-		// Action is block, clear the write flag of the rights member of the FWPS_CLASSIFY_OUT0 structure.
-		classifyOut->rights &= ~FWPS_RIGHT_ACTION_WRITE;
-		classifyOut->actionType = FWP_ACTION_BLOCK;
-
-		return STATUS_SUCCESS;
-	}
-	else if(!fakeremoteAddr) {
-		PBNOTIFICATION pbn = {0};
-
-		pbn.protocol = protocol;
-
-		pbn.source.addr6.sin6_family = AF_INET6;
-		pbn.source.addr6.sin6_addr = *localAddr;
-		pbn.source.addr6.sin6_port = (USHORT)NTOHS((USHORT)localPort);
-
-		pbn.dest.addr6.sin6_family = AF_INET6;
-		pbn.dest.addr6.sin6_addr = *remoteAddr;
-		pbn.dest.addr6.sin6_port = (USHORT)NTOHS((USHORT)remotePort);
-
-		pbn.action = 2;
-		Notification_Send(&g_internal->queue, &pbn);
-	}
-
-	// Action is allow, clear the write flag of the rights member of the FWPS_CLASSIFY_OUT0 structure,
-	// IF the FWPS_FILTER_FLAG_CLEAR_ACTION_RIGHT of the flags member in the FWPS_FILTER0 structure is set.
-	if ((filter->flags & FWPS_FILTER_FLAG_CLEAR_ACTION_RIGHT)) {
-		classifyOut->rights &= ~FWPS_RIGHT_ACTION_WRITE;
-	}
-	classifyOut->actionType = FWP_ACTION_CONTINUE;
-
-	return STATUS_SUCCESS;
-}
-
-static NTSTATUS ClassifyV6Accept(const FWPS_INCOMING_VALUES0* inFixedValues, const FWPS_INCOMING_METADATA_VALUES0* inMetaValues,
-								 VOID* packet, const FWPS_FILTER0* filter, UINT64 flowContext, FWPS_CLASSIFY_OUT0* classifyOut)
-{
-	const IN6_ADDR *localAddr, *remoteAddr;
-	const FAKEV6ADDR *fakeremoteAddr;
-	ULONG protocol;
-	USHORT localPort, remotePort;
-	int action;
-
-	if(!g_internal->block) return STATUS_SUCCESS;
-
-	protocol = inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_RECV_ACCEPT_V6_IP_PROTOCOL].value.uint16;
-	localAddr = (const IN6_ADDR *)inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_RECV_ACCEPT_V6_IP_LOCAL_ADDRESS].value.byteArray16->byteArray16;
-	remoteAddr = (const IN6_ADDR *)inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_RECV_ACCEPT_V6_IP_REMOTE_ADDRESS].value.byteArray16->byteArray16;
-	localPort = inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_RECV_ACCEPT_V6_IP_LOCAL_PORT].value.uint16;
-	remotePort = inFixedValues->incomingValue[FWPS_FIELD_ALE_AUTH_RECV_ACCEPT_V6_IP_REMOTE_PORT].value.uint16;
-	fakeremoteAddr = (const FAKEV6ADDR*)remoteAddr;
-
-	if(fakeremoteAddr->teredo.prefix == 0x0000120) {
-		ULONG realRemoteAddr = ~NTOHL(fakeremoteAddr->teredo.clientip);
-		//TODO: get local address.
-		action = RealClassifyV4Accept(protocol, 0, localAddr, localPort, realRemoteAddr, remoteAddr, remotePort);
-	}
-	else if(fakeremoteAddr->sixtofour.prefix == 0x0220) {
-		ULONG realRemoteAddr = NTOHL(fakeremoteAddr->sixtofour.clientip);
-		action = RealClassifyV4Accept(protocol, 0, localAddr, localPort, realRemoteAddr, remoteAddr, remotePort);
-	}
-	else {
-		fakeremoteAddr = NULL;
-		action = 2;
-	}
-
-	if(!action) {
-		// Action is block, clear the write flag of the rights member of the FWPS_CLASSIFY_OUT0 structure.
-		classifyOut->rights &= ~FWPS_RIGHT_ACTION_WRITE;
-		classifyOut->actionType = FWP_ACTION_BLOCK;
-
-		return STATUS_SUCCESS;
-	}
-	else if(!fakeremoteAddr) {
-		PBNOTIFICATION pbn = {0};
-
-		pbn.protocol = protocol;
-
-		pbn.source.addr6.sin6_family = AF_INET6;
-		pbn.source.addr6.sin6_addr = *remoteAddr;
-		pbn.source.addr6.sin6_port = (USHORT)NTOHS((USHORT)remotePort);
-
-		pbn.dest.addr6.sin6_family = AF_INET6;
-		pbn.dest.addr6.sin6_addr = *localAddr;
-		pbn.dest.addr6.sin6_port = (USHORT)NTOHS((USHORT)localPort);
-
-		pbn.action = 2;
-		Notification_Send(&g_internal->queue, &pbn);
-	}
-
-	// Action is allow, clear the write flag of the rights member of the FWPS_CLASSIFY_OUT0 structure,
-	// IF the FWPS_FILTER_FLAG_CLEAR_ACTION_RIGHT of the flags member in the FWPS_FILTER0 structure is set.
-	if((filter->flags & FWPS_FILTER_FLAG_CLEAR_ACTION_RIGHT)) {
-		classifyOut->rights &= ~FWPS_RIGHT_ACTION_WRITE;
-	}
-	classifyOut->actionType = FWP_ACTION_CONTINUE;
-
-	return STATUS_SUCCESS;
-}
-
-static NTSTATUS NTAPI NullNotify(FWPS_CALLOUT_NOTIFY_TYPE notifyType, const GUID *filterKey, const FWPS_FILTER0 *filter)
-{
-	return STATUS_SUCCESS;
+    UNREFERENCED_PARAMETER(type);
+    UNREFERENCED_PARAMETER(key);
+    UNREFERENCED_PARAMETER(filter);
+    return STATUS_SUCCESS;
 }
 
 static NTSTATUS InstallCallouts(PDEVICE_OBJECT device)
@@ -338,7 +133,7 @@ static NTSTATUS InstallCallouts(PDEVICE_OBJECT device)
 	// IPv4 connect filter.
 
 	c.calloutKey = PBWFP_CONNECT_CALLOUT_V4;
-	c.classifyFn = ClassifyV4Connect;
+	c.classifyFn = Classify;
 
 	ret = FwpsCalloutRegister0(device, &c, &g_internal->connect4);
 	if(!NT_SUCCESS(ret)) return ret;
@@ -348,7 +143,7 @@ static NTSTATUS InstallCallouts(PDEVICE_OBJECT device)
 	// IPv4 accept filter.
 
 	c.calloutKey = PBWFP_ACCEPT_CALLOUT_V4;
-	c.classifyFn = ClassifyV4Accept;
+	c.classifyFn = Classify;
 
 	ret = FwpsCalloutRegister0(device, &c, &g_internal->accept4);
 	if(!NT_SUCCESS(ret)) return ret;
@@ -358,7 +153,7 @@ static NTSTATUS InstallCallouts(PDEVICE_OBJECT device)
 	// IPv6 connect filter.
 
 	c.calloutKey = PBWFP_CONNECT_CALLOUT_V6;
-	c.classifyFn = ClassifyV6Connect;
+	c.classifyFn = Classify;
 
 	ret = FwpsCalloutRegister0(device, &c, &g_internal->connect6);
 	if(!NT_SUCCESS(ret)) return ret;
@@ -368,7 +163,7 @@ static NTSTATUS InstallCallouts(PDEVICE_OBJECT device)
 	// IPv6 accept filter.
 
 	c.calloutKey = PBWFP_ACCEPT_CALLOUT_V6;
-	c.classifyFn = ClassifyV6Accept;
+	c.classifyFn = Classify;
 
 	ret = FwpsCalloutRegister0(device, &c, &g_internal->accept6);
 	if(!NT_SUCCESS(ret)) return ret;
@@ -383,7 +178,8 @@ static NTSTATUS InstallCallouts(PDEVICE_OBJECT device)
 
 static NTSTATUS Driver_OnCreate(PDEVICE_OBJECT device, PIRP irp)
 {
-	DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:  > Entering Driver_OnCreate()\n");
+    if (IoGetCurrentIrpStackLocation(irp)->MajorFunction == IRP_MJ_CREATE)
+        OpenNotificationQueue(&((PBINTERNAL *)device->DeviceExtension)->queue);
 	irp->IoStatus.Status = STATUS_SUCCESS;
 	irp->IoStatus.Information = 0;
 
@@ -395,12 +191,15 @@ static NTSTATUS Driver_OnCreate(PDEVICE_OBJECT device, PIRP irp)
 
 static NTSTATUS Driver_OnCleanup(PDEVICE_OBJECT device, PIRP irp)
 {
+	UNREFERENCED_PARAMETER(device);
 	DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:  > Entering Driver_OnCleanup()\n");
 
 	DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:    resetting internal block/allow lists\n");
-	g_internal->block = 0;
+	InterlockedExchange(&g_internal->block, 0);
 	SetRanges(NULL, 0);
 	SetRanges(NULL, 1);
+	SetSourcePorts(NULL, 0);
+	SetDestinationPorts(NULL, 0);
 
 	DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:    removing notificationqueue\n");
 	DestroyNotificationQueue(&g_internal->queue);
@@ -419,6 +218,7 @@ static NTSTATUS Driver_OnDeviceControl(PDEVICE_OBJECT device, PIRP irp)
 	PIO_STACK_LOCATION irpstack;
 	ULONG controlcode;
 	NTSTATUS status;
+	UNREFERENCED_PARAMETER(device);
 
 	irp->IoStatus.Status = STATUS_SUCCESS;
 	irp->IoStatus.Information = 0;
@@ -433,7 +233,7 @@ static NTSTATUS Driver_OnDeviceControl(PDEVICE_OBJECT device, PIRP irp)
 		if(irp->AssociatedIrp.SystemBuffer != NULL && irpstack->Parameters.DeviceIoControl.InputBufferLength == sizeof(int))
 		{
 			DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:    setting block\n");
-			g_internal->block = *(int*)irp->AssociatedIrp.SystemBuffer;
+			InterlockedExchange(&g_internal->block, *(int*)irp->AssociatedIrp.SystemBuffer != 0);
 		}
 		else
 		{
@@ -452,10 +252,11 @@ static NTSTATUS Driver_OnDeviceControl(PDEVICE_OBJECT device, PIRP irp)
 		ranges = irp->AssociatedIrp.SystemBuffer;
 		inputlen = irpstack->Parameters.DeviceIoControl.InputBufferLength;
 
-		if(inputlen >= offsetof(PBRANGES, ranges[0]) && inputlen >= offsetof(PBRANGES, ranges[ranges->count]))
+		if(ranges && inputlen >= offsetof(PBRANGES, ranges) &&
+		   ranges->count <= (inputlen - offsetof(PBRANGES, ranges)) / sizeof(PBIPRANGE))
 		{
 			DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:    setting ranges\n");
-			SetRanges(ranges, ranges->block);
+			irp->IoStatus.Status = SetRanges(ranges, ranges->block);
 		}
 		else
 		{
@@ -478,7 +279,8 @@ static NTSTATUS Driver_OnDeviceControl(PDEVICE_OBJECT device, PIRP irp)
 		ports = irp->AssociatedIrp.SystemBuffer;
 		count = irpstack->Parameters.DeviceIoControl.InputBufferLength;
 
-		SetDestinationPorts(ports, (USHORT) (count / sizeof(USHORT)));
+		irp->IoStatus.Status = count % sizeof(USHORT) ? STATUS_INVALID_PARAMETER :
+			SetDestinationPorts(ports, count / sizeof(USHORT));
 		DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:  < IOCTL_PEERBLOCK_SETDESTINATIONPORTS\n");
 
 	}
@@ -493,7 +295,8 @@ static NTSTATUS Driver_OnDeviceControl(PDEVICE_OBJECT device, PIRP irp)
 		ports = irp->AssociatedIrp.SystemBuffer;
 		count = irpstack->Parameters.DeviceIoControl.InputBufferLength;
 
-		SetSourcePorts(ports, (USHORT) (count / sizeof(USHORT)));
+		irp->IoStatus.Status = count % sizeof(USHORT) ? STATUS_INVALID_PARAMETER :
+			SetSourcePorts(ports, count / sizeof(USHORT));
 		DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:  < IOCTL_PEERBLOCK_SETSOURCEPORTS\n");
 
 	}
@@ -509,9 +312,8 @@ static NTSTATUS Driver_OnDeviceControl(PDEVICE_OBJECT device, PIRP irp)
 	return status;
 }
 
-static void Driver_OnUnload(PDRIVER_OBJECT driver)
+static void UnregisterCallouts(void)
 {
-	UNICODE_STRING devlink;
 	NTSTATUS status;
 
 	DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:  > Entering Driver_OnUnload()\n");
@@ -538,78 +340,53 @@ static void Driver_OnUnload(PDRIVER_OBJECT driver)
 		DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:    unregistered V6 accept: %d\n", status);
 	}
 
-	DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:    deleting devobj\n");
-
-	RtlInitUnicodeString(&devlink, DOS_DEVICE_NAME);
-	IoDeleteSymbolicLink(&devlink);
-	IoDeleteDevice(driver->DeviceObject);
-
-	DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:  < Leaving Driver_OnUnload()\n");
 }
 
-NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registrypath)
+static void Driver_OnUnload(PDRIVER_OBJECT driver)
 {
-	UNICODE_STRING devicename;
-	PDEVICE_OBJECT device = NULL;
-	NTSTATUS status;
+    UNICODE_STRING link = RTL_CONSTANT_STRING(DOS_DEVICE_NAME);
+    IoDeleteSymbolicLink(&link);
+    UnregisterCallouts();
+    DestroyNotificationQueue(&g_internal->queue);
+    SetRanges(NULL, 0);
+    SetRanges(NULL, 1);
+    SetSourcePorts(NULL, 0);
+    SetDestinationPorts(NULL, 0);
+    IoDeleteDevice(driver->DeviceObject);
+}
 
-	//DbgBreakPoint();
+DRIVER_INITIALIZE DriverEntry;
+NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registryPath)
+{
+    static const GUID deviceClass = {0x39aafc61,0xbe8e,0x4339,{0x82,0x3a,0x0a,0x9c,0xf1,0xbb,0xdf,0x19}};
+    UNICODE_STRING name = RTL_CONSTANT_STRING(NT_DEVICE_NAME);
+    UNICODE_STRING link = RTL_CONSTANT_STRING(DOS_DEVICE_NAME);
+    PDEVICE_OBJECT device;
+    NTSTATUS status;
+    UNREFERENCED_PARAMETER(registryPath);
 
-	DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:  > Entering DriverEntry()\n");
-	RtlInitUnicodeString(&devicename, NT_DEVICE_NAME);
+    status = IoCreateDeviceSecure(driver, sizeof(PBINTERNAL), &name, FILE_DEVICE_PEERBLOCK,
+        FILE_DEVICE_SECURE_OPEN, TRUE, &SDDL_DEVOBJ_SYS_ALL_ADM_ALL, &deviceClass, &device);
+    if (!NT_SUCCESS(status)) return status;
 
-	status = IoCreateDevice(driver, sizeof(PBINTERNAL), &devicename, FILE_DEVICE_PEERBLOCK, 0, FALSE, &device);
+    device->Flags |= DO_BUFFERED_IO;
+    g_internal = device->DeviceExtension;
+    KeInitializeSpinLock(&g_internal->rangeslock);
+    InitNotificationQueue(&g_internal->queue);
+    driver->MajorFunction[IRP_MJ_CREATE] = Driver_OnCreate;
+    driver->MajorFunction[IRP_MJ_CLOSE] = Driver_OnCreate;
+    driver->MajorFunction[IRP_MJ_CLEANUP] = Driver_OnCleanup;
+    driver->MajorFunction[IRP_MJ_DEVICE_CONTROL] = Driver_OnDeviceControl;
+    driver->DriverUnload = Driver_OnUnload;
 
-	if(NT_SUCCESS(status))
-	{
-		UNICODE_STRING devicelink;
-
-		DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:    created driver\n");
-		RtlInitUnicodeString(&devicelink, DOS_DEVICE_NAME);
-		IoCreateSymbolicLink(&devicelink, &devicename);
-
-		DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:    setting up functions\n");
-		driver->MajorFunction[IRP_MJ_CREATE] =
-			driver->MajorFunction[IRP_MJ_CLOSE] = Driver_OnCreate;
-		driver->MajorFunction[IRP_MJ_CLEANUP] = Driver_OnCleanup;
-		driver->MajorFunction[IRP_MJ_DEVICE_CONTROL] = Driver_OnDeviceControl;
-		driver->DriverUnload = Driver_OnUnload;
-
-		DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:    initializing internal data\n");
-
-		device->Flags |= DO_BUFFERED_IO;
-
-		g_internal = device->DeviceExtension;
-
-		KeInitializeSpinLock(&g_internal->rangeslock);
-		KeInitializeSpinLock(&g_internal->destinationportslock);
-		KeInitializeSpinLock(&g_internal->sourceportslock);
-		InitNotificationQueue(&g_internal->queue);
-
-		g_internal->blockedcount = 0;
-		g_internal->allowedcount = 0;
-
-		g_internal->destinationportcount = 0;
-		g_internal->sourceportcount = 0;
-
-		g_internal->block = 0;
-
-		g_internal->connect4 = 0;
-		g_internal->accept4 = 0;
-		g_internal->connect6 = 0;
-		g_internal->accept6 = 0;
-
-		DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:    installing callouts...\n");
-		status = InstallCallouts(device);
-		DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:    ...callouts installed\n");
-	}
-
-	if(!NT_SUCCESS(status))
-	{
-		DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_ERROR_LEVEL, "pbfilter:  * ERROR [%d] encountered - unloading driver\n", status);
-		Driver_OnUnload(driver);
-	}
-
-	DbgPrintEx(DPFLTR_IHVNETWORK_ID, DPFLTR_TRACE_LEVEL, "pbfilter:  < Leaving DriverEntry()\n");
-	return status;
+    status = InstallCallouts(device);
+    if (NT_SUCCESS(status)) status = IoCreateSymbolicLink(&link, &name);
+    if (!NT_SUCCESS(status)) {
+        UnregisterCallouts();
+        DestroyNotificationQueue(&g_internal->queue);
+        IoDeleteDevice(device);
+        return status;
+    }
+    device->Flags &= ~DO_DEVICE_INITIALIZING;
+    return STATUS_SUCCESS;
 }

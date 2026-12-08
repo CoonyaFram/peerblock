@@ -578,7 +578,7 @@ void LoadLists(HWND parent) {
 	g_filter->setranges(block, true);
 	TRACEI("[LoadLists]    driver ranges set");
 
-	SendMessage(g_tabs[0].Tab, WM_LOG_RANGES, 0, (UINT)g_filter->blockcount());
+	SendMessage(g_tabs[0].Tab, WM_LOG_RANGES, 0, 0);
 
 	TRACEI("[LoadLists]  < Exiting routine.");
 }

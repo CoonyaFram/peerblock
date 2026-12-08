@@ -101,21 +101,8 @@ typedef struct __pb_internal {
 
 	KSPIN_LOCK rangeslock;
 
-	PBIPRANGE *blockedranges;
-	ULONG blockedcount, blockedlabelsid;
-
-	PBIPRANGE *allowedranges;
-	ULONG allowedcount, allowedlabelsid;
-
-	KSPIN_LOCK destinationportslock;
-	KSPIN_LOCK sourceportslock;
-
-	USHORT *destinationports;
-	USHORT destinationportcount;
-	USHORT *sourceports;
-	USHORT sourceportcount;
-
-	int block;
+	PB_POLICY policy;
+	volatile LONG block;
 
 	UINT32 connect4;
 	UINT32 accept4;
@@ -125,9 +112,8 @@ typedef struct __pb_internal {
 
 extern PBINTERNAL *g_internal;
 
-const PBIPRANGE* inranges(const PBIPRANGE *ranges, int count, ULONG ip);
-void SetRanges(const PBRANGES *ranges, int block);
-void SetDestinationPorts(const USHORT *ports, USHORT count);
-void SetSourcePorts(const USHORT *ports, USHORT count);
+NTSTATUS SetRanges(const PBRANGES *ranges, int block);
+NTSTATUS SetDestinationPorts(const USHORT *ports, ULONG count);
+NTSTATUS SetSourcePorts(const USHORT *ports, ULONG count);
 int DestinationPortAllowed(USHORT port);
 int SourcePortAllowed(USHORT port);

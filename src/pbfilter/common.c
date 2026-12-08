@@ -28,178 +28,80 @@
 
 PBINTERNAL *g_internal;
 
-const PBIPRANGE* inranges(const PBIPRANGE *ranges, int count, ULONG ip) {
-	const PBIPRANGE *iter = ranges;
-	const PBIPRANGE *last = ranges + count;
-
-	while(0 < count) {
-		int count2 = count >> 1;
-		const PBIPRANGE *mid = iter + count2;
-
-		if(mid->start < ip) {
-			iter = mid + 1;
-			count -= count2 + 1;
-		}
-		else {
-			count = count2;
-		}
-	}
-
-	if(iter != last) {
-		if(iter->start != ip) --iter;
-	}
-	else {
-		--iter;
-	}
-
-	return (iter >= ranges && iter->start <= ip && ip <= iter->end) ? iter : NULL;
-}
-
-void SetRanges(const PBRANGES *ranges, int block)
+static void *AllocatePolicy(SIZE_T bytes)
 {
-	PBIPRANGE *nranges, *oldranges;
-	ULONG ncount, labelsid;
-	KIRQL irq;
-
-	DbgPrint("pbfilter:  > SetRanges\n");
-	if(ranges && ranges->count > 0)
-	{
-		DbgPrint("pbfilter:    found some ranges\n");
-		ncount = ranges->count;
-		labelsid = ranges->labelsid;
-
-		DbgPrint("pbfilter:    allocating memory from nonpaged pool");
-		nranges = ExAllocatePoolWithTag(NonPagedPool, ranges->count * sizeof(PBIPRANGE), '02GP');
-		if (nranges == NULL)
-		{
-			DbgPrint("pbfilter:    ERROR: SetRanges() can't allocate nranges memory from NonPagedPool!!");
-			DbgPrint("  count:[%d], size:[%d]\n", ranges->count, sizeof(PBIPRANGE));
-			return;
-		}
-
-		DbgPrint("pbfilter:    copying ranges into driver\n");
-		RtlCopyMemory(nranges, ranges->ranges, ranges->count * sizeof(PBIPRANGE));
-		DbgPrint("pbfilter:    done setting up new ranges\n");
-	}
-	else
-	{
-		DbgPrint("pbfilter:    no ranges specified\n");
-		ncount = 0;
-		labelsid = 0xFFFFFFFF;
-		nranges = NULL;
-	}
-
-	DbgPrint("pbfilter:    acquiring rangeslock...\n");
-	KeAcquireSpinLock(&g_internal->rangeslock, &irq);
-	DbgPrint("pbfilter:    ...rangeslock acquired\n");
-
-	if(block)
-	{
-		DbgPrint("pbfilter:    block list\n");
-		oldranges = g_internal->blockedcount ? g_internal->blockedranges : NULL;
-
-		g_internal->blockedcount = ncount;
-		g_internal->blockedranges = nranges;
-		g_internal->blockedlabelsid = labelsid;
-	}
-	else
-	{
-		DbgPrint("pbfilter:    allow list\n");
-		oldranges = g_internal->allowedcount ? g_internal->allowedranges : NULL;
-
-		g_internal->allowedcount = ncount;
-		g_internal->allowedranges = nranges;
-		g_internal->allowedlabelsid = labelsid;
-	}
-
-	DbgPrint("pbfilter:    releasing rangeslock...\n");
-	KeReleaseSpinLock(&g_internal->rangeslock, irq);
-	DbgPrint("pbfilter:    ...rangeslock released\n");
-
-	if(oldranges) {
-		DbgPrint("pbfilter:    freeing oldranges\n");
-		ExFreePoolWithTag(oldranges, '02GP');
-	}
-	DbgPrint("pbfilter:  < SetRanges\n");
+#ifdef PB_WINDOWS11
+    return ExAllocatePool2(POOL_FLAG_NON_PAGED, bytes, '02GP');
+#else
+    return ExAllocatePoolWithTag(NonPagedPool, bytes, '02GP');
+#endif
 }
 
-void SetDestinationPorts(const USHORT *ports, USHORT count)
+NTSTATUS SetRanges(const PBRANGES *input, int block)
 {
-	USHORT *oldports = NULL;
-	USHORT *nports = NULL;
-	KIRQL irq;
-
-	if (ports && count > 0) {
-		oldports = g_internal->destinationports;
-
-		nports = (USHORT*) ExAllocatePoolWithTag(NonPagedPool, sizeof(USHORT) * count, 'PDBP');
-		if (nports == NULL)
-		{
-			DbgPrint("pbfilter:    ERROR: SetDestinationPorts() can't allocate nports memory from NonPagedPool!!\n");
-			return;
-		}
-		RtlCopyMemory(nports, ports, sizeof(USHORT) * count);
-	}
-	else {
-		nports = NULL;
-		g_internal->destinationportcount = 0;
-	}
-
-	KeAcquireSpinLock(&g_internal->destinationportslock, &irq);
-
-	g_internal->destinationports = nports;
-	g_internal->destinationportcount = count;
-
-	KeReleaseSpinLock(&g_internal->destinationportslock, irq);
-
-	if (oldports) {
-		ExFreePoolWithTag(oldports, 'PDBP');
-	}
+    PB_RANGE_TABLE replacement = {0};
+    PB_RANGE_TABLE *table = block ? &g_internal->policy.blocked : &g_internal->policy.allowed;
+    PBIPRANGE *old;
+    KIRQL irql;
+    if (input && input->count) {
+        SIZE_T bytes = (SIZE_T)input->count * sizeof(PBIPRANGE);
+        ULONG i;
+        for (i = 0; i < input->count; ++i) {
+            if (input->ranges[i].start > input->ranges[i].end ||
+                (i && input->ranges[i-1].end >= input->ranges[i].start))
+                return STATUS_INVALID_PARAMETER;
+        }
+        replacement.ranges = AllocatePolicy(bytes);
+        if (!replacement.ranges) return STATUS_INSUFFICIENT_RESOURCES;
+        RtlCopyMemory(replacement.ranges, input->ranges, bytes);
+        replacement.count = input->count;
+        replacement.labelsid = input->labelsid;
+    }
+    KeAcquireSpinLock(&g_internal->rangeslock, &irql);
+    old = table->ranges;
+    *table = replacement;
+    KeReleaseSpinLock(&g_internal->rangeslock, irql);
+    if (old) ExFreePoolWithTag(old, '02GP');
+    return STATUS_SUCCESS;
 }
 
-void SetSourcePorts(const USHORT *ports, USHORT count)
+static NTSTATUS SetPorts(PB_PORT_MAP **slot, const USHORT *ports, ULONG count)
 {
-	USHORT *oldports = NULL;
-	USHORT *nports = NULL;
-	KIRQL irq;
-
-	if (ports && count > 0) {
-		oldports = g_internal->sourceports;
-
-		nports = (USHORT*) ExAllocatePoolWithTag(NonPagedPool, sizeof(USHORT) * count, 'PSBP');
-		if (nports == NULL)
-		{
-			DbgPrint("pbfilter:    ERROR: SetSourcePorts() can't allocate nports memory from NonPagedPool!!\n");
-			return;
-		}
-		RtlCopyMemory(nports, ports, sizeof(USHORT) * count);
-	}
-	else {
-		nports = NULL;
-		g_internal->sourceportcount = 0;
-	}
-
-	KeAcquireSpinLock(&g_internal->sourceportslock, &irq);
-
-	g_internal->sourceports = nports;
-	g_internal->sourceportcount = count;
-
-	KeReleaseSpinLock(&g_internal->sourceportslock, irq);
-
-	if (oldports) {
-		ExFreePoolWithTag(oldports, 'PSBP');
-	}
+    PB_PORT_MAP *replacement = NULL, *old;
+    KIRQL irql;
+    if (count) {
+        ULONG i;
+        if (!ports || count > 65536) return STATUS_INVALID_PARAMETER;
+        replacement = AllocatePolicy(sizeof(*replacement));
+        if (!replacement) return STATUS_INSUFFICIENT_RESOURCES;
+        RtlZeroMemory(replacement, sizeof(*replacement));
+        for (i = 0; i < count; ++i) PbAddPort(replacement, ports[i]);
+    }
+    KeAcquireSpinLock(&g_internal->rangeslock, &irql);
+    old = *slot;
+    *slot = replacement;
+    KeReleaseSpinLock(&g_internal->rangeslock, irql);
+    if (old) ExFreePoolWithTag(old, '02GP');
+    return STATUS_SUCCESS;
 }
 
-int __cdecl CompareUShort(const void * a, const void * b)
+NTSTATUS SetSourcePorts(const USHORT *ports, ULONG count) {
+    return SetPorts(&g_internal->policy.sourceports, ports, count);
+}
+NTSTATUS SetDestinationPorts(const USHORT *ports, ULONG count) {
+    return SetPorts(&g_internal->policy.destinationports, ports, count);
+}
+
+#ifndef PB_WINDOWS11
+static int PortAllowed(PB_PORT_MAP **slot, USHORT port)
 {
-	return ( *(USHORT*)a - *(USHORT*)b );
+    KIRQL irql;
+    int found;
+    KeAcquireSpinLock(&g_internal->rangeslock, &irql);
+    found = PbHasPort(*slot, port);
+    KeReleaseSpinLock(&g_internal->rangeslock, irql);
+    return found;
 }
-
-int SourcePortAllowed(USHORT port) {
-	return (int) bsearch(&port, g_internal->sourceports, g_internal->sourceportcount, sizeof(USHORT), CompareUShort);
-}
-
-int DestinationPortAllowed(USHORT port) {
-	return (int) bsearch(&port, g_internal->destinationports, g_internal->destinationportcount, sizeof(USHORT), CompareUShort);
-}
+int SourcePortAllowed(USHORT port) { return PortAllowed(&g_internal->policy.sourceports, port); }
+int DestinationPortAllowed(USHORT port) { return PortAllowed(&g_internal->policy.destinationports, port); }
+#endif
