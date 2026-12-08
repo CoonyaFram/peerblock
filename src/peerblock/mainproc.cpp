@@ -520,7 +520,7 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	catch(win32_error &ex)
 	{
 		DWORD code = ex.error();
-		if (code == 577)
+		if (code == ERROR_INVALID_IMAGE_HASH || code == ERROR_DRIVER_BLOCKED)
 		{
 			const tstring text=boost::str(tformat(LoadString(IDS_UNSIGNEDDRIVERTEXT)) % ex.func() % ex.error() % ex.what());
 			MessageBox(hwnd, text, IDS_DRIVERERR, MB_ICONERROR|MB_OK);
@@ -532,7 +532,7 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 		}
 
 		DestroyWindow(hwnd);
-		PostQuitMessage(0);
+		PostQuitMessage(code);
 		return FALSE;
 	}
 	catch(exception &ex)
@@ -644,8 +644,6 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	SetTimer(hwnd, TIMER_BLINKTRAY, 500, NULL);
 	SetTimer(hwnd, TIMER_PROCESSDB, 600000, NULL);
 
-	if(g_config.WindowHidden)
-		SetProcessWorkingSetSize(GetCurrentProcess(), (size_t)-1, (size_t)-1);
 
 	if (g_config.UpdateAtStartup && g_config.LastUpdate < g_config.LastStarted )
 	{
@@ -935,68 +933,20 @@ static void Main_OnTray(HWND hwnd, UINT id, UINT eventMsg)
 		{
 			TRACEI("[Main_OnTray]  > Checking to see if our window is on top");
 
-			// Check four corners of our window to see if we're the visible window there
-			RECT rect;
-			GetWindowRect(hwnd, &rect);
-			rect.right -= 1;	// correct edge, since .right is the first pixel _outside_ our window
-			rect.bottom -= 1;	// correct edge, since .bottom is the first pixel _outside_ our window
-			LONG windowWidth = rect.right - rect.left;
-
-			// Also need to correctly handle part of our window being off-screen
-			int desktopWidth = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-			int desktopHeight = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-
-			tstring strBuf = boost::str(tformat(_T("[Main_OnTray]    rect:[%1%, %2%][%3%, %4%] desktop:[%5% x %6%]"))
-				% rect.left % rect.top % rect.right % rect.bottom % desktopWidth % desktopHeight);
-			TRACEBUFI(strBuf)
-
-			POINT pt;
-			HWND tgtHwnd = 0;
-			bool isOccluded = false;
-
-			// divide window into a 10 x 10 grid of points to check
-			LONG stepx = (LONG)(windowWidth / 10);
-			LONG stepy = (LONG)(desktopHeight / 10);
-			LONG x = 0;
-			LONG y = 0;
-
-			for (x = rect.left; x < rect.right + stepx; x += stepx)
-			{
-				if (x >= rect.right) x = rect.right;
-				for (y = rect.top; y < rect.bottom + stepy; y += stepy)
-				{
-					if (y > rect.bottom) y = rect.bottom;
-					pt.x = x;
-					pt.y = y;
-					tgtHwnd = WindowFromPoint(pt);
-					if (GetAncestor(tgtHwnd, GA_ROOT) != GetAncestor(hwnd, GA_ROOT) &&	// not our window
-						y >= 0 && y <= desktopHeight &&	// point x is onscreen
-						x >= 0 && x <= desktopWidth)	// point y is onscreen
-					{
-						TRACEV("[Main_OnTray] ** not our window");
-						tstring strBuf = boost::str(tformat(_T("[Main_OnTray]  * point [%1%, %2%] not our window")) % x % y );
-						TRACEBUFI(strBuf);
-						strBuf = boost::str(tformat(_T("[Main_OnTray]  * tgtHwnd:[%1%], our hwnd:[%2%]")) % tgtHwnd % hwnd );
-						TRACEBUFV(strBuf);
-						strBuf = boost::str(tformat(_T("[Main_OnTray]  * desktopHeight:[%1%], desktopWidth:[%2%]")) % desktopHeight % desktopWidth );
-						TRACEBUFV(strBuf);
-						strBuf = boost::str(tformat(_T("[Main_OnTray]  * parentHwnd:[%1%] our parentHwnd:[%2%]")) % GetParent(tgtHwnd) % GetParent(hwnd) );
-						TRACEBUFV(strBuf);
-						strBuf = boost::str(tformat(_T("[Main_OnTray]  * tgt ancestor-root:[%1%] our ancestor-root:[%2%]")) % GetAncestor(tgtHwnd, GA_ROOT) % GetAncestor(hwnd, GA_ROOT) );
-						TRACEBUFV(strBuf);
-						strBuf = boost::str(tformat(_T("[Main_OnTray]  * tgt ancestor-rootowner:[%1%] our ancestor-rootowner:[%2%]")) % GetAncestor(tgtHwnd, GA_ROOTOWNER) % GetAncestor(hwnd, GA_ROOTOWNER) );
-						TRACEBUFV(strBuf);
-						isOccluded = true;
-						break;
-					}
-				}
-				if (isOccluded) break;
-			}
-
-			if (isOccluded)
-				showWindow = true;
-			else
-				showWindow = false;
+            RECT rect;
+            GetWindowRect(hwnd, &rect);
+            // Include the last pixel and monitor origins to the left or above the primary display.
+            for (int row = 0; row <= 10 && !showWindow; ++row) {
+                for (int col = 0; col <= 10; ++col) {
+                    POINT point = {rect.left + MulDiv(rect.right - rect.left - 1, col, 10),
+                                   rect.top + MulDiv(rect.bottom - rect.top - 1, row, 10)};
+                    if (MonitorFromPoint(point, MONITOR_DEFAULTTONULL) &&
+                        GetAncestor(WindowFromPoint(point), GA_ROOT) != hwnd) {
+                        showWindow = true;
+                        break;
+                    }
+                }
+            }
 
 			TRACEI("[Main_OnTray]  < Finished checking to see if our window is on top");
 		}
@@ -1117,9 +1067,6 @@ static void Main_OnVisible(HWND hwnd, BOOL visible)
 		g_config.WindowHidden=true;
 		TRACEV("[Main_OnVisible]    set g_config.WindowHidden to [TRUE]");
 
-		TRACEI("[Main_OnVisible]    about to SetProcessWorkingSetSize");
-		SetProcessWorkingSetSize(GetCurrentProcess(), (size_t)-1, (size_t)-1);
-		TRACEV("[Main_OnVisible]    finished with SetProcessWorkingSetSize");
 	}
 	TRACEI("[Main_OnVisible]  < Leaving routine.");
 

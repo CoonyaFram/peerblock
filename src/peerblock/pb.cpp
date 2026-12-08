@@ -52,13 +52,17 @@ static bool CheckOS() {
 	if(!GetVersionEx((OSVERSIONINFO *)&osv)) return false;
 
 	SYSTEM_INFO si;
-	GetSystemInfo(&si);
+	GetNativeSystemInfo(&si);
 
 	//TODO: save version info
 
 	tstring strOsName;
 
-	if ( osv.dwMajorVersion == 6 && osv.dwMinorVersion == 3 && osv.wProductType == VER_NT_WORKSTATION )
+	if (osv.dwMajorVersion == 10 && osv.wProductType == VER_NT_WORKSTATION)
+        strOsName = osv.dwBuildNumber >= 22000 ? _T("Windows 11") : _T("Windows 10");
+    else if (osv.dwMajorVersion == 10)
+        strOsName = _T("Windows Server");
+    else if ( osv.dwMajorVersion == 6 && osv.dwMinorVersion == 3 && osv.wProductType == VER_NT_WORKSTATION )
 		strOsName = _T("Windows 8.1");
 	else if ( osv.dwMajorVersion == 6 && osv.dwMinorVersion == 2 && osv.wProductType == VER_NT_WORKSTATION )
 		strOsName = _T("Windows 8");
