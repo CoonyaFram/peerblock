@@ -24,6 +24,7 @@
 #define __P2P_COMPACT_LIST_HPP__
 
 #include <utility>
+#include <cstddef>
 #include <boost/scoped_array.hpp>
 #include <p2p/list.hpp>
 #include <p2p/range.hpp>
@@ -35,17 +36,17 @@ public:
 
 private:
 	boost::scoped_array<range_type> _ranges;
-	int _rangecount;
+	std::size_t _rangecount;
 
 public:
 	compact_list(const class list &l);
 
-	int size() const {
+	std::size_t size() const {
 		return _rangecount;
 	}
 	unsigned long long ip_count() const;
 
-	const range_type& operator[](int index) const {
+	const range_type& operator[](std::size_t index) const {
 		return _ranges[index];
 	}
 

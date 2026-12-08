@@ -36,6 +36,16 @@ int main()
     ApplyListOverrides(active, temporary, allowed);
     p2p::compact_list effective(active);
     CHECK(effective(10) && effective(20) && !effective(13) && !effective(15) && !effective(21));
+    p2p::list disjoint;
+    disjoint.insert(p2p::range(L"", 2, 3));
+    disjoint.insert(p2p::range(L"", 5, 5));
+    disjoint.insert(p2p::range(L"", 8, 10));
+    p2p::list covered;
+    covered.insert(p2p::range(L"covered", 0, 12));
+    covered.erase(disjoint);
+    p2p::compact_list remaining(covered);
+    for (unsigned ip = 0; ip <= 12; ++ip)
+        CHECK((remaining(ip) != NULL) == (ip <= 1 || ip == 4 || ip == 6 || ip == 7 || ip >= 11));
     std::istringstream latin("Caf\xe9:192.0.2.1-192.0.2.1\n");
     CHECK(p2p::list(latin).begin()->name == L"Caf\u00e9");
     std::cout << "PASS lists: formats, Unicode, lookup, removal, atomic loads and 64-bit counts\n";
