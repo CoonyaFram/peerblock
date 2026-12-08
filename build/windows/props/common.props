@@ -2,7 +2,7 @@
 <Project DefaultTargets="Build" ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <PropertyGroup Condition="'$(PeerBlockWindows11)'=='true'">
     <PeerBlockDepsInclude>$(PeerBlockDeps)\include;</PeerBlockDepsInclude>
-    <PeerBlockDepsLibs>libcurl.lib;sqlite3.lib;zlib.lib;crypt32.lib;secur32.lib;bcrypt.lib;normaliz.lib;advapi32.lib;</PeerBlockDepsLibs>
+    <PeerBlockDepsLibs>libcurl.lib;sqlite3.lib;zs.lib;crypt32.lib;secur32.lib;bcrypt.lib;normaliz.lib;advapi32.lib;</PeerBlockDepsLibs>
   </PropertyGroup>
   <PropertyGroup>
     <_ProjectFileVersion>10.0.30319.1</_ProjectFileVersion>
