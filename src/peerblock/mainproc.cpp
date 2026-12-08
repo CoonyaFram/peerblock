@@ -471,15 +471,8 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	bool firsttime=false;
 	try
 	{
-		if(!g_config.Load())
-		{
-			TRACEI("[mainproc] [Main_OnInitDialog]    displaying first-time wizard");
-			DisplayStartupWizard(hwnd);
-			g_config.Save();
-			firsttime=true;
-		}
-		else
-		{
+        firsttime = !g_config.Load();
+        if (!firsttime) {
 			TRACES("[mainproc] [Main_OnInitDialog]    Config loaded.");
 			TRACEI("[mainproc] [Main_OnInitDialog]    checking if previous-release updates are required");
 			PerformPrevRelUpdates(hwnd);
@@ -541,6 +534,11 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 
 		return FALSE;
 	}
+
+    if (firsttime) {
+        DisplayStartupWizard(hwnd);
+        g_config.Save();
+    }
 
 	TRACEI("[mainproc] [Main_OnInitDialog]    setting block, forcing to Enabled");
 	SetBlock(true);

@@ -117,7 +117,7 @@ def dismiss(proc, title, expected, on_open=None):
     raise RuntimeError(f"Expected {title!r}. Windows {list(windows)}, controls {details}, exit {proc.poll()}")
 
 
-def startup(exe, recovery):
+def startup(exe, state):
     config = b"<PeerBlock><Settings><LastVersionRun>65535</LastVersionRun></Settings><Logging><LogSize>173</LogSize></Logging></PeerBlock>"
     config = config.ljust(4096, b" ")
     with tempfile.TemporaryDirectory() as directory:
@@ -126,11 +126,12 @@ def startup(exe, recovery):
         shutil.copy2(exe, app)
         primary = root / "peerblock.conf"
         backup = root / "peerblock.conf.bak"
-        primary.write_bytes(b"<WrongRoot/>" if recovery else config)
-        backup.write_bytes(config)
+        if state != "fresh":
+            primary.write_bytes(b"<WrongRoot/>" if state == "recovery" else config)
+            backup.write_bytes(config)
         proc = subprocess.Popen([str(app)], cwd=root)
         try:
-            if recovery:
+            if state == "recovery":
                 dismiss(proc, "Configuration File Error", "last known good configuration")
             def check_running_app():
                 context = user.GetDpiAwarenessContextForProcess(int(proc._handle))
@@ -149,8 +150,11 @@ def startup(exe, recovery):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
+        if state == "fresh":
+            assert not primary.exists() and not backup.exists(), "Unavailable driver changed first-run settings"
+            return
         assert backup.read_bytes() == config, "Failed startup overwrote the last good configuration"
-        if recovery:
+        if state == "recovery":
             assert primary.with_suffix(".conf.failed").read_bytes() == b"<WrongRoot/>"
             assert ET.parse(primary).findtext("./Logging/LogSize") == "173"
         else:
@@ -164,8 +168,8 @@ if __name__ == "__main__":
         check_image(exe, 2)
         check_image(package / "driver/pbfilter.sys", 1)
         print("PASS x64 PE headers, NX, ASLR, section permissions and driver integrity")
-        startup(exe, recovery=False)
-        startup(exe, recovery=True)
+        for state in ("fresh", "existing", "recovery"):
+            startup(exe, state)
         print("PASS Per-Monitor V2, single instance, missing driver, intact configuration and backup recovery")
     except Exception as error:
         print(f"::error::{error}", flush=True)
