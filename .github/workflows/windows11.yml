@@ -21,21 +21,7 @@ jobs:
         run: ./build/windows/windows11.ps1 app
       - name: Run native regression tests
         if: success() || failure()
-        shell: pwsh
-        run: |
-          cmake -S tests -B artifacts/tests -A x64
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build artifacts/tests --config Release --parallel 2 2>&1 | Tee-Object "$env:RUNNER_TEMP/test-build.log"
-          if ($LASTEXITCODE) {
-            Select-String -Path "$env:RUNNER_TEMP/test-build.log" -Pattern 'error [A-Z]+[0-9]+' | Select-Object -First 8 | ForEach-Object { Write-Output "::error::$($_.Line)" }
-            exit 1
-          }
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ctest --test-dir artifacts/tests -C Release --output-on-failure --no-tests=error
-          if ($LASTEXITCODE) {
-            Get-Content artifacts/tests/Testing/Temporary/LastTest.log | Select-String -Pattern 'failed with|Failed at line' | ForEach-Object { Write-Output "::error::$($_.Line)" }
-            exit 1
-          }
+        run: ./build/windows/test-windows.ps1
       - name: Stage development binaries
         shell: pwsh
         run: |
@@ -62,3 +48,26 @@ jobs:
           name: PeerBlock-Windows11-x64-development
           path: package/
           if-no-files-found: error
+
+  client:
+    name: Windows 11 client (x64 app on Arm64)
+    needs: windows
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: PeerBlock-Windows11-x64-development
+          path: package
+      - name: Run the packaged x64 application on Windows 11
+        shell: pwsh
+        run: |
+          $os = Get-CimInstance Win32_OperatingSystem
+          if ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000) { throw "Expected Windows 11 client, found $($os.Caption)" }
+          Write-Output "$($os.Caption) build $($os.BuildNumber), $env:PROCESSOR_ARCHITECTURE"
+          python tests/windows_package.py package
+          exit $LASTEXITCODE
+      - name: Run native WFP, service, list and policy tests on Windows 11
+        if: success() || failure()
+        run: ./build/windows/test-windows.ps1 -Architecture ARM64

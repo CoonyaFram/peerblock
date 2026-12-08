@@ -39,6 +39,9 @@ user.EnumChildWindows.argtypes = [wintypes.HWND, enum_callback, wintypes.LPARAM]
 user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 user.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user.GetDlgCtrlID.argtypes = [wintypes.HWND]
+user.GetDpiAwarenessContextForProcess.argtypes = [wintypes.HANDLE]
+user.GetDpiAwarenessContextForProcess.restype = wintypes.HANDLE
+user.AreDpiAwarenessContextsEqual.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
 user.IsWindow.argtypes = [wintypes.HWND]
 user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -85,7 +88,7 @@ def dialog_text(hwnd):
     return " ".join(item[2] for item in controls(hwnd))
 
 
-def dismiss(proc, title, expected):
+def dismiss(proc, title, expected, on_open=None):
     deadline = time.monotonic() + 30
     windows = {}
     found = None
@@ -97,6 +100,8 @@ def dismiss(proc, title, expected):
         if hwnd:
             items = controls(hwnd)
             if expected in " ".join(item[2] for item in items):
+                if on_open and not found:
+                    on_open()
                 found = hwnd
                 result = ctypes.c_size_t()
                 for button, name, label, control_id in items:
@@ -127,7 +132,13 @@ def startup(exe, recovery):
         try:
             if recovery:
                 dismiss(proc, "Configuration File Error", "last known good configuration")
-            dismiss(proc, "Driver Error", "Filtering is inactive")
+            def check_running_app():
+                context = user.GetDpiAwarenessContextForProcess(int(proc._handle))
+                assert user.AreDpiAwarenessContextsEqual(context, -4), "GUI did not start with Per-Monitor V2 DPI awareness"
+                second = subprocess.run([str(app)], cwd=root, timeout=8)
+                assert second.returncode == 0, f"Second instance returned {second.returncode}"
+
+            dismiss(proc, "Driver Error", "Filtering is inactive", check_running_app)
             try:
                 code = proc.wait(timeout=20)
             except subprocess.TimeoutExpired as error:
@@ -155,7 +166,7 @@ if __name__ == "__main__":
         print("PASS x64 PE headers, NX, ASLR, section permissions and driver integrity")
         startup(exe, recovery=False)
         startup(exe, recovery=True)
-        print("PASS missing driver, intact configuration and backup recovery")
+        print("PASS Per-Monitor V2, single instance, missing driver, intact configuration and backup recovery")
     except Exception as error:
         print(f"::error::{error}", flush=True)
         raise
