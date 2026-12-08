@@ -46,6 +46,17 @@ jobs:
           foreach ($port in 'curl','sqlite3','zlib') {
             Copy-Item "artifacts/dependencies/x64-windows-static/share/$port/copyright" "package/LICENSE-$port.txt"
           }
+      - name: Check package security and application startup without a driver
+        shell: pwsh
+        run: |
+          python tests/windows_package.py package
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          try {
+            ./package/Manage-Driver.ps1 Install
+            throw 'Installation accepted an unsigned development package'
+          } catch {
+            if ($_.Exception.Message -notlike 'A signed driver catalog is required*') { throw }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: PeerBlock-Windows11-x64-development
