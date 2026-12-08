@@ -1,0 +1,28 @@
+name: Windows 11 x64
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build WFP driver with the Windows 11 WDK
+        run: ./build/windows/windows11.ps1 driver
+      - name: Build desktop application with Visual Studio 2022
+        if: success() || failure()
+        run: ./build/windows/windows11.ps1 app
+      - name: Stage development binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path package
+          Copy-Item artifacts/windows11-x64/peerblock.exe, artifacts/windows11-x64/pbfilter.sys, license.txt, README.md -Destination package
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PeerBlock-Windows11-x64-development
+          path: package/
+          if-no-files-found: error
