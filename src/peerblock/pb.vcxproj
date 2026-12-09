@@ -330,7 +330,8 @@
     <ClCompile Include="mainproc.cpp" />
     <ClCompile Include="messagebox.cpp" />
     <ClCompile Include="pb.cpp" />
-    <ClCompile Include="pbfilter_base.cpp" />
+    <ClCompile Include="pbfilter_base.cpp" Condition="'$(PeerBlockWindows11)'!='true'" />
+    <ClCompile Include="native_wfp.cpp" Condition="'$(PeerBlockWindows11)'=='true'"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="pbfilter_nt.cpp">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug_(Vista)|Win32'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug_(Vista)|x64'">true</ExcludedFromBuild>
@@ -399,6 +400,7 @@
     <ClInclude Include="messagebox.h" />
     <ClInclude Include="pathx.hpp" />
     <ClInclude Include="pbfilter_base.h" />
+    <ClInclude Include="native_wfp.h" />
     <ClInclude Include="pbfilter_nt.h" />
     <ClInclude Include="pbfilter_wfp.h" />
     <ClInclude Include="portprofileproc.h" />

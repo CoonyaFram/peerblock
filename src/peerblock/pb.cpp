@@ -116,21 +116,6 @@ static bool CheckOS() {
 
 
 
-// A denied query or another service error must take the normal filtering error path.
-static bool DriverNotRegistered() {
-#if _WIN32_WINNT >= 0x0A00
-    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
-    if (!scm) return false;
-    SC_HANDLE service = OpenServiceW(scm, PeerBlockFilterService, SERVICE_QUERY_STATUS);
-    bool missing = !service && GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST;
-    if (service) CloseServiceHandle(service);
-    CloseServiceHandle(scm);
-    return missing;
-#else
-    return false;
-#endif
-}
-
 static int StartElevatedFilter(int show) {
     std::wstring exe(32768, L'\0');
     DWORD length = GetModuleFileNameW(nullptr, &exe[0], static_cast<DWORD>(exe.size()));
@@ -171,14 +156,12 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE, LPTSTR, int nCmdShow)
     int argc = 0;
     LPWSTR *args = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!args) return static_cast<int>(GetLastError());
-    bool view = false, strict = false;
+    bool view = false;
     for (int i = 1; i < argc; ++i) {
         if (!_wcsicmp(args[i], L"--view")) view = true;
-        if (!_wcsicmp(args[i], L"--filter")) strict = true;
     }
     LocalFree(args);
-    if (view) return RunViewer(hInstance, false);
-    if (!strict && DriverNotRegistered()) return RunViewer(hInstance, true);
+    if (view) return RunViewer(hInstance);
     if (!IsUserAnAdmin()) return StartElevatedFilter(nCmdShow);
 
 	// If PeerBlock is already running, bring it to the forefront and exit this new instance.

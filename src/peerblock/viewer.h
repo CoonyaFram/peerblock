@@ -16,4 +16,4 @@ struct ViewerSession {
 };
 extern ViewerSession *g_viewer;
 bool IsViewerMode();
-int RunViewer(HINSTANCE instance, bool missingDriver);
+int RunViewer(HINSTANCE instance);

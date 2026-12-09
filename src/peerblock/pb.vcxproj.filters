@@ -91,6 +91,7 @@
     <ClCompile Include="pb.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="native_wfp.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="pbfilter_base.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -213,6 +214,7 @@
     <ClInclude Include="pathx.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="native_wfp.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="pbfilter_base.h">
       <Filter>Header Files</Filter>
     </ClInclude>

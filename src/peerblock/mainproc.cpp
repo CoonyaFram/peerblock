@@ -37,6 +37,7 @@ static const UINT WM_PB_TRAY=WM_APP+2;
 static const UINT TRAY_ID=1;
 static const UINT TIMER_BLINKTRAY=1;
 static const UINT TIMER_PROCESSDB=2;
+static const UINT TIMER_WFP_HEALTH=4;
 static const UINT TIMER_TEMPALLOWHTTP=3; // used to "Allow HTTP for X Minutes"
 
 bool g_trayactive;
@@ -133,8 +134,8 @@ void SetBlock(bool block)
 	tstring strBuf = boost::str(tformat(_T("[mainproc] [SetBlock]   setting PeerBlock blocking from [%1%] to [%2%]"))
 		% g_config.Block % block);
 	TRACEBUFI(strBuf);
-	g_config.Block=block;
 	g_filter->setblock(block);
+	g_config.Block=block;
 
 	g_nid.hIcon = DetermineIcon();
 	if(g_trayactive) Shell_NotifyIcon(NIM_MODIFY, &g_nid);
@@ -179,9 +180,11 @@ void SetBlockHttp(bool _block, unsigned int _time)
 	TRACEBUFI(strBuf);
 
 	// setup new PortAllow style http-blocking
-	g_config.PortSet.AllowHttp = !_block;
-	g_config.PortSet.Merge();
-	g_filter->setdestinationports(g_config.PortSet.DestinationPorts);
+    auto ports = g_config.PortSet;
+    ports.AllowHttp = !_block;
+    ports.Merge();
+    g_filter->setdestinationports(ports.DestinationPorts);
+    g_config.PortSet = std::move(ports);
 
 	// set icon to match our new state
 	if (g_config.Block)
@@ -512,31 +515,25 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	catch(win32_error &ex)
 	{
 		DWORD code = ex.error();
-		if (code == ERROR_SERVICE_DOES_NOT_EXIST) {
-            MessageBox(hwnd, IDS_MISSINGDRIVER11, IDS_DRIVERERR, MB_ICONERROR|MB_OK);
-        }
-        else if (code == ERROR_INVALID_IMAGE_HASH || code == ERROR_DRIVER_BLOCKED)
-		{
-			const tstring text=boost::str(tformat(LoadString(IDS_UNSIGNEDDRIVERTEXT)) % ex.func() % ex.error() % ex.what());
-			MessageBox(hwnd, text, IDS_DRIVERERR, MB_ICONERROR|MB_OK);
-		}
-		else
-		{
-			const tstring text=boost::str(tformat(LoadString(IDS_DRIVERERRWIN32TEXT)) % ex.func() % ex.error() % ex.what());
-			MessageBox(hwnd, text, IDS_DRIVERERR, MB_ICONERROR|MB_OK);
-		}
+        const auto message = ui::Format(L"Windows filtering could not start. Check administrator access and the Base Filtering Engine service. Error %1% (%2%).",
+            {std::to_wstring(code), ui::Diagnostic(ex.func() ? ex.func() : "WFP")});
+        MessageBoxW(hwnd, message.c_str(), ui::Text(L"PeerBlock - Filtering inactive"), MB_OK | MB_ICONERROR);
 
         initError = static_cast<int>(code);
 		return FALSE;
 	}
 	catch(exception &ex)
 	{
-		const tstring text=boost::str(tformat(LoadString(IDS_DRIVERERRTEXT))%typeid(ex).name()%ex.what());
-		MessageBox(hwnd, text, IDS_DRIVERERR, MB_ICONERROR|MB_OK);
+        MessageBoxW(hwnd, ui::Diagnostic(ex.what()).c_str(), ui::Text(L"PeerBlock - Filtering inactive"), MB_OK | MB_ICONERROR);
 
 		return FALSE;
 	}
 
+#if _WIN32_WINNT >= 0x0A00
+    if (!g_filter->collectsEvents())
+        MessageBoxW(hwnd, ui::Text(L"Windows network event collection is off. Filtering can run, but new connection history is unavailable."),
+                    L"PeerBlock", MB_OK | MB_ICONINFORMATION);
+#endif
     if (firsttime) {
         DisplayStartupWizard(hwnd);
         g_config.Save();
@@ -575,6 +572,7 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 		SendMessage(g_tabs[0].Tab, WM_TIMER, TIMER_UPDATE, 0);
 	}
 
+	SetBlock(g_config.Block);
 	if (!g_filter->currentPolicy())
 	{
 		TRACEI("[mainproc] [Main_OnInitDialog]    loading lists");
@@ -582,7 +580,6 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 		TRACES("[mainproc] [Main_OnInitDialog]    Lists loaded.");
 	}
 
-	SetBlock(true);
 
 	TRACEI("[mainproc] [Main_OnInitDialog]    doing other stuff");
 	g_nid.cbSize=sizeof(NOTIFYICONDATA);
@@ -637,6 +634,9 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 
 	SetTimer(hwnd, TIMER_BLINKTRAY, 500, NULL);
 	SetTimer(hwnd, TIMER_PROCESSDB, 600000, NULL);
+#if _WIN32_WINNT >= 0x0A00
+    SetTimer(hwnd, TIMER_WFP_HEALTH, 15000, nullptr);
+#endif
 
 
 	if (g_config.UpdateAtStartup && g_config.LastUpdate < g_config.LastStarted )
@@ -853,6 +853,15 @@ static void Main_ProcessDb()
 
 static void Main_OnTimer(HWND hwnd, UINT id)
 {
+#if _WIN32_WINNT >= 0x0A00
+    if (id == TIMER_WFP_HEALTH && g_filter && g_filter->health() != ERROR_SUCCESS) {
+        KillTimer(hwnd, TIMER_WFP_HEALTH);
+        MessageBoxW(hwnd, ui::Text(L"The Windows filtering session was lost. Restart PeerBlock after the Base Filtering Engine is available."),
+                    ui::Text(L"PeerBlock - Filtering inactive"), MB_OK | MB_ICONERROR);
+        DestroyWindow(hwnd);
+        return;
+    }
+#endif
 	if(id==TIMER_BLINKTRAY && g_trayactive) {
 		if(g_config.BlinkOnBlock!=Never && (GetTickCount()-6000) < g_blinkstart) {
 			if((g_trayblink=!g_trayblink)) {

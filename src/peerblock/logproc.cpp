@@ -166,7 +166,7 @@ public:
 
 
 
-    // Only this producer runs on the driver-reading thread. Window and database work
+    // The filter serializes producer callbacks. Window and database work
     // stays on the dialog thread. Both shutdown paths interrupt a full queue.
     void operator()(const pbfilter::action &action)
     {
@@ -893,7 +893,7 @@ static BOOL Log_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 		}
 	}
 
-	g_filter->setactionfunc(boost::ref(*g_log.get()));
+	g_filter->setactionfunc(std::ref(*g_log));
 
 	TRACEI("[LogProc] [Log_OnInitDialog]    updating status");
 	UpdateStatus(hwnd);

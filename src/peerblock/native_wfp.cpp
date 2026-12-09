@@ -1,0 +1,387 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#define INITGUID
+#include "native_wfp.h"
+#include <fwpmu.h>
+#include <algorithm>
+#include <mutex>
+#include "win32_error.h"
+
+namespace {
+// Separate from the legacy callout driver's sublayer. No persistent objects or machine-wide permits.
+const GUID Sublayer = {0x82b1966d,0xd06a,0x4753,{0xbf,0x1f,0x50,0x3c,0xd8,0x4a,0x8e,0xf2}};
+struct Layer { const GUID *key; unsigned direction; bool v6; };
+const Layer Layers[] = {
+    {&FWPM_LAYER_ALE_AUTH_CONNECT_V4, rules::Outbound, false}, {&FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4, rules::Inbound, false},
+    {&FWPM_LAYER_ALE_AUTH_CONNECT_V6, rules::Outbound, true}, {&FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6, rules::Inbound, true}
+};
+using Ids = std::vector<UINT64>;
+void Check(DWORD result, const char *operation) {
+    if (result != ERROR_SUCCESS) throw win32_error(operation, result);
+}
+class Transaction {
+public:
+    explicit Transaction(HANDLE engine) : handle(engine) { Check(FwpmTransactionBegin0(handle, 0), "FwpmTransactionBegin0"); }
+    ~Transaction() { if (handle) FwpmTransactionAbort0(handle); }
+    void commit() { Check(FwpmTransactionCommit0(handle), "FwpmTransactionCommit0"); handle = nullptr; }
+private:
+    HANDLE handle;
+};
+void Remove(HANDLE engine, const Ids &ids) {
+    for (auto id : ids) Check(FwpmFilterDeleteById0(engine, id), "FwpmFilterDeleteById0");
+}
+void Add(HANDLE engine, const Layer &layer, bool permit, FWPM_FILTER_CONDITION0 *conditions, UINT32 count, Ids &ids) {
+    FWPM_FILTER0 filter{};
+    filter.displayData.name = const_cast<wchar_t*>(permit ? L"PeerBlock exception" : L"PeerBlock IP block");
+    filter.layerKey = *layer.key;
+    filter.subLayerKey = Sublayer;
+    filter.weight.type = FWP_UINT64;
+    UINT64 weight = permit ? 2 : 1;
+    filter.weight.uint64 = &weight;
+    // A soft permit skips our lower-weight block in this sublayer; other providers can still block.
+    filter.action.type = permit ? FWP_ACTION_PERMIT : FWP_ACTION_BLOCK;
+    filter.numFilterConditions = count;
+    filter.filterCondition = conditions;
+    UINT64 id;
+    Check(FwpmFilterAdd0(engine, &filter, nullptr, &id), "FwpmFilterAdd0");
+    ids.push_back(id);
+}
+enum class AddressForm { IPv4, Mapped, SixToFour };
+struct AddressCondition {
+    FWP_RANGE0 range{};
+    FWP_BYTE_ARRAY16 low{}, high{};
+    FWP_V4_ADDR_AND_MASK mask{};
+    FWPM_FILTER_CONDITION0 make(rules::Span ip, AddressForm form) {
+        FWPM_FILTER_CONDITION0 condition{};
+        condition.fieldKey = FWPM_CONDITION_IP_REMOTE_ADDRESS;
+        auto &v = condition.conditionValue;
+        const bool v6 = form != AddressForm::IPv4;
+        if (!v6 && ip.first == ip.last) {
+            condition.matchType = FWP_MATCH_EQUAL;
+            v.type = FWP_UINT32;
+            v.uint32 = ip.first;
+        } else if (!v6 && ((ip.first ^ ip.last) & ((ip.first ^ ip.last) + 1u)) == 0 &&
+                   (ip.first & (ip.first ^ ip.last)) == 0) {
+            condition.matchType = FWP_MATCH_EQUAL;
+            mask = {ip.first, ~(ip.first ^ ip.last)};
+            v.type = FWP_V4_ADDR_MASK;
+            v.v4AddrMask = &mask;
+        } else {
+            condition.matchType = FWP_MATCH_RANGE;
+            v.type = FWP_RANGE_TYPE;
+            v.rangeValue = &range;
+            if (v6) {
+                size_t offset;
+                if (form == AddressForm::SixToFour) {
+                    low.byteArray16[0] = high.byteArray16[0] = 0x20;
+                    low.byteArray16[1] = high.byteArray16[1] = 0x02;
+                    offset = 2;
+                    memset(high.byteArray16 + 6, 0xff, 10);
+                } else {
+                    low.byteArray16[10] = high.byteArray16[10] = 0xff;
+                    low.byteArray16[11] = high.byteArray16[11] = 0xff;
+                    offset = 12;
+                }
+                auto first = htonl(ip.first), last = htonl(ip.last);
+                memcpy(low.byteArray16 + offset, &first, 4);
+                memcpy(high.byteArray16 + offset, &last, 4);
+                range.valueLow.type = range.valueHigh.type = FWP_BYTE_ARRAY16_TYPE;
+                range.valueLow.byteArray16 = &low;
+                range.valueHigh.byteArray16 = &high;
+            } else {
+                range.valueLow.type = range.valueHigh.type = FWP_UINT32;
+                range.valueLow.uint32 = ip.first;
+                range.valueHigh.uint32 = ip.last;
+            }
+        }
+        return condition;
+    }
+};
+// Cover dual-stack sockets using IPv4-mapped addresses as well as 6to4 hosts.
+void AddAddress(HANDLE engine, const Layer &layer, rules::Span ip, FWP_BYTE_BLOB *application, Ids &ids) {
+    FWPM_FILTER_CONDITION0 c[2]{};
+    if (application) {
+        c[1].fieldKey = FWPM_CONDITION_ALE_APP_ID;
+        c[1].matchType = FWP_MATCH_EQUAL;
+        c[1].conditionValue.type = FWP_BYTE_BLOB_TYPE;
+        c[1].conditionValue.byteBlob = application;
+    }
+    auto install = [&](AddressForm form) {
+        AddressCondition storage;
+        c[0] = storage.make(ip, form);
+        Add(engine, layer, application != nullptr, c, application ? 2 : 1, ids);
+    };
+    if (layer.v6) {
+        install(AddressForm::Mapped);
+        install(AddressForm::SixToFour);
+    } else install(AddressForm::IPv4);
+}
+Ids Blocks(HANDLE engine, const rules::Index *index) {
+    Ids ids;
+    if (!index) return ids;
+    for (const auto &layer : Layers) {
+        bool pending = false;
+        rules::Span span{};
+        for (const auto &row : index->policy) {
+            if (!(row.label & layer.direction)) continue;
+            if (pending && std::uint64_t(span.last) + 1 == row.start) span.last = row.end;
+            else {
+                if (pending) AddAddress(engine, layer, span, nullptr, ids);
+                span = {row.start, row.end};
+                pending = true;
+            }
+        }
+        if (pending) AddAddress(engine, layer, span, nullptr, ids);
+    }
+    std::sort(ids.begin(), ids.end()); // Attribution is by the Windows filter ID, never a scan of the user's lists.
+    return ids;
+}
+Ids Ports(HANDLE engine, const std::set<USHORT> &ports, const GUID &field) {
+    Ids ids;
+    FWPM_FILTER_CONDITION0 c[2]{};
+    c[0].fieldKey = FWPM_CONDITION_IP_PROTOCOL;
+    c[0].matchType = FWP_MATCH_EQUAL;
+    c[0].conditionValue.type = FWP_UINT8;
+    c[0].conditionValue.uint8 = IPPROTO_TCP;
+    c[1].fieldKey = field;
+    for (auto it = ports.begin(); it != ports.end();) {
+        USHORT first = *it++, last = first;
+        while (it != ports.end() && *it == unsigned(last) + 1) last = *it++;
+        FWP_RANGE0 range{};
+        if (first == last) {
+            c[1].matchType = FWP_MATCH_EQUAL;
+            c[1].conditionValue.type = FWP_UINT16;
+            c[1].conditionValue.uint16 = first;
+        } else {
+            range.valueLow.type = range.valueHigh.type = FWP_UINT16;
+            range.valueLow.uint16 = first;
+            range.valueHigh.uint16 = last;
+            c[1].matchType = FWP_MATCH_RANGE;
+            c[1].conditionValue.type = FWP_RANGE_TYPE;
+            c[1].conditionValue.rangeValue = &range;
+        }
+        for (const auto &layer : Layers) Add(engine, layer, true, c, 2, ids);
+    }
+    return ids;
+}
+Ids UpdatePermits(HANDLE engine, FWP_BYTE_BLOB *image, const std::vector<rules::Span> &addresses) {
+    Ids ids;
+    for (const auto &layer : Layers) if (layer.direction == rules::Outbound)
+        for (auto ip : addresses) AddAddress(engine, layer, ip, image, ids);
+    return ids;
+}
+}
+
+struct NativeWfp::Impl {
+    HANDLE engine = nullptr, subscription = nullptr, stop = nullptr;
+    FWP_BYTE_BLOB *appId = nullptr;
+    UINT16 layerIds[4]{};
+    std::mutex state, delivery;
+    action_function callback;
+    bool enabled = false, eventLogging = false;
+    struct Generation { std::shared_ptr<const rules::Index> index; Ids ids; };
+    Generation active, retired;
+    std::set<USHORT> localPorts, remotePorts;
+    std::vector<rules::Span> updateAddresses;
+    Ids localIds, remoteIds, updateIds;
+
+    void open() {
+        stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (!stop) throw win32_error("CreateEventW");
+        FWPM_SESSION0 session{};
+        session.flags = FWPM_SESSION_FLAG_DYNAMIC;
+        session.displayData.name = const_cast<wchar_t*>(L"PeerBlock");
+        Check(FwpmEngineOpen0(nullptr, RPC_C_AUTHN_WINNT, nullptr, &session, &engine), "FwpmEngineOpen0");
+        FWPM_SUBLAYER0 sub{};
+        sub.subLayerKey = Sublayer;
+        sub.displayData.name = const_cast<wchar_t*>(L"PeerBlock");
+        sub.weight = 0xe100;
+        Check(FwpmSubLayerAdd0(engine, &sub, nullptr), "FwpmSubLayerAdd0");
+        wchar_t exe[32768];
+        DWORD n = GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
+        if (!n || n >= ARRAYSIZE(exe)) throw win32_error("GetModuleFileNameW");
+        Check(FwpmGetAppIdFromFileName0(exe, &appId), "FwpmGetAppIdFromFileName0");
+        for (size_t i = 0; i < ARRAYSIZE(Layers); ++i) {
+            FWPM_LAYER0 *layer = nullptr;
+            Check(FwpmLayerGetByKey0(engine, Layers[i].key, &layer), "FwpmLayerGetByKey0");
+            layerIds[i] = layer->layerId;
+            FwpmFreeMemory0(reinterpret_cast<void**>(&layer));
+        }
+        FWP_VALUE0 *option = nullptr;
+        Check(FwpmEngineGetOption0(engine, FWPM_ENGINE_COLLECT_NET_EVENTS, &option), "FwpmEngineGetOption0");
+        eventLogging = option->type == FWP_UINT32 && option->uint32 != 0;
+        FwpmFreeMemory0(reinterpret_cast<void**>(&option));
+        if (eventLogging) {
+            FWPM_NET_EVENT_SUBSCRIPTION0 subEvents{};
+            Check(FwpmNetEventSubscribe1(engine, &subEvents, notify, this, &subscription), "FwpmNetEventSubscribe1");
+        }
+    }
+    ~Impl() {
+        if (stop) SetEvent(stop);
+        if (subscription) FwpmNetEventUnsubscribe0(engine, subscription);
+        if (engine) FwpmEngineClose0(engine);
+        if (appId) FwpmFreeMemory0(reinterpret_cast<void**>(&appId));
+        if (stop) CloseHandle(stop);
+    }
+    static void CALLBACK notify(void *ctx, const FWPM_NET_EVENT2 *event) noexcept {
+        // RPC callbacks must not unwind into Windows or issue WFP management calls.
+        try { static_cast<Impl*>(ctx)->onEvent(*event); } catch (...) {}
+    }
+    void onEvent(const FWPM_NET_EVENT2 &event) {
+        const auto &h = event.header;
+        const bool drop = event.type == FWPM_NET_EVENT_TYPE_CLASSIFY_DROP && event.classifyDrop;
+        const bool allow = event.type == FWPM_NET_EVENT_TYPE_CLASSIFY_ALLOW && event.classifyAllow;
+        if ((!drop && !allow) || !(h.flags & FWPM_NET_EVENT_FLAG_REMOTE_ADDR_SET) ||
+            !(h.flags & FWPM_NET_EVENT_FLAG_LOCAL_ADDR_SET)) return;
+        const UINT16 layerId = drop ? event.classifyDrop->layerId : event.classifyAllow->layerId;
+        size_t i = 0;
+        while (i < ARRAYSIZE(Layers) && layerIds[i] != layerId) ++i;
+        if (i == ARRAYSIZE(Layers)) return;
+        const auto &layer = Layers[i];
+        const bool v6 = h.ipVersion == FWP_IP_VERSION_V6;
+        if (v6 != layer.v6 || (!v6 && h.ipVersion != FWP_IP_VERSION_V4)) return;
+        std::shared_ptr<const rules::Index> index;
+        {
+            std::lock_guard<std::mutex> guard(state);
+            if (drop) {
+                auto id = event.classifyDrop->filterId;
+                for (auto *gen : {&active, &retired})
+                    if (std::binary_search(gen->ids.begin(), gen->ids.end(), id)) { index = gen->index; break; }
+                if (!index) return; // Never attribute another firewall's block to PeerBlock.
+            } else if (!enabled) return;
+        }
+        action result{};
+        auto &remote = layer.direction == rules::Inbound ? result.src : result.dest;
+        auto &local = layer.direction == rules::Inbound ? result.dest : result.src;
+        const USHORT lp = (h.flags & FWPM_NET_EVENT_FLAG_LOCAL_PORT_SET) ? htons(h.localPort) : 0;
+        const USHORT rp = (h.flags & FWPM_NET_EVENT_FLAG_REMOTE_PORT_SET) ? htons(h.remotePort) : 0;
+        unsigned ip = 0;
+        if (v6) {
+            local.addr6.sin6_family = remote.addr6.sin6_family = AF_INET6;
+            local.addr6.sin6_port = lp;
+            remote.addr6.sin6_port = rp;
+            memcpy(&local.addr6.sin6_addr, h.localAddrV6.byteArray16, 16);
+            memcpy(&remote.addr6.sin6_addr, h.remoteAddrV6.byteArray16, 16);
+            if (IN6_IS_ADDR_V4MAPPED(&remote.addr6.sin6_addr)) {
+                UINT32 networkIp;
+                memcpy(&networkIp, h.remoteAddrV6.byteArray16 + 12, 4);
+                ip = ntohl(networkIp);
+                if (IN6_IS_ADDR_V4MAPPED(&local.addr6.sin6_addr)) {
+                    local.addr4.sin_family = remote.addr4.sin_family = AF_INET;
+                    memcpy(&local.addr4.sin_addr, h.localAddrV6.byteArray16 + 12, 4);
+                    remote.addr4.sin_addr.s_addr = networkIp;
+                }
+            } else if (drop && !PbTunnelIPv4(h.remoteAddrV6.byteArray16, &ip)) return;
+        } else {
+            ip = h.remoteAddrV4;
+            local.addr4.sin_family = remote.addr4.sin_family = AF_INET;
+            local.addr4.sin_port = lp;
+            remote.addr4.sin_port = rp;
+            local.addr4.sin_addr.s_addr = htonl(h.localAddrV4);
+            remote.addr4.sin_addr.s_addr = htonl(ip);
+        }
+        result.protocol = (h.flags & FWPM_NET_EVENT_FLAG_IP_PROTOCOL_SET) ? h.ipProtocol : 0;
+        result.type = drop ? action::blocked : action::allowed;
+        if (drop) {
+            result.trace = std::make_shared<rules::Trace>(index->Explain(ip, layer.direction));
+            for (const auto &hit : result.trace->hits) {
+                if (!result.label.empty()) result.label += L"; ";
+                result.label += hit.source;
+                if (!hit.label.empty()) result.label += L" / " + hit.label;
+            }
+        }
+        std::lock_guard<std::mutex> guard(delivery);
+        if (callback && WaitForSingleObject(stop, 0) == WAIT_TIMEOUT) callback(result);
+    }
+    void setPorts(bool local, std::set<USHORT> ports) {
+        std::lock_guard<std::mutex> guard(state);
+        auto &current = local ? localPorts : remotePorts;
+        if (ports == current) return;
+        if (enabled) {
+            auto &ids = local ? localIds : remoteIds;
+            Transaction tx(engine);
+            Remove(engine, ids);
+            auto next = Ports(engine, ports, local ? FWPM_CONDITION_IP_LOCAL_PORT : FWPM_CONDITION_IP_REMOTE_PORT);
+            tx.commit();
+            ids.swap(next);
+        }
+        current.swap(ports);
+    }
+};
+
+NativeWfp::NativeWfp() : impl(new Impl) { impl->open(); }
+NativeWfp::~NativeWfp() = default;
+HANDLE NativeWfp::stop_event() const { return impl->stop; }
+bool NativeWfp::collectsEvents() const { return impl->eventLogging; }
+DWORD NativeWfp::health() const {
+    FWPM_SUBLAYER0 *layer = nullptr;
+    DWORD result = FwpmSubLayerGetByKey0(impl->engine, &Sublayer, &layer);
+    if (layer) FwpmFreeMemory0(reinterpret_cast<void**>(&layer));
+    return result;
+}
+std::shared_ptr<const rules::Index> NativeWfp::currentPolicy() const {
+    std::lock_guard<std::mutex> guard(impl->state);
+    return impl->active.index;
+}
+std::uint64_t NativeWfp::blockcount() const {
+    auto index = currentPolicy();
+    return index ? index->addressCount : 0;
+}
+void NativeWfp::setpolicy(std::shared_ptr<const rules::Index> index) {
+    std::lock_guard<std::mutex> guard(impl->state);
+    if (impl->enabled) {
+        Transaction tx(impl->engine);
+        Remove(impl->engine, impl->active.ids);
+        auto ids = Blocks(impl->engine, index.get());
+        tx.commit();
+        impl->retired = std::move(impl->active);
+        impl->active.ids.swap(ids);
+    }
+    impl->active.index = std::move(index);
+}
+void NativeWfp::setblock(bool enable) {
+    std::lock_guard<std::mutex> guard(impl->state);
+    if (impl->enabled == enable) return;
+    Transaction tx(impl->engine);
+    Ids blocks, local, remote, update;
+    if (enable) {
+        local = Ports(impl->engine, impl->localPorts, FWPM_CONDITION_IP_LOCAL_PORT);
+        remote = Ports(impl->engine, impl->remotePorts, FWPM_CONDITION_IP_REMOTE_PORT);
+        update = UpdatePermits(impl->engine, impl->appId, impl->updateAddresses);
+        blocks = Blocks(impl->engine, impl->active.index.get());
+    } else {
+        Remove(impl->engine, impl->active.ids);
+        Remove(impl->engine, impl->localIds);
+        Remove(impl->engine, impl->remoteIds);
+        Remove(impl->engine, impl->updateIds);
+    }
+    tx.commit();
+    if (!enable) {
+        impl->retired.index = impl->active.index;
+        impl->retired.ids = std::move(impl->active.ids);
+    }
+    impl->active.ids.swap(blocks);
+    impl->localIds.swap(local);
+    impl->remoteIds.swap(remote);
+    impl->updateIds.swap(update);
+    impl->enabled = enable;
+}
+void NativeWfp::setsourceports(const std::set<USHORT> &ports) { impl->setPorts(true, ports); }
+void NativeWfp::setdestinationports(const std::set<USHORT> &ports) { impl->setPorts(false, ports); }
+void NativeWfp::setUpdateAddresses(const p2p::list &list) {
+    std::vector<rules::Span> ranges;
+    for (const auto &r : list) ranges.push_back({r.start.ipl, r.end.ipl});
+    std::lock_guard<std::mutex> guard(impl->state);
+    if (impl->enabled) {
+        Transaction tx(impl->engine);
+        Remove(impl->engine, impl->updateIds);
+        auto next = UpdatePermits(impl->engine, impl->appId, ranges);
+        tx.commit();
+        impl->updateIds.swap(next);
+    }
+    impl->updateAddresses.swap(ranges);
+}
+void NativeWfp::setactionfunc(const action_function &callback) {
+    std::lock_guard<std::mutex> guard(impl->delivery);
+    impl->callback = callback;
+}

@@ -202,20 +202,29 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited) {
         }
         return false;
     };
+    const auto filter = g_filter;
+    bool published = false;
+    auto run = [&](const LoadingProgress &progress) {
+        while (progress(step, inputs.size()+2) && process()) {}
+        if (step < inputs.size()+2 || !progress(step, inputs.size()+2)) return;
+        if (!g_viewer) {
+            if (!filter) throw std::runtime_error("The filter has stopped");
+            filter->setpolicy(next);
+        }
+        published = true;
+    };
     HWND progressOwner = parent ? parent : GetLastActivePopup(g_main);
     if (parent || (progressOwner && IsWindowVisible(progressOwner))) {
         LoadingData data;
         tstring title = LoadString(IDS_GENCACHE);
         data.Title = title.c_str();
-        data.Run = [&](const LoadingProgress &progress) {
-            while (progress(step, inputs.size()+1) && process()) {}
-        };
+        data.Run = run;
         auto result = DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LOADING), progressOwner,
                                      Loading_DlgProc, reinterpret_cast<LPARAM>(&data));
         if (data.Error) std::rethrow_exception(data.Error);
-        if (result != 0 || !data.Completed)
+        if (!published || result == -1)
             throw std::runtime_error("Unable to finish loading IP lists; previous policy retained");
-    } else while (process()) {}
+    } else run([](size_t, size_t) { return true; });
     if (g_viewer) {
         g_viewer->index = std::move(next);
         g_viewer->unavailable = unavailable;
@@ -223,8 +232,6 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited) {
         g_viewer->unavailableSource = std::move(unavailableSource);
         return;
     }
-    if (!g_filter) throw std::runtime_error("The filter has stopped");
-    g_filter->setpolicy(next);
     if (diskChanged) {
         g_config.Exceptions.swap(fromDisk);
         g_config.SavedExceptions = std::move(external);

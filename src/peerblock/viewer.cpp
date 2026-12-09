@@ -87,11 +87,8 @@ INT_PTR CALLBACK ViewerDialog(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     try {
         if (msg == WM_INITDIALOG) {
             ui::CheckLanguageMenu(hwnd);
-            SetWindowLongPtrW(hwnd, DWLP_USER, lParam);
         }
         if (msg == WM_INITDIALOG || msg == ui::LanguageChanged) {
-            if (GetWindowLongPtrW(hwnd, DWLP_USER)) SetDlgItemTextW(hwnd, IDC_VIEWER_NOTICE,
-                ui::Text(L"Filtering is inactive. The driver is not registered. This viewer does not monitor or block traffic."));
             if (msg == ui::LanguageChanged) {
                 if (g_viewer->index) UpdateStatus(hwnd, g_viewer->statusMessage);
                 return TRUE;
@@ -148,7 +145,7 @@ INT_PTR CALLBACK ViewerDialog(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 }
 }
 
-int RunViewer(HINSTANCE instance, bool missingDriver) {
+int RunViewer(HINSTANCE instance) {
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     if (FAILED(com)) return static_cast<int>(com);
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_WIN95_CLASSES | ICC_DATE_CLASSES | ICC_INTERNET_CLASSES};
@@ -158,7 +155,7 @@ int RunViewer(HINSTANCE instance, bool missingDriver) {
     }
     ViewerSession session;
     g_viewer = &session;
-    const auto result = DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_VIEWER), nullptr, ViewerDialog, missingDriver);
+    const auto result = DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_VIEWER), nullptr, ViewerDialog, 0);
     DWORD error = GetLastError();
     const int code = result == -1 ? static_cast<int>(error ? error : ERROR_GEN_FAILURE) : static_cast<int>(result);
     g_viewer = nullptr;
