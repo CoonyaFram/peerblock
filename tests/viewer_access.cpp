@@ -22,9 +22,9 @@ static int Fail(const char *operation) {
 }
 
 int wmain(int argc, wchar_t **argv) {
-    if (argc != 2) return 1;
+    if (argc != 2 && argc != 3) return 1;
     HANDLE raw = nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY, &raw)) return Fail("OpenProcessToken");
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT, &raw)) return Fail("OpenProcessToken");
     Handle original(raw, CloseHandle);
     BYTE sid[SECURITY_MAX_SID_SIZE];
     DWORD size = sizeof(sid);
@@ -33,6 +33,12 @@ int wmain(int argc, wchar_t **argv) {
     if (!CreateRestrictedToken(original.get(), DISABLE_MAX_PRIVILEGE, 1, &disabled, 0, nullptr, 0, nullptr, &raw))
         return Fail("CreateRestrictedToken");
     Handle restricted(raw, CloseHandle);
+    BYTE medium[SECURITY_MAX_SID_SIZE];
+    size = sizeof(medium);
+    if (!CreateWellKnownSid(WinMediumLabelSid, nullptr, medium, &size)) return Fail("Create medium integrity SID");
+    TOKEN_MANDATORY_LABEL label{{medium, SE_GROUP_INTEGRITY}};
+    if (!SetTokenInformation(restricted.get(), TokenIntegrityLevel, &label, sizeof(label) + GetLengthSid(medium)))
+        return Fail("Set standard desktop integrity");
     if (!DuplicateToken(restricted.get(), SecurityIdentification, &raw)) return Fail("DuplicateToken");
     Handle check(raw, CloseHandle);
     BOOL admin = TRUE;
@@ -41,7 +47,8 @@ int wmain(int argc, wchar_t **argv) {
     // A live filtering instance can own this mutex while someone uses the viewer.
     Handle liveMutex(CreateMutexW(nullptr, FALSE, L"Global\\PeerBlock"), CloseHandle);
     if (!liveMutex) return Fail("CreateMutex");
-    std::wstring command = std::wstring(L"\"") + argv[1] + L"\" --view";
+    std::wstring command = std::wstring(L"\"") + argv[1] + L"\"";
+    if (argc == 3) command += L" --view";
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION process{};

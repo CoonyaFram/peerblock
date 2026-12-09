@@ -4,7 +4,8 @@ from ctypes import wintypes
 from pathlib import Path
 import hashlib
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
+import traceback
 import shutil
 import struct
 import subprocess
@@ -152,14 +153,30 @@ def set_text(hwnd, control, value):
     message(user.GetDlgItem(hwnd, control), 0x000C, 0, ctypes.addressof(text))
 
 
+@contextmanager
+def package_directory(label):
+    # The Arm64 emulator can retain a mapped x64 image briefly after process exit.
+    root = Path(tempfile.mkdtemp(prefix=f"peerblock-{label}-"))
+    try:
+        yield root
+    finally:
+        for attempt in range(40):
+            try:
+                shutil.rmtree(root)
+                break
+            except PermissionError as error:
+                if error.winerror not in (5, 32, 33) or attempt == 39:
+                    raise
+                time.sleep(0.15)
+
+
 def snapshot(root):
     return {p.relative_to(root): (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).digest())
             for p in root.rglob("*") if p.is_file()}
 
 
 def view_package(exe, state):
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
+    with package_directory(state) as root:
         app = root / "peerblock.exe"
         shutil.copy2(exe, app)
         shutil.copytree(exe.parent / "examples", root / "examples")
@@ -249,6 +266,7 @@ def view_package(exe, state):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
+            proc._handle.Close()
         after = snapshot(root)
         assert after == before, f"Viewer changed files: {[str(p) for p in after.keys() | before.keys() if after.get(p) != before.get(p)]}"
 
@@ -264,8 +282,7 @@ def startup(exe, state):
             <Exception><Target/><First>3221226000</First><Last>3221226015</Last><Direction>2</Direction></Exception></Lists>"""
         config = config.replace(b"</PeerBlock>", lists.encode() + b"</PeerBlock>")
     config = config.ljust(4096, b" ")
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
+    with package_directory(state) as root:
         app = root / "peerblock.exe"
         shutil.copy2(exe, app)
         primary = root / "peerblock.conf"
@@ -294,6 +311,7 @@ def startup(exe, state):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
+            proc._handle.Close()
         if state == "fresh":
             assert not primary.exists() and not backup.exists(), "Unavailable driver changed first-run settings"
             return
@@ -323,6 +341,7 @@ def startup(exe, state):
                 if again.poll() is None:
                     again.kill()
                     again.wait()
+                again._handle.Close()
             assert verify() == generated
             return
         if state == "recovery":
@@ -346,5 +365,7 @@ if __name__ == "__main__":
             startup(exe, state)
         print("PASS Per-Monitor V2, single instance, missing driver, intact configuration and backup recovery")
     except Exception as error:
-        print(f"::error::{error}", flush=True)
+        for line in traceback.format_exception(type(error), error, error.__traceback__):
+            for detail in line.rstrip().splitlines():
+                print(f"::error::{detail}", flush=True)
         raise
