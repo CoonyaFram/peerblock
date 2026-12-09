@@ -10,7 +10,12 @@ bool IsViewerMode() { return g_viewer != nullptr; }
 namespace {
 constexpr UINT LoadViewer = WM_APP + 80;
 
-void UpdateStatus(HWND hwnd) {
+void UpdateStatus(HWND hwnd, const wchar_t *message = nullptr) {
+    g_viewer->statusMessage = message;
+    if (message) {
+        SetDlgItemTextW(hwnd, IDC_VIEWER_STATUS, ui::Text(message));
+        return;
+    }
     const size_t lists = g_config.StaticLists.size() + g_config.DynamicLists.size();
     std::wstring status;
     if (!lists) status = ui::Text(L"No lists yet. Open the example or add a local file in List manager.");
@@ -26,7 +31,7 @@ void UpdateStatus(HWND hwnd) {
 void OpenHistory(HWND hwnd) {
     const path file = path::base_dir()/L"history.db";
     if (!path::exists(file)) {
-        SetDlgItemTextW(hwnd, IDC_VIEWER_STATUS, ui::Text(L"No saved history in this folder. Try an example block to inspect matching lists."));
+        UpdateStatus(hwnd, L"No saved history in this folder. Try an example block to inspect matching lists.");
         return;
     }
     try {
@@ -69,7 +74,7 @@ void ShowExample(HWND hwnd) {
     UpdateStatus(hwnd);
     const auto event = ActiveRules()->Explain(0xc0000207, rules::Inbound); // TEST-NET-1, no connection is made.
     if (event.hits.empty()) {
-        SetDlgItemTextW(hwnd, IDC_VIEWER_STATUS, ui::Text(L"The current session allows the example inbound IP 192.0.2.7. Inspect its directions and exceptions in Browse all entries."));
+        UpdateStatus(hwnd, L"The current session allows the example inbound IP 192.0.2.7. Inspect its directions and exceptions in Browse all entries.");
         return;
     }
     ShowRuleBrowser(hwnd, &event, GetModuleHandleW(nullptr), {}, true);
@@ -86,7 +91,7 @@ INT_PTR CALLBACK ViewerDialog(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             if (GetWindowLongPtrW(hwnd, DWLP_USER)) SetDlgItemTextW(hwnd, IDC_VIEWER_NOTICE,
                 ui::Text(L"Filtering is inactive. The driver is not registered. This viewer does not monitor or block traffic."));
             if (msg == ui::LanguageChanged) {
-                if (g_viewer->index) UpdateStatus(hwnd);
+                if (g_viewer->index) UpdateStatus(hwnd, g_viewer->statusMessage);
                 return TRUE;
             }
             SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(
@@ -104,7 +109,7 @@ INT_PTR CALLBACK ViewerDialog(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             LoadLists(hwnd, true);
             UpdateStatus(hwnd);
             if (!loaded && path::exists(path::base_dir()/L"peerblock.conf"))
-                SetDlgItemTextW(hwnd, IDC_VIEWER_STATUS, ui::Text(L"Could not read the saved configuration. You can still open the example or add local lists."));
+                UpdateStatus(hwnd, L"Could not read the saved configuration. You can still open the example or add local lists.");
             return TRUE;
         }
         if (msg != WM_COMMAND) return FALSE;

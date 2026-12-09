@@ -269,6 +269,12 @@ def language_test(exe, key, choose):
             assert wait_dialog(proc, ja_title, "ドライバーは未登録") == main
             language_menu(main, 40102)
             assert "リスト 1 件、項目 1 件" in dialog_text(main) and "すべての項目を表示" in dialog_text(main)
+            command(main, 1082)
+            wait_dialog(proc, ja_title, "このフォルダーに保存済み履歴はありません")
+            command(main, 40101)
+            wait_dialog(proc, VIEWER, "No saved history in this folder")
+            command(main, 40102)
+            wait_dialog(proc, ja_title, "このフォルダーに保存済み履歴はありません")
             command(main, 4933)
             example = wait_dialog(proc, "遮断の例 - 一致したリスト", "2 件")
             assert "192.0.2.7" in dialog_text(example) and "受信" in dialog_text(example)
@@ -499,6 +505,9 @@ if __name__ == "__main__":
         print("PASS x64 PE headers, NX, ASLR, section permissions and driver integrity")
         with display_preference() as (key, choose):
             language_test(exe, key, choose)
+            if len(sys.argv) > 2:
+                # The app just selected Japanese for this test account.
+                subprocess.run([sys.argv[2], str(exe), "--japanese"], check=True, timeout=60)
             print("PASS English/Japanese menus, live switching, untouched user data, persistence and Japanese startup errors")
             choose("en")
             for viewer_state in ("fresh", "legacy", "current"):

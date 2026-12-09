@@ -130,7 +130,7 @@ void PeerBlockExceptionBox(HWND _hwnd, const peerblock_error &_ex)
 void ExceptionBox(HWND hwnd, const exception &ex, const char *file, int line) {
 	ReportException(&ex, file, line);
 
-	tstring str=boost::str(tformat(LoadString(IDS_EXCEPTIONTEXT))%g_build%file%line%typeid(ex).name()%ex.what());
+	tstring str=boost::str(tformat(LoadString(IDS_EXCEPTIONTEXT))%g_build%file%line%typeid(ex).name()%ui::Diagnostic(ex.what()));
 	TRACEC("    vvvv  EXCEPTION!!  vvvv");
 	TRACEBUFC(str.c_str());
 	TRACEC("    ^^^^  EXCEPTION!!  ^^^^");
@@ -160,7 +160,7 @@ void UncaughtExceptionBox(HWND hwnd, const exception &ex, const char *file, int 
 		str=boost::str(tformat(LoadString(IDS_UNCAUGHTWIN32TEXT)) % g_build % file % line % err->func() % err->error() % err->what());
 	}
 	else {
-		str=boost::str(tformat(LoadString(IDS_UNCAUGHTTEXT)) % g_build % file % line % typeid(ex).name() % ex.what());
+		str=boost::str(tformat(LoadString(IDS_UNCAUGHTTEXT)) % g_build % file % line % typeid(ex).name() % ui::Diagnostic(ex.what()));
 	}
 
 	TRACEC("    vvvv  EXCEPTION!!  vvvv");

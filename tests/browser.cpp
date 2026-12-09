@@ -1,14 +1,16 @@
 #define NOMINMAX
 #include "../src/peerblock/rule_browser.h"
 #include "../src/peerblock/resource.h"
+#include "../src/peerblock/ui_language.h"
 #include <commctrl.h>
+#include <cwchar>
 #include <iostream>
 #include <thread>
 
 using namespace rules;
 static std::shared_ptr<Index> index;
 static std::vector<Exception> saved;
-static DWORD ui;
+static DWORD uiThread;
 bool IsViewerMode() { return false; }
 std::shared_ptr<const Index> ActiveRules() { return index; }
 void SaveRuleException(HWND, const Exception &ex, bool remove) {
@@ -22,7 +24,7 @@ static void Check(bool ok, int line) {
 static HWND Dialog(const wchar_t *title) {
     for (int i=0; i<240; ++i) {
         HWND h = FindWindowW(L"#32770",title);
-        if (h && GetWindowThreadProcessId(h,nullptr) == ui && IsWindowVisible(h)) return h;
+        if (h && GetWindowThreadProcessId(h,nullptr) == uiThread && IsWindowVisible(h)) return h;
         Sleep(25);
     }
     return nullptr;
@@ -32,7 +34,7 @@ static void WaitRows(HWND dlg, int count) {
         wchar_t status[80]{};
         GetDlgItemTextW(dlg, IDC_RULE_COUNT, status, 80);
         if (ListView_GetItemCount(GetDlgItem(dlg,IDC_LIST)) == count &&
-            status == std::to_wstring(count) + L" entries") return;
+            status == ui::Format(L"%1% entries", {std::to_wstring(count)})) return;
         Sleep(25);
     }
     CHECK(false);
@@ -51,12 +53,14 @@ static std::wstring Cell(HWND dlg, int row, int col) {
     return text;
 }
 int wmain(int argc, wchar_t **argv) {
-    CHECK(argc == 2);
+    CHECK(argc == 2 || (argc == 3 && !wcscmp(argv[2], L"--japanese")));
+    const bool japanese = argc == 3;
+    if (japanese) ui::InitializeLanguage();
     HMODULE resources = LoadLibraryExW(argv[1], nullptr, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
     CHECK(resources);
     INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_LISTVIEW_CLASSES};
     CHECK(InitCommonControlsEx(&controls));
-    ui = GetCurrentThreadId();
+    uiThread = GetCurrentThreadId();
     index = std::make_shared<Index>();
     auto a = index->AddSource({L"first",L"Scanner feed",Kind::Block,Inbound,true});
     auto b = index->AddSource({L"second",L"C2 feed",Kind::Block,Both,true});
@@ -68,7 +72,7 @@ int wmain(int argc, wchar_t **argv) {
     Trace event = index->Explain(ip, Inbound);
     CHECK(event.hits.size() == 2);
     std::thread drive([&] {
-        HWND h = Dialog(L"Sources at the time of blocking");
+        HWND h = Dialog(japanese ? L"遮断時に一致したリスト" : L"Sources at the time of blocking");
         CHECK(h);
         WaitRows(h,2);
         CHECK(Cell(h,0,0) == L"Scanner feed");
@@ -80,7 +84,7 @@ int wmain(int argc, wchar_t **argv) {
         WaitRows(h,250002);
         SetDlgItemTextW(h,IDC_RULE_SEARCH,L"scanner");
         WaitRows(h,1);
-        CHECK(Cell(h,0,4) == L"Inbound");
+        CHECK(Cell(h,0,4) == (japanese ? L"受信" : L"Inbound"));
         SendDlgItemMessageW(h, IDC_RULE_DIRECTION, CB_SETCURSEL, 2, 0);
         SendMessageW(h, WM_COMMAND, MAKEWPARAM(IDC_RULE_DIRECTION, CBN_SELCHANGE), 0);
         WaitRows(h,0);
@@ -93,11 +97,27 @@ int wmain(int argc, wchar_t **argv) {
     HMENU first = GetSubMenu(menu,2);
     CHECK(first && GetMenuItemCount(first) == 3);
     auto whole = GetMenuItemID(first,1), single = GetMenuItemID(first,0), global = GetMenuItemID(menu,1);
+    if (japanese) {
+        wchar_t caption[128]{};
+        CHECK(GetMenuStringW(first, single, caption, 128, MF_BYCOMMAND));
+        CHECK(std::wstring(caption) == L"この IP だけを、このリストの遮断から除外...");
+    }
     DestroyMenu(menu);
     auto choose = [&](UINT cmd, int button) {
         std::thread confirm([=] {
-            HWND h = Dialog(L"Confirm exception");
+            HWND h = Dialog(japanese ? L"許可範囲の確認" : L"Confirm exception");
             CHECK(h);
+            if (japanese) {
+                std::wstring body;
+                for (HWND child = nullptr; (child = FindWindowExW(h, child, L"Static", nullptr));) {
+                    wchar_t part[512]{};
+                    GetWindowTextW(child, part, 512);
+                    body += part;
+                }
+                CHECK(body.find(cmd == whole ? L"対象：16 アドレス" : L"対象：1 アドレス") != std::wstring::npos);
+                CHECK(body.find(L"方向：受信") != std::wstring::npos);
+                CHECK(body.find(cmd == global ? L"すべてのリスト" : L"Scanner feed") != std::wstring::npos);
+            }
             PostMessageW(h,WM_COMMAND,button,0);
         });
         CHECK(RunRuleMenu(nullptr,cmd,event));

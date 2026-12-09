@@ -35,7 +35,7 @@ jobs:
       - name: Check package security and application startup without a driver
         shell: pwsh
         run: |
-          python tests/windows_package.py package
+          python tests/windows_package.py package artifacts/tests/Release/browser-test.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           try {
             ./package/Manage-Driver.ps1 Install
