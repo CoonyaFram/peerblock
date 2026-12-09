@@ -38,3 +38,10 @@ if ($LASTEXITCODE) {
   }
   exit 1
 }
+if ($env:GITHUB_ACTIONS) {
+  [xml]$report = Get-Content -Raw artifacts/tests/results.xml
+  $traffic = $report.SelectSingleNode("//testcase[@name='native-wfp-traffic']/system-out")
+  if ($traffic -and $traffic.InnerText -match 'WFP fixture:[^\r\n]+') {
+    Write-Output "::notice::$($Matches[0])"
+  }
+}

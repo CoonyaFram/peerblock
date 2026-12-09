@@ -58,6 +58,7 @@ user.GetDpiAwarenessContextForProcess.restype = wintypes.HANDLE
 user.AreDpiAwarenessContextsEqual.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
 user.IsWindow.argtypes = [wintypes.HWND]
 user.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+user.RegisterWindowMessageW.argtypes = [wintypes.LPCWSTR]
 user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user.SendMessageTimeoutW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
                                       wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_size_t)]
@@ -589,6 +590,18 @@ def connects(source, destination):
             return False
 
 
+def udp_delivered(src, dst):
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+        receiver.bind((f"127.77.0.{dst}", 0))
+        receiver.settimeout(1)
+        sender.bind((f"127.77.0.{src}", 0))
+        try:
+            sender.sendto(b"PeerBlock", receiver.getsockname())
+            return receiver.recv(32) == b"PeerBlock"
+        except (TimeoutError, PermissionError, ConnectionResetError):
+            return False
+
+
 def live_traffic(exe):
     out = "22581cb6-6aa0-41a8-b529-a1de1ef7dc2b"
     incoming = "1b980a0c-bafb-4bee-8cc4-1768bdab25ef"
@@ -612,20 +625,30 @@ def live_traffic(exe):
             <List><Key>{incoming}</Key><File>in.netset</File><Description>Incoming feed</Description><Direction>1</Direction></List>
             <List><File>overlap.ipset</File><Description>Overlap feed</Description><Direction>1</Direction></List></Lists></PeerBlock>""")
         assert tcp(1,3) and tcp(8,15), "Baseline local TCP did not connect"
+        assert udp_delivered(1,3) and udp_delivered(8,15), "Baseline local UDP did not arrive"
         with running(app) as proc:
             main = wait_filter(proc)
             assert not tcp(1,3) and not tcp(8,15), "WFP did not enforce outbound and inbound lists"
+            assert not udp_delivered(1,3) and not udp_delivered(8,15), "WFP did not enforce UDP in both directions"
             assert tcp(3,15) and tcp(1,8), "Reverse connections or their replies were blocked"
             assert tcp(1,4) and tcp(9,15) and not tcp(10,15), "Global/source exceptions or overlapping feeds failed"
             button = next(h for h, _, _, cid in controls(main) if cid == 1105)
             message(button, 0x00F5)  # BM_CLICK on the Log tab
             assert tcp(1,3) and tcp(8,15), "Main window Disable left filters behind"
+            assert udp_delivered(1,3) and udp_delivered(8,15), "Main window Disable did not release UDP"
             message(button, 0x00F5)
             assert not tcp(1,3) and not tcp(8,15), "Main window Enable did not restore filters"
             message(main, 0x0111, 40003)  # Tray > Disable
             assert tcp(1,3) and tcp(8,15), "Tray Disable left filters behind"
+            # Reload through the application's registered list-management message.
+            (root / "out.netset").write_text("127.77.0.2-127.77.0.7\n")
+            reload_lists = user.RegisterWindowMessageW("PeerBlockLoadLists")
+            assert reload_lists
+            message(main, reload_lists)
+            assert tcp(1,7) and tcp(8,15), "A list reload activated a paused policy"
             message(main, 0x0111, 40002)
-            assert not tcp(1,3) and not tcp(8,15), "Tray Enable did not restore filters"
+            assert not tcp(1,3) and not tcp(8,15) and not tcp(1,7), "Tray Enable did not apply the current lists"
+            assert not udp_delivered(1,3) and not udp_delivered(8,15), "Tray Enable did not restore UDP"
             message(main, 0x0111, 40003)
             close_filter(proc, main)
         with closing(sqlite3.connect(root / "history.db")) as db:
@@ -643,6 +666,10 @@ def live_traffic(exe):
         while not tcp(1,3) and time.monotonic()<end:
             time.sleep(0.1)
         assert tcp(1,3) and tcp(8,15), "Windows did not remove the terminated process's dynamic filters"
+        with running(app) as proc:
+            main = wait_filter(proc)
+            assert not tcp(1,3) and not tcp(8,15), "The enabled state was lost after process termination"
+            close_filter(proc, main)
 
 
 def startup(exe, state):
@@ -734,7 +761,7 @@ if __name__ == "__main__":
             exception_list_test(exe)
             print("PASS managed exception list editing, scoped ranges, explicit save, restarts, deleted entries and stale writers")
             live_traffic(exe)
-            print("PASS live IPv4 TCP, both GUI toggles, exceptions, provenance, restart and crash cleanup")
+            print("PASS live IPv4 TCP and UDP, both GUI toggles, exceptions, provenance, restart and crash cleanup")
             for state in ("fresh", "existing", "recovery", "list-settings"):
                 startup(exe, state)
             print("PASS Per-Monitor V2, single instance, driver-free filtering, preserved configuration and backup recovery")

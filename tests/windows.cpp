@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include "../src/peerblock/native_wfp.h"
 #include "../src/peerblock/win32_error.h"
+#include <fwpmu.h>
 #include <chrono>
 #include <iostream>
 #include <stdexcept>
@@ -57,6 +58,32 @@ struct Listener {
     }
 };
 void Require(bool pass, const char *message) { if (!pass) throw std::runtime_error(message); }
+// An independent block in the standard sublayer must survive PeerBlock permits and pauses.
+struct IndependentFirewall {
+    HANDLE engine = nullptr;
+    IndependentFirewall() {
+        FWPM_SESSION0 session{};
+        session.flags = FWPM_SESSION_FLAG_DYNAMIC;
+        Require(FwpmEngineOpen0(nullptr, RPC_C_AUTHN_WINNT, nullptr, &session, &engine) == ERROR_SUCCESS,
+                "Cannot open independent firewall session");
+    }
+    ~IndependentFirewall() { FwpmEngineClose0(engine); }
+    void block(unsigned address) {
+        FWPM_FILTER_CONDITION0 remote{};
+        remote.fieldKey = FWPM_CONDITION_IP_REMOTE_ADDRESS;
+        remote.matchType = FWP_MATCH_EQUAL;
+        remote.conditionValue.type = FWP_UINT32;
+        remote.conditionValue.uint32 = address;
+        FWPM_FILTER0 rule{};
+        rule.displayData.name = const_cast<wchar_t*>(L"PeerBlock test independent block");
+        rule.layerKey = FWPM_LAYER_ALE_AUTH_CONNECT_V4;
+        rule.subLayerKey = FWPM_SUBLAYER_UNIVERSAL;
+        rule.action.type = FWP_ACTION_BLOCK;
+        rule.numFilterConditions = 1;
+        rule.filterCondition = &remote;
+        Require(FwpmFilterAdd0(engine, &rule, nullptr, nullptr) == ERROR_SUCCESS, "Cannot add independent firewall rule");
+    }
+};
 std::shared_ptr<rules::Index> Policy() {
     using namespace rules;
     auto index = std::make_shared<Index>();
@@ -69,8 +96,12 @@ std::shared_ptr<rules::Index> Policy() {
     return index;
 }
 void Run() {
-    Listener server(Base+3), neutral(Base+15), sourceException(Base+9);
+    Listener server(Base+3), neutral(Base+15), sourceException(Base+9), external(Base+14);
     Require(server.connectFrom(Base+1) && neutral.connectFrom(Base+8), "Baseline local TCP failed");
+    Require(external.connectFrom(Base+1), "Baseline independent TCP failed");
+    IndependentFirewall firewall;
+    firewall.block(Base+14);
+    Require(!external.connectFrom(Base+1), "Independent provider did not block");
     {
         NativeWfp filter;
         auto index = Policy();
@@ -82,10 +113,12 @@ void Run() {
         Require(neutral.connectFrom(Base+9), "Source exception ignored");
         filter.setblock(false);
         Require(server.connectFrom(Base+1) && neutral.connectFrom(Base+8), "Disabling did not release both directions");
+        Require(!external.connectFrom(Base+1), "PeerBlock Disable bypassed an independent firewall");
         filter.setpolicy(Policy());
         filter.setblock(true);
         Require(!server.connectFrom(Base+1) && !neutral.connectFrom(Base+8), "Re-enable did not reinstate both directions");
-        filter.setdestinationports({ntohs(server.addr.sin_port)});
+        filter.setdestinationports({ntohs(server.addr.sin_port), ntohs(external.addr.sin_port)});
+        Require(!external.connectFrom(Base+1), "PeerBlock port exception bypassed an independent firewall");
         Require(server.connectFrom(Base+1), "TCP remote port exception ignored");
         filter.setdestinationports({});
         Require(!server.connectFrom(Base+1), "Removed TCP exception still permits");
@@ -103,15 +136,28 @@ void Run() {
         Require(failed && filter.currentPolicy() == previous && !server.connectFrom(Base+1), "Failed update lost installed rules");
         auto scale = Policy();
         auto feed = scale->AddSource({L"scale", L"Fixture", rules::Kind::Block, rules::Outbound, true});
-        for (unsigned n = 0; n < 1024; ++n) scale->Add(feed, {0xc6120000 + n*4, 0xc6120000 + n*4}, L"fixture");
+        constexpr unsigned count = 24000;
+        for (unsigned n = 0; n < count; ++n) scale->Add(feed, {0xc6120000 + n*4, 0xc6120000 + n*4}, L"fixture");
         scale->Build();
         auto start = std::chrono::steady_clock::now();
         filter.setpolicy(scale);
-        std::cout << "Applied 1024 disjoint feed addresses in "
-                  << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count() << " ms\n";
+        auto loaded = std::chrono::steady_clock::now();
+        filter.setblock(false);
+        auto paused = std::chrono::steady_clock::now();
+        Require(server.connectFrom(Base+1), "Large policy was not paused");
+        auto resuming = std::chrono::steady_clock::now();
+        filter.setblock(true);
+        auto resumed = std::chrono::steady_clock::now();
+        using std::chrono::duration_cast;
+        using std::chrono::milliseconds;
+        std::cout << "WFP fixture: " << count << " disjoint outbound ranges, apply "
+                  << duration_cast<milliseconds>(loaded-start).count() << " ms, disable "
+                  << duration_cast<milliseconds>(paused-loaded).count() << " ms, enable "
+                  << duration_cast<milliseconds>(resumed-resuming).count() << " ms\n";
         Require(!server.connectFrom(Base+1), "Larger update lost block");
     }
     Require(server.connectFrom(Base+1) && neutral.connectFrom(Base+8), "Session close leaked filters");
+    Require(!external.connectFrom(Base+1), "Session close affected an independent firewall");
 }
 }
 int main() {

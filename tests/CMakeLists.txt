@@ -58,7 +58,7 @@ if(WIN32)
     target_compile_definitions(windows-test PRIVATE UNICODE _UNICODE _WIN32_WINNT=0x0A00)
     target_link_libraries(windows-test PRIVATE test-p2p fwpuclnt ws2_32)
     add_test(NAME native-wfp-traffic COMMAND windows-test)
-    set_tests_properties(native-wfp-traffic PROPERTIES TIMEOUT 150)
+    set_tests_properties(native-wfp-traffic PROPERTIES TIMEOUT 300)
 endif()
 
 # The x64 Windows job uses the same pinned curl and zlib as the application.
