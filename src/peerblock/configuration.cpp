@@ -21,6 +21,7 @@
 */
 
 #include "stdafx.h"
+#include "viewer.h"
 #include <io.h>
 #include "resource.h"
 #include "versioninfo.h"
@@ -397,7 +398,7 @@ bool Configuration::Load()
         if (!root || (strcmp(root->Value(), "PeerGuardian2") && strcmp(root->Value(), "PeerBlock"))) {
             TRACEBUFW(boost::str(tformat(_T("[Configuration] Invalid configuration: %1%")) % filename));
             // Preserve the input while trying the last-known-good configuration.
-            if (!CopyFile(filename.c_str(), (filename + _T(".failed")).c_str(), FALSE))
+            if (!IsViewerMode() && !CopyFile(filename.c_str(), (filename + _T(".failed")).c_str(), FALSE))
                 TRACEERR("[Configuration]", L"Copying invalid configuration for recovery", GetLastError());
             continue;
         }
@@ -409,7 +410,7 @@ bool Configuration::Load()
 		else if (*itr == oldpb)
 		{
 			TRACEW("[Configuration] [Load]    using last-known-good configuration file");
-			MessageBox(NULL, IDS_CONFERRTEXT, IDS_CONFERR, MB_ICONWARNING|MB_OK);
+			if (!IsViewerMode()) MessageBox(NULL, IDS_CONFERRTEXT, IDS_CONFERR, MB_ICONWARNING|MB_OK);
 			isDirty = true;
 		}
 		else if (*itr == pg2)
@@ -774,7 +775,7 @@ bool Configuration::Load()
 		GetChild(ibl, "PIN", this->IblPin);
 	}
 
-    if (isDirty) {
+    if (isDirty && !IsViewerMode()) {
     	TRACEI("[Configuration] [Load]    config loaded dirty, saving");
         Save();
     }
@@ -804,6 +805,7 @@ static bool RectValid(const RECT &rc) {
 //
 void Configuration::Save(const TCHAR * _filename)
 {
+    if (IsViewerMode()) return;
 	TRACEI("[Configuration] [Save]  > Entering routine.");
     static ::mutex writer;
     ::mutex::scoped_lock guard(writer);

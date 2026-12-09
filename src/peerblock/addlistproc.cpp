@@ -27,6 +27,7 @@
 */
 
 #include "stdafx.h"
+#include "viewer.h"
 #include "resource.h"
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
@@ -342,13 +343,14 @@ static BOOL AddList_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 		ComboBox_AddString(url, g_presets[i]);
 	ComboBox_SetCurSel(url, 2);
 
-	CheckDlgButton(hwnd, IDC_ADDURL, BST_CHECKED);
+    const bool local = IsViewerMode();
+    CheckRadioButton(hwnd, IDC_ADDFILE, IDC_ADDURL, local ? IDC_ADDFILE : IDC_ADDURL);
 	InitListDirection(hwnd, rules::Both);
 	CheckDlgButton(hwnd, IDC_BLOCK, BST_CHECKED);
-	EnableWindow(GetDlgItem(hwnd, IDC_FILE), FALSE);
-	EnableWindow(GetDlgItem(hwnd, IDC_BROWSE), FALSE);
-	EnableWindow(GetDlgItem(hwnd, IDC_URL), TRUE);
-	EnableWindow(GetDlgItem(hwnd, IDOK), GetWindowTextLength(GetDlgItem(hwnd, IDC_URL))>0);
+    EnableWindow(GetDlgItem(hwnd, IDC_FILE), local);
+    EnableWindow(GetDlgItem(hwnd, IDC_BROWSE), local);
+    EnableWindow(GetDlgItem(hwnd, IDC_URL), !local);
+    EnableWindow(GetDlgItem(hwnd, IDOK), !local && GetWindowTextLength(GetDlgItem(hwnd, IDC_URL))>0);
 
 	// Load peerblock icon in the windows titlebar
 	RefreshDialogIcon(g_hAddListDlg);

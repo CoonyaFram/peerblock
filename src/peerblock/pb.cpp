@@ -24,6 +24,7 @@
 #include "updatelists.h"
 #include "exceptionfilter.h"
 #include "versioninfo.h"
+#include "viewer.h"
 
 using namespace std;
 
@@ -115,6 +116,40 @@ static bool CheckOS() {
 
 
 
+// A denied query or another service error must take the normal filtering error path.
+static bool DriverNotRegistered() {
+#if _WIN32_WINNT >= 0x0A00
+    SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+    if (!scm) return false;
+    SC_HANDLE service = OpenServiceW(scm, PeerBlockFilterService, SERVICE_QUERY_STATUS);
+    bool missing = !service && GetLastError() == ERROR_SERVICE_DOES_NOT_EXIST;
+    if (service) CloseServiceHandle(service);
+    CloseServiceHandle(scm);
+    return missing;
+#else
+    return false;
+#endif
+}
+
+static int StartElevatedFilter(int show) {
+    std::wstring exe(32768, L'\0');
+    DWORD length = GetModuleFileNameW(nullptr, &exe[0], static_cast<DWORD>(exe.size()));
+    if (!length || length >= exe.size()) return ERROR_BAD_PATHNAME;
+    exe.resize(length);
+    SHELLEXECUTEINFOW launch{};
+    launch.cbSize = sizeof(launch);
+    launch.fMask = SEE_MASK_NOASYNC;
+    launch.lpVerb = L"runas";
+    launch.lpFile = exe.c_str();
+    launch.lpParameters = L"--filter";
+    launch.nShow = show;
+    if (ShellExecuteExW(&launch)) return 0;
+    DWORD error = GetLastError();
+    MessageBoxW(nullptr, L"Filtering did not start. Open PeerBlock with --view to browse without administrator access.",
+                L"PeerBlock - Filtering inactive", MB_OK | MB_ICONINFORMATION);
+    return static_cast<int>(error);
+}
+
 //================================================================================================
 //
 //  _tWinMain()
@@ -131,6 +166,19 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE, LPTSTR, int nCmdShow)
 {
 	int exitCode = 0;
 	hPeerBlockInstance = hInstance;
+
+    int argc = 0;
+    LPWSTR *args = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!args) return static_cast<int>(GetLastError());
+    bool view = false, strict = false;
+    for (int i = 1; i < argc; ++i) {
+        if (!_wcsicmp(args[i], L"--view")) view = true;
+        if (!_wcsicmp(args[i], L"--filter")) strict = true;
+    }
+    LocalFree(args);
+    if (view) return RunViewer(hInstance, false);
+    if (!strict && DriverNotRegistered()) return RunViewer(hInstance, true);
+    if (!IsUserAnAdmin()) return StartElevatedFilter(nCmdShow);
 
 	// If PeerBlock is already running, bring it to the forefront and exit this new instance.
     using MutexHandle = std::unique_ptr<void, decltype(&CloseHandle)>;
@@ -158,15 +206,6 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE, LPTSTR, int nCmdShow)
 		TRACEE("ERROR:  Failed checking for OS rev!");
 		return -1;
 	}
-
-	// PeerBlock requires Admin Mode in order to load the pbfilter.sys driver
-	if(!IsUserAnAdmin())
-	{
-		TRACEE("ERROR:  User not running as Admin!");
-		MessageBox(NULL, IDS_NEEDADMINTEXT, IDS_NEEDADMIN, MB_ICONERROR|MB_OK);
-		return -1;
-	}
-	TRACES("User running as Admin");
 
 	// If PeerGuardian2 is already running, warn the user and then exit.
     MutexHandle pgmutex(CreateMutex(NULL, FALSE, g_pgmutex_name), &CloseHandle);

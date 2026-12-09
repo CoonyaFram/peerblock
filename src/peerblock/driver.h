@@ -23,6 +23,8 @@
 
 #pragma once
 
+constexpr wchar_t PeerBlockFilterService[] = L"PeerBlockFilter11";
+
 #include <memory>
 #include <type_traits>
 #include <string>

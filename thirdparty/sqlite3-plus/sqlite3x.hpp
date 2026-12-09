@@ -46,6 +46,7 @@ namespace sqlite3x {
 
 		void open(const char *db);
 		void open(const wchar_t *db);
+		void open_readonly(const std::string &filename);
 		void close();
 
 		long long insertid();

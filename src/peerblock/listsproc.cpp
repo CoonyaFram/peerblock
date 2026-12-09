@@ -27,6 +27,7 @@
 */
 
 #include "stdafx.h"
+#include "viewer.h"
 #include "resource.h"
 using namespace std;
 
@@ -126,7 +127,7 @@ static tstring UpdateState(const List &item) {
     if (!feed) return L"Local file";
     bool cached = path::exists(feed->File());
     if (feed->FailedUpdate) return cached ? L"Update failed; using saved list" : L"Update failed; no saved list";
-    if (!cached) return L"Awaiting download";
+    if (!cached) return IsViewerMode() ? L"No cached download" : L"Awaiting download";
     tm checked{};
     wchar_t time[48]{};
     if (feed->LastUpdate && localtime_s(&checked, &feed->LastUpdate) == 0 &&
@@ -238,8 +239,21 @@ static void InsertColumn(HWND hList, INT iSubItem, INT iWidth, UINT idText)
 ///   Handles clicks on buttons/items on List Manager window.
 /// </summary>
 //
+static void OpenList(HWND hwnd, List &list) {
+    if (g_viewer) {
+        // Commit the manager's pending choices to this session before opening its index.
+        g_viewer->browseSource = list.Key;
+        g_ret |= LISTS_BROWSE;
+        Lists_OnClose(hwnd);
+    } else if (DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LIST), hwnd,
+                              List_DlgProc, reinterpret_cast<LPARAM>(&list)) == IDOK) {
+        g_ret |= LISTS_NEEDRELOAD;
+    }
+}
+
 static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 {
+    if (g_viewer && (id == IDC_CREATE || id == ID_CONTEXT_MAKESTATIC || id == ID_CONTEXT_EXPORTTO)) return;
 	for (const auto &d : defaults) {
         if (id == d.check) {
             bool enabled = IsDlgButtonChecked(hwnd, d.check) == BST_CHECKED;
@@ -257,8 +271,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
         }
         if (id == d.view) {
             auto *item = ConfiguredDefault(d);
-            if (item && DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LIST), hwnd,
-                                       List_DlgProc, reinterpret_cast<LPARAM>(item)) == IDOK) g_ret |= LISTS_NEEDRELOAD;
+            if (item) OpenList(hwnd, *item);
             return;
         }
     }
@@ -420,8 +433,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 				lvi.mask=LVIF_PARAM;
 				ListView_GetItem(list, &lvi);
 
-				if(DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LIST), hwnd, List_DlgProc, lvi.lParam)==IDOK)
-					g_ret|=LISTS_NEEDRELOAD;
+				OpenList(hwnd, *reinterpret_cast<List*>(lvi.lParam));
 			}
 		} break;
 
@@ -663,6 +675,10 @@ static BOOL Lists_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 
 	g_hListsDlg = hwnd;
     g_ret = 0;
+    if (g_viewer) {
+        SetWindowTextW(hwnd, L"List Manager - Viewer session");
+        EnableWindow(GetDlgItem(hwnd, IDC_CREATE), FALSE);
+    }
 
 	HWND list=GetDlgItem(hwnd, IDC_LIST);
 	ListView_SetExtendedListViewStyle(list, LVS_EX_CHECKBOXES|LVS_EX_FULLROWSELECT|LVS_EX_LABELTIP);
@@ -764,6 +780,7 @@ static INT_PTR Lists_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 
 				HMENU menu=LoadMenu(GetModuleHandle(NULL), MAKEINTRESOURCE(IDR_LISTSCONTEXT));
 				HMENU context=GetSubMenu(menu, 0);
+                if (g_viewer) EnableMenuItem(context, ID_CONTEXT_EXPORTTO, MF_BYCOMMAND | MF_GRAYED);
 
 				if(count==1)
 				{
@@ -782,7 +799,7 @@ static INT_PTR Lists_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 
 						List *l=(List*)lvi.lParam;
 
-						if(typeid(*l)==typeid(DynamicList))
+						if(!g_viewer && typeid(*l)==typeid(DynamicList))
 						{
 							buf=LoadString(IDS_MAKESTATIC);
 							info.wID=ID_CONTEXT_MAKESTATIC;

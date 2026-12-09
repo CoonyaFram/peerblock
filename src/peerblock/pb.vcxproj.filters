@@ -15,6 +15,7 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="viewer.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="aboutproc.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -227,6 +228,7 @@
     <ClInclude Include="prevrel.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="viewer.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="resource.h">
       <Filter>Header Files</Filter>
     </ClInclude>

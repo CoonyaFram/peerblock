@@ -28,7 +28,7 @@
 
 pbfilter::pbfilter() {
 #if _WIN32_WINNT >= 0x0A00
-    m_filter.openInstalled(L"PeerBlockFilter11", L"\\\\.\\pbfilter");
+    m_filter.openInstalled(PeerBlockFilterService, L"\\\\.\\pbfilter");
 #else
     m_filter.removable = true;
     m_filter.load(L"pbfilter");

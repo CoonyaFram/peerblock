@@ -258,6 +258,21 @@ BEGIN
     DEFPUSHBUTTON   "Find &Next",IDC_NEXT,163,7,50,14
 END
 
+IDD_VIEWER DIALOGEX 0, 0, 318, 162
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "PeerBlock Viewer - Filtering inactive"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT           "Filtering is inactive in this viewer. No live traffic is monitored or blocked here.",IDC_VIEWER_NOTICE,10,9,298,22
+    LTEXT           "Explore local lists, cached downloads and saved history. Changes apply only to this session.",IDC_STATIC,10,34,298,20
+    PUSHBUTTON      "&List manager...",IDC_VIEWER_LISTS,10,61,142,17
+    DEFPUSHBUTTON   "&Browse all entries...",IDC_BROWSE_RULES,158,61,149,17
+    PUSHBUTTON      "Try an &example block...",IDC_VIEWER_EXAMPLE,10,83,142,17
+    PUSHBUTTON      "View saved &history...",IDC_HISTORY,158,83,149,17
+    LTEXT           "",IDC_VIEWER_STATUS,10,109,297,27
+    PUSHBUTTON      "Close",IDCANCEL,251,139,56,15
+END
+
 IDD_RULE_BROWSER DIALOGEX 0, 0, 540, 290
 STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX
 CAPTION "Browse filter lists"

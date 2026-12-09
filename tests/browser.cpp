@@ -9,6 +9,7 @@ using namespace rules;
 static std::shared_ptr<Index> index;
 static std::vector<Exception> saved;
 static DWORD ui;
+bool IsViewerMode() { return false; }
 std::shared_ptr<const Index> ActiveRules() { return index; }
 void SaveRuleException(HWND, const Exception &ex, bool remove) {
     if (!remove) saved.push_back(ex);

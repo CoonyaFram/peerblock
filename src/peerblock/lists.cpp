@@ -24,6 +24,7 @@
 #include "resource.h"
 #include "p2p/exception.hpp"
 #include "rule_browser.h"
+#include "viewer.h"
 
 #include <mutex>
 #include <unordered_map>
@@ -82,7 +83,7 @@ struct Input {
 };
 
 static void ApplyCurrentLists(HWND parent) {
-    const auto previous = g_filter->currentPolicy();
+    const auto previous = ActiveRules();
     auto next = std::make_shared<rules::Index>();
     next->exceptions = g_config.Exceptions;
     std::vector<Input> inputs;
@@ -109,7 +110,7 @@ static void ApplyCurrentLists(HWND parent) {
         for (const auto &r : list) next->Add(id, {r.start.ipl, r.end.ipl}, r.name);
     };
     p2p::list allowed = g_tempallow;
-    if (g_config.AllowLocal) {
+    if (!g_viewer && g_config.AllowLocal) {
         std::set<unsigned> ips;
         GetLocalIps(ips, LOCALIP_ADAPTER|LOCALIP_GATEWAY|LOCALIP_DHCP|LOCALIP_DNS);
         for (unsigned ip : ips) allowed.insert(p2p::range(L"", ip, ip));
@@ -123,6 +124,11 @@ static void ApplyCurrentLists(HWND parent) {
         for (unsigned i = 0; i < previous->sources.size(); ++i)
             oldSources.emplace(previous->sources[i].key, i);
     }
+    size_t unavailable = 0;
+    tstring firstError;
+    auto recordUnavailable = [&](const rules::Source &source, const tstring &error) {
+        if (++unavailable == 1) firstError = source.name + L" (" + error + L")";
+    };
     bool missing = false;
     size_t step = 0;
     auto process = [&]() -> bool {
@@ -142,14 +148,16 @@ static void ApplyCurrentLists(HWND parent) {
                 if (cached.file == source.file && cached.modified &&
                     ((!exists && input.remote) || (cached.modified == source.modified && cached.bytes == source.bytes))) {
                     if (!exists && source.enabled) missing = true;
+                    if (!exists && g_viewer) recordUnavailable(source, L"using earlier session copy");
                     next->sources[id].modified = cached.modified;
                     next->sources[id].bytes = cached.bytes;
                     reuse[old->second] = static_cast<int>(id);
                     return true;
                 }
             }
-            if (!exists && (input.remote || !source.enabled)) {
+            if (!exists && (g_viewer || input.remote || !source.enabled)) {
                 if (source.enabled) missing = true;
+                if (g_viewer) recordUnavailable(source, input.remote ? L"no cached download" : L"file missing");
                 return true;
             }
             try {
@@ -157,7 +165,8 @@ static void ApplyCurrentLists(HWND parent) {
                 if (!LoadList(input.file, rows)) throw std::runtime_error("List file is missing");
                 for (const auto &r : rows) next->Add(id, {r.start.ipl, r.end.ipl}, r.name);
             } catch (const std::exception &ex) {
-                if (source.enabled) throw std::runtime_error(TSTRING_UTF8(source.name) + ": " + ex.what());
+                if (g_viewer) recordUnavailable(source, UTF8_TSTRING(ex.what()));
+                else if (source.enabled) throw std::runtime_error(TSTRING_UTF8(source.name) + ": " + ex.what());
                 next->sources[id].modified = 0; // Retry the disabled file when it is enabled.
             }
             return true;
@@ -197,6 +206,12 @@ static void ApplyCurrentLists(HWND parent) {
         if (result != 0 || !data.Completed)
             throw std::runtime_error("Unable to finish loading IP lists; previous policy retained");
     } else while (process()) {}
+    if (g_viewer) {
+        g_viewer->index = std::move(next);
+        g_viewer->unavailable = unavailable;
+        g_viewer->firstError = std::move(firstError);
+        return;
+    }
     if (!g_filter) throw std::runtime_error("The filter has stopped");
     g_filter->setpolicy(next);
     SendMessage(g_tabs[0].Tab, WM_LOG_RANGES, 0, 0);
@@ -236,7 +251,10 @@ void LoadLists(HWND parent, bool requireSuccess) {
     loading = false;
 }
 
-std::shared_ptr<const rules::Index> ActiveRules() { return g_filter->currentPolicy(); }
+std::shared_ptr<const rules::Index> ActiveRules() {
+    if (g_viewer) return g_viewer->index;
+    return g_filter ? g_filter->currentPolicy() : nullptr;
+}
 
 void SaveRuleException(HWND owner, const rules::Exception &ex, bool remove) {
     auto previous = g_config.Exceptions;

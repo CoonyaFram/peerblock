@@ -3,6 +3,7 @@
 #endif
 #include "rule_browser.h"
 #include "resource.h"
+#include "viewer.h"
 #include <commctrl.h>
 #include <algorithm>
 #include <atomic>
@@ -37,7 +38,8 @@ bool Permit(HWND owner, const Hit &hit, unsigned ip, unsigned direction, bool wh
     const auto count = static_cast<uint64_t>(ex.range.last) - ex.range.first + 1;
     wstring message = (global ? L"Allow across all lists" : L"Exclude from " + hit.source) +
         wstring(L"\n\n") + RangeName(ex.range) + L"\n" + std::to_wstring(count) + L" address(es), " + DirectionName(direction) +
-        L"\n\nKeep this exception after updates and restarts?";
+        (IsViewerMode() ? L"\n\nTry this exception in this viewer session only?" :
+                          L"\n\nKeep this exception after updates and restarts?");
     if (MessageBoxW(owner, message.c_str(), L"Confirm exception", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) return false;
     SaveRuleException(owner, ex, false);
     return true;
@@ -88,6 +90,18 @@ struct Result {
 struct Browser {
     HWND hwnd = nullptr, list = nullptr;
     const Trace *event = nullptr;
+    wstring sourceKey;
+    bool example = false;
+    void SetBrowseTitle() const {
+        wstring title = L"Browse filter lists";
+        if (!sourceKey.empty()) {
+            const auto index = ActiveRules();
+            if (index) for (const auto &s : index->sources)
+                if (s.key == sourceKey) { title = s.name; break; }
+        }
+        if (IsViewerMode()) title += L" - Viewer session";
+        SetWindowTextW(hwnd, title.c_str());
+    }
     std::atomic<unsigned> version{0};
     std::atomic<bool> closing{false};
     std::mutex lock;
@@ -127,13 +141,13 @@ struct Browser {
                 Result result;
                 result.query = q;
                 result.byIP = ParseIP(q.text, result.ip);
-                result.identity = q.text.empty() && !q.dir && !q.state;
+                result.identity = q.text.empty() && !q.dir && !q.state && sourceKey.empty();
                 if (q.index && !result.identity) {
                     const Index &index = *q.index;
                     std::vector<bool> sources(index.sources.size()), named(sources.size());
                     for (size_t i = 0; i < sources.size(); ++i) {
                         const auto &s = index.sources[i];
-                        sources[i] = (!q.dir || (s.direction & q.dir)) && (!q.state ||
+                        sources[i] = (sourceKey.empty() || sourceKey == s.key) && (!q.dir || (s.direction & q.dir)) && (!q.state ||
                             (q.state == 1 && s.enabled && IsBlock(s.kind)) ||
                             (q.state == 2 && s.enabled && !IsBlock(s.kind) && !IsException(s)) ||
                             (q.state == 3 && IsException(s)) || (q.state == 4 && !s.enabled));
@@ -196,7 +210,7 @@ struct Browser {
             case 0: return hit.source;
             case 1: return hit.label;
             case 2: return RangeName(hit.range);
-            case 3: return L"Blocked at event";
+            case 3: return example ? L"Example block" : L"Blocked at event";
             default: return DirectionName(hit.direction);
             }
         }
@@ -287,11 +301,13 @@ INT_PTR CALLBACK Dialog(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             Fill(hwnd, IDC_RULE_STATE, {L"All states", L"Block lists", L"Allow lists", L"Saved exceptions", L"Disabled"});
             Fill(hwnd, IDC_RULE_DIRECTION, {L"All directions", L"Inbound", L"Outbound"});
             if (b->event) {
-                SetWindowTextW(hwnd, L"Sources at the time of blocking");
+                SetWindowTextW(hwnd, b->example ? L"Example block - matching lists" :
+                              IsViewerMode() ? L"Sources at the time of blocking - Viewer session" : L"Sources at the time of blocking");
                 SetDlgItemTextW(hwnd, IDC_RULE_SEARCH, (FormatIP(b->event->ip) + L"  /  " + DirectionName(b->event->direction)).c_str());
                 for (int id : {IDC_RULE_SEARCH, IDC_RULE_STATE, IDC_RULE_DIRECTION}) EnableWindow(GetDlgItem(hwnd,id), FALSE);
                 b->Display();
             } else {
+                b->SetBrowseTitle();
                 ShowWindow(GetDlgItem(hwnd, IDC_BROWSE_RULES), SW_HIDE);
                 b->worker = std::thread([b] { b->Work(); });
                 b->Search();
@@ -312,7 +328,7 @@ INT_PTR CALLBACK Dialog(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                 for (int id : {IDC_RULE_SEARCH, IDC_RULE_STATE, IDC_RULE_DIRECTION}) EnableWindow(GetDlgItem(hwnd,id), TRUE);
                 ShowWindow(GetDlgItem(hwnd, IDC_BROWSE_RULES), SW_HIDE);
                 ListView_SetItemCount(b->list, 0);
-                SetWindowTextW(hwnd, L"Browse filter lists");
+                b->SetBrowseTitle();
                 SetDlgItemTextW(hwnd, IDC_RULE_SEARCH, ip.c_str());
                 b->worker = std::thread([b] { b->Work(); });
                 b->Search();
@@ -358,9 +374,11 @@ INT_PTR CALLBACK Dialog(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
 }
 }
 
-void ShowRuleBrowser(HWND owner, const rules::Trace *event, HINSTANCE resources) {
+void ShowRuleBrowser(HWND owner, const rules::Trace *event, HINSTANCE resources, const std::wstring &sourceKey, bool example) {
     Browser browser;
     browser.event = event;
+    browser.sourceKey = sourceKey;
+    browser.example = example;
     if (DialogBoxParamW(resources, MAKEINTRESOURCEW(IDD_RULE_BROWSER), owner, Dialog, reinterpret_cast<LPARAM>(&browser)) == -1)
         throw std::runtime_error("Cannot open the filter list browser");
 }
