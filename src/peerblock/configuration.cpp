@@ -387,6 +387,9 @@ bool Configuration::Load()
 
 	bool loaded = false;
     bool isDirty = false;
+    const auto directory = path::base_dir().file_str();
+    SavedExceptions = exception_file::Read(directory);
+    Exceptions = SavedExceptions ? *SavedExceptions : exception_file::Rows{};
 
     for (auto itr = files.begin(); itr != files.end() && !loaded; ++itr) {
         const tstring filename = itr->file_str();
@@ -703,7 +706,7 @@ bool Configuration::Load()
                 key = NewListKey();
                 keys.insert(key);
                 isDirty = true;
-            }
+            } else if (g_viewer) g_viewer->savedSourceKeys.insert(key);
             if(file.length()>0) {
 				StaticList l;
 
@@ -760,12 +763,36 @@ bool Configuration::Load()
                 isDirty = true;
             }
         }
-        for (auto e = lists->FirstChildElement("Exception"); e; e = e->NextSiblingElement("Exception")) {
-            rules::Exception ex{};
-            GetChild(e, "Target", ex.target);
-            if (GetChild(e, "First", ex.range.first) && GetChild(e, "Last", ex.range.last) &&
-                GetChild(e, "Direction", ex.direction) && ex.range.first <= ex.range.last &&
-                ex.direction >= 1 && ex.direction <= 3) Exceptions.push_back(ex);
+        const bool legacyExceptions = lists->FirstChildElement("Exception") != nullptr;
+        if (!SavedExceptions && legacyExceptions) {
+            exception_file::Rows legacy;
+            const auto readNumber = [](const TiXmlElement *entry, const char *field, unsigned &value) {
+                std::string text;
+                if (!GetChild(entry, field, text) || text.empty() || text.find_first_not_of("0123456789") != text.npos)
+                    return false;
+                try { value = boost::lexical_cast<unsigned>(text); return true; }
+                catch (const boost::bad_lexical_cast &) { return false; }
+            };
+            for (auto e = lists->FirstChildElement("Exception"); e; e = e->NextSiblingElement("Exception")) {
+                rules::Exception ex{};
+                const auto *target = e->FirstChildElement("Target");
+                if (!target || (target->FirstChild() && !GetChild(e, "Target", ex.target)) ||
+                    !readNumber(e, "First", ex.range.first) || !readNumber(e, "Last", ex.range.last) ||
+                    !readNumber(e, "Direction", ex.direction) || ex.range.first > ex.range.last ||
+                    ex.direction < rules::Inbound || ex.direction > rules::Both)
+                    throw std::runtime_error("Cannot migrate an invalid rule from peerblock.conf.");
+                legacy.push_back(std::move(ex));
+            }
+            Exceptions.swap(legacy);
+        }
+        if (legacyExceptions && !IsViewerMode()) {
+            // Write the dedicated list first. A restart after either rename uses the new list, including an empty one.
+            if (!SavedExceptions) {
+                auto migrated = std::make_shared<const exception_file::Rows>(Exceptions);
+                exception_file::Write(directory, {}, *migrated);
+                SavedExceptions = std::move(migrated);
+            }
+            isDirty = true;
         }
 	}
 
@@ -1012,15 +1039,6 @@ void Configuration::Save(const TCHAR * _filename)
 
 	{
 		TiXmlElement *lists=InsertChild(root, "Lists");
-        for (const auto &ex : Exceptions) {
-            auto e = InsertChild(lists, "Exception");
-            InsertChild(e, "Target", ex.target);
-            InsertChild(e, "First", ex.range.first);
-            InsertChild(e, "Last", ex.range.last);
-            InsertChild(e, "Direction", ex.direction);
-        }
-
-
 		for(vector<StaticList>::size_type i=0; i<this->StaticLists.size(); i++) {
 			TiXmlElement *list=InsertChild(lists, "List");
 

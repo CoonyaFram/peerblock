@@ -266,7 +266,7 @@ MENU IDR_LANGUAGE_MENU
 FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "Filtering is inactive in this viewer. No live traffic is monitored or blocked here.",IDC_VIEWER_NOTICE,10,9,298,22
-    LTEXT           "Explore local lists, cached downloads and saved history. Changes apply only to this session.",IDC_STATIC,10,34,298,20
+    LTEXT           "Explore lists and history. Changes apply only to this session unless you save the allow and exclusion list.",IDC_STATIC,10,34,298,20
     PUSHBUTTON      "&List manager...",IDC_VIEWER_LISTS,10,61,142,17
     DEFPUSHBUTTON   "&Browse all entries...",IDC_BROWSE_RULES,158,61,149,17
     PUSHBUTTON      "Try an &example block...",IDC_VIEWER_EXAMPLE,10,83,142,17
@@ -289,6 +289,37 @@ BEGIN
     PUSHBUTTON      "Entry actions...",IDC_RULE_ACTION,137,269,85,15
     PUSHBUTTON      "Find in current lists",IDC_BROWSE_RULES,227,269,100,15
     PUSHBUTTON      "Close",IDCANCEL,485,269,50,15
+END
+
+IDD_EXCEPTION_LIST DIALOGEX 0, 0, 436, 220
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Allow and exclusion list"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT           "",IDC_EXCEPTION_NOTICE,8,6,420,26
+    CONTROL         "",IDC_LIST,"SysListView32",LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP,8,33,420,151
+    PUSHBUTTON      "&Add...",IDC_ADD,8,193,53,18
+    PUSHBUTTON      "&Edit...",IDC_EDIT,65,193,53,18,WS_DISABLED
+    PUSHBUTTON      "Remove",IDC_REMOVE,122,193,53,18,WS_DISABLED
+    DEFPUSHBUTTON   "Save list",IDOK,284,193,78,18
+    PUSHBUTTON      "Cancel",IDCANCEL,367,193,61,18
+END
+
+IDD_EXCEPTION_ENTRY DIALOGEX 0, 0, 280, 143
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Allow or exclude an IP range"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT           "Apply to",IDC_STATIC,8,8,253,10
+    COMBOBOX        IDC_EXCEPTION_TARGET,8,20,263,92,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Starting IPv4",IDC_STATIC,8,45,120,10
+    EDITTEXT        IDC_EXCEPTION_FIRST,8,58,122,16,ES_AUTOHSCROLL
+    LTEXT           "Ending IPv4 (optional)",IDC_STATIC,140,45,131,10
+    EDITTEXT        IDC_EXCEPTION_LAST,140,58,131,16,ES_AUTOHSCROLL
+    LTEXT           "Direction",IDC_STATIC,8,83,70,12
+    COMBOBOX        IDC_RULE_DIRECTION,84,81,103,55,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON   "OK",IDOK,146,113,59,18
+    PUSHBUTTON      "Cancel",IDCANCEL,211,113,60,18
 END
 
 IDD_LOADING DIALOGEX 0, 0, 186, 28

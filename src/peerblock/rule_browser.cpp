@@ -41,7 +41,7 @@ bool Permit(HWND owner, const Hit &hit, unsigned ip, unsigned direction, bool wh
     message += L"\n\n" + RangeName(ex.range) + L"\n";
     message += ui::Format(L"%1% address(es), %2%", {std::to_wstring(count), DirectionName(direction)});
     message += L"\n\n";
-    message += ui::Text(IsViewerMode() ? L"Try this exception in this viewer session only?" : L"Keep this exception after updates and restarts?");
+    message += ui::Text(IsViewerMode() ? L"Try this exception? To keep it, open the allow and exclusion list in List Manager and select Save list." : L"Save this exception to the allow and exclusion list?");
     if (MessageBoxW(owner, message.c_str(), ui::Text(L"Confirm exception"), MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) return false;
     SaveRuleException(owner, ex, false);
     return true;

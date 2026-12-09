@@ -82,6 +82,7 @@ static void Lists_OnClose(HWND hwnd)
 
 		List *l=(List*)lvi.lParam;
 
+		if (!l) continue; // The built-in exception list has per-entry scope and direction.
 		bool checked=(ListView_GetCheckState(list, i)!=0);
 
 		if(l->Enabled!=checked)
@@ -239,6 +240,24 @@ static void InsertColumn(HWND hList, INT iSubItem, INT iWidth, UINT idText)
 ///   Handles clicks on buttons/items on List Manager window.
 /// </summary>
 //
+// A fixed first row is owned by the application. Ordinary file/feed rows have a List pointer.
+static void UpdateExceptionRow(HWND list) {
+    const auto count = ui::Format(L"%1% entries", {std::to_wstring(g_config.Exceptions.size())});
+    ListView_SetItemText(list, 0, 3, const_cast<wchar_t*>(count.c_str()));
+}
+static void OpenExceptions(HWND hwnd, HWND list) {
+    std::vector<const List*> sources;
+    for (const auto &item : g_deflists) sources.push_back(&item);
+    for (int row = 1; row < ListView_GetItemCount(list); ++row) {
+        LVITEM item{};
+        item.mask = LVIF_PARAM;
+        item.iItem = row;
+        if (ListView_GetItem(list, &item) && item.lParam) sources.push_back(reinterpret_cast<const List*>(item.lParam));
+    }
+    ShowExceptionList(hwnd, sources);
+    UpdateExceptionRow(list);
+}
+
 static void OpenList(HWND hwnd, List &list) {
     if (g_viewer) {
         // Commit the manager's pending choices to this session before opening its index.
@@ -253,6 +272,14 @@ static void OpenList(HWND hwnd, List &list) {
 
 static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 {
+    HWND rows = GetDlgItem(hwnd, IDC_LIST);
+    if (ListView_GetItemState(rows, 0, LVIS_SELECTED)) {
+        if (id == IDC_OPEN || id == IDC_EDIT) {
+            if (ListView_GetSelectedCount(rows) == 1) OpenExceptions(hwnd, rows);
+            return;
+        }
+        if (id == IDC_REMOVE || id == ID_CONTEXT_EXPORTTO || id == ID_CONTEXT_MAKESTATIC) return;
+    }
     if (g_viewer && (id == IDC_CREATE || id == ID_CONTEXT_MAKESTATIC || id == ID_CONTEXT_EXPORTTO)) return;
 	for (const auto &d : defaults) {
         if (id == d.check) {
@@ -351,7 +378,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 		case IDC_EDIT:
 		{
 			HWND list=GetDlgItem(hwnd, IDC_LIST);
-			int index=ListView_GetSelectionMark(list);
+			int index=ListView_GetNextItem(list, -1, LVNI_SELECTED);
 
 			if(index!=-1)
 			{
@@ -424,7 +451,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 		case IDC_OPEN:
 		{
 			HWND list=GetDlgItem(hwnd, IDC_LIST);
-			int index=ListView_GetSelectionMark(list);
+			int index=ListView_GetNextItem(list, -1, LVNI_SELECTED);
 
 			if(index!=-1)
 			{
@@ -433,7 +460,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 				lvi.mask=LVIF_PARAM;
 				ListView_GetItem(list, &lvi);
 
-				OpenList(hwnd, *reinterpret_cast<List*>(lvi.lParam));
+				if (lvi.lParam) OpenList(hwnd, *reinterpret_cast<List*>(lvi.lParam));
 			}
 		} break;
 
@@ -528,10 +555,11 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 
 					LVITEM lvi={0};
 					lvi.mask=LVIF_PARAM;
-					lvi.iItem=ListView_GetSelectionMark(list);
+					lvi.iItem=ListView_GetNextItem(list, -1, LVNI_SELECTED);
 					ListView_GetItem(list, &lvi);
 
-					DynamicList *dl=(DynamicList*)lvi.lParam;
+					auto *dl=dynamic_cast<DynamicList*>(reinterpret_cast<List*>(lvi.lParam));
+					if (!dl) return;
 
 					p2p::list l;
 					LoadList(dl->File(), l);
@@ -691,7 +719,15 @@ static BOOL Lists_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	InsertColumn(list, 2, g_config.ListManagerColumns[2], IDS_DESCRIPTION);
     InsertColumn(list, 3, g_config.ListManagerColumns[3], IDS_STATUS);
 
-	int index=0;
+    LVITEM builtin{};
+    builtin.mask = LVIF_TEXT;
+    builtin.pszText = const_cast<wchar_t*>(ui::Text(L"Allow and exclusion list"));
+    ListView_InsertItem(list, &builtin);
+    ListView_SetItemState(list, 0, 0, LVIS_STATEIMAGEMASK);
+    ListView_SetItemText(list, 0, 1, const_cast<wchar_t*>(ui::Text(L"Per-entry rules")));
+    ListView_SetItemText(list, 0, 2, const_cast<wchar_t*>(exception_file::RelativePath));
+    UpdateExceptionRow(list);
+    int index=1;
 
 	for(vector<StaticList>::size_type i=0; i<g_config.StaticLists.size(); i++)
 		InsertItem(list, index++, g_config.StaticLists[i]);
@@ -745,6 +781,14 @@ static INT_PTR Lists_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 {
 	if(nmh->idFrom==IDC_LIST)
 	{
+        if (nmh->code == LVN_ITEMCHANGING) {
+            const auto *change = reinterpret_cast<NMLISTVIEW*>(nmh);
+            if (change->iItem == 0 && ((change->uOldState ^ change->uNewState) & LVIS_STATEIMAGEMASK) &&
+                (change->uNewState & LVIS_STATEIMAGEMASK)) {
+                SetWindowLongPtr(hwnd, DWLP_MSGRESULT, TRUE);
+                return TRUE;
+            }
+        }
 		if(nmh->code==LVN_ITEMCHANGED)
 		{
 			unsigned int num=ListView_GetSelectedCount(nmh->hwndFrom);
@@ -771,7 +815,7 @@ static INT_PTR Lists_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 
 			EnableWindow(GetDlgItem(hwnd, IDC_OPEN), open);
 			EnableWindow(GetDlgItem(hwnd, IDC_EDIT), edit);
-			EnableWindow(GetDlgItem(hwnd, IDC_REMOVE), remove);
+			EnableWindow(GetDlgItem(hwnd, IDC_REMOVE), remove && !ListView_GetItemState(nmh->hwndFrom, 0, LVIS_SELECTED));
 		}
 		else if(nmh->code==NM_RCLICK)
 		{
@@ -784,7 +828,9 @@ static INT_PTR Lists_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 				HMENU menu=LoadMenu(GetModuleHandle(NULL), MAKEINTRESOURCE(IDR_LISTSCONTEXT));
 				ui::TranslateMenu(menu);
 				HMENU context=GetSubMenu(menu, 0);
-                if (g_viewer) EnableMenuItem(context, ID_CONTEXT_EXPORTTO, MF_BYCOMMAND | MF_GRAYED);
+                const bool managed = ListView_GetItemState(nmh->hwndFrom, 0, LVIS_SELECTED) != 0;
+                if (g_viewer || managed) EnableMenuItem(context, ID_CONTEXT_EXPORTTO, MF_BYCOMMAND | MF_GRAYED);
+                if (managed) EnableMenuItem(context, IDC_REMOVE, MF_BYCOMMAND | MF_GRAYED);
 
 				if(count==1)
 				{
@@ -803,7 +849,7 @@ static INT_PTR Lists_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 
 						List *l=(List*)lvi.lParam;
 
-						if(!g_viewer && typeid(*l)==typeid(DynamicList))
+						if(!g_viewer && dynamic_cast<DynamicList*>(l))
 						{
 							buf=LoadString(IDS_MAKESTATIC);
 							info.wID=ID_CONTEXT_MAKESTATIC;

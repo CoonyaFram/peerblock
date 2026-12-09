@@ -26,9 +26,12 @@
 #include <windows.h>
 #include "pathx.hpp"
 #include "ui_language.h"
+#include "exception_file.h"
 
 void LoadLists(HWND parent, bool requireSuccess = false);
 bool LoadList(path file, p2p::list &list);
+void ReplaceRuleExceptions(HWND owner, exception_file::Rows rows, bool saveToDisk);
+void ShowExceptionList(HWND owner, const std::vector<const List*> &lists);
 vector<DynamicList>::size_type FindUrl(tstring _url, vector<DynamicList> &_list);
 
 extern p2p::list g_tempallow;

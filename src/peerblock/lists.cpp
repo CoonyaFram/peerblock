@@ -82,10 +82,19 @@ struct Input {
     bool remote;
 };
 
-static void ApplyCurrentLists(HWND parent) {
+static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited) {
     const auto previous = ActiveRules();
     auto next = std::make_shared<rules::Index>();
-    next->exceptions = g_config.Exceptions;
+    auto external = g_config.SavedExceptions;
+    bool diskChanged = false;
+    if (!g_viewer && !edited) {
+        external = exception_file::Read(path::base_dir().file_str());
+        if (!external && g_config.SavedExceptions) throw std::runtime_error("Cannot read the allow and exclusion list.");
+        diskChanged = external && (!g_config.SavedExceptions || *external != *g_config.SavedExceptions);
+    }
+    next->exceptions = edited ? *edited : diskChanged ? *external : g_config.Exceptions;
+    exception_file::Rows fromDisk;
+    if (diskChanged) fromDisk = *external;
     std::vector<Input> inputs;
     auto addInput = [&](const List &list, const path &file, const tstring &fallback, bool remote) {
         const auto kind = list.Type == List::Allow ? rules::Kind::Allow : rules::Kind::Block;
@@ -181,16 +190,20 @@ static void ApplyCurrentLists(HWND parent) {
                 int id = reuse[e.source];
                 if (id >= 0) next->Add(static_cast<unsigned>(id), e.range, previous->labels[e.label]);
             }
+            std::unordered_map<tstring, tstring> sourceNames;
+            for (const auto &input : inputs) sourceNames.emplace(input.source.key, input.source.name);
+            sourceNames.emplace(L"@block", L"Temporary blocks");
+            std::map<std::pair<tstring, unsigned>, unsigned> exceptionSources;
             for (const auto &ex : next->exceptions) {
                 const bool global = ex.target.empty();
-                tstring title = L"All lists";
-                if (!global) {
-                    auto found = std::find_if(inputs.begin(), inputs.end(), [&](const Input &i) { return i.source.key == ex.target; });
-                    title = found == inputs.end() ? L"" : found->source.name;
+                auto group = exceptionSources.emplace(std::make_pair(ex.target, ex.direction), 0);
+                if (group.second) {
+                    auto found = sourceNames.find(ex.target);
+                    tstring name = global ? L"All lists" : found != sourceNames.end() ? found->second : L"";
+                    group.first->second = next->AddSource({ex.target, name, global ? rules::Kind::OverrideAllow : rules::Kind::Exception,
+                                                           ex.direction, true});
                 }
-                unsigned id = next->AddSource({ex.target, title, global ? rules::Kind::OverrideAllow : rules::Kind::Exception,
-                                                ex.direction, true});
-                next->Add(id, ex.range, global ? L"Global exception" : L"Source exception");
+                next->Add(group.first->second, ex.range, global ? L"Global exception" : L"Source exception");
             }
             next->Build();
             return true;
@@ -220,13 +233,17 @@ static void ApplyCurrentLists(HWND parent) {
     }
     if (!g_filter) throw std::runtime_error("The filter has stopped");
     g_filter->setpolicy(next);
+    if (diskChanged) {
+        g_config.Exceptions.swap(fromDisk);
+        g_config.SavedExceptions = std::move(external);
+    }
     SendMessage(g_tabs[0].Tab, WM_LOG_RANGES, 0, 0);
     if (missing && parent) MessageBox(parent, IDS_NEEDUPDATETEXT, IDS_NEEDUPDATE, MB_ICONWARNING|MB_OK);
 }
 }
 
 // A modal progress dialog can dispatch another list change while the cache is being built.
-void LoadLists(HWND parent, bool requireSuccess) {
+static void ReloadLists(HWND parent, bool requireSuccess, const exception_file::Rows *edited) {
     static std::mutex state;
     static bool loading = false, requested = false;
     std::unique_lock<std::mutex> lock(state);
@@ -239,7 +256,7 @@ void LoadLists(HWND parent, bool requireSuccess) {
     do {
         requested = false;
         lock.unlock();
-        try { ApplyCurrentLists(parent); }
+        try { ApplyCurrentLists(parent, edited); }
         catch (const std::exception &ex) {
             lock.lock();
             loading = false;
@@ -257,28 +274,51 @@ void LoadLists(HWND parent, bool requireSuccess) {
     loading = false;
 }
 
+void LoadLists(HWND parent, bool requireSuccess) {
+    ReloadLists(parent, requireSuccess, nullptr);
+}
+
 std::shared_ptr<const rules::Index> ActiveRules() {
     if (g_viewer) return g_viewer->index;
     return g_filter ? g_filter->currentPolicy() : nullptr;
 }
 
-void SaveRuleException(HWND owner, const rules::Exception &ex, bool remove) {
-    auto previous = g_config.Exceptions;
-    auto it = std::find_if(g_config.Exceptions.begin(), g_config.Exceptions.end(), [&](const rules::Exception &item) {
-        return item.target == ex.target && item.range.first == ex.range.first && item.range.last == ex.range.last &&
-               item.direction == ex.direction;
-    });
-    if (remove && it != g_config.Exceptions.end()) g_config.Exceptions.erase(it);
-    else if (!remove && it == g_config.Exceptions.end()) g_config.Exceptions.push_back(ex);
-    else return;
-    try { g_config.Save(); }
-    catch (...) { g_config.Exceptions.swap(previous); throw; }
-    try { LoadLists(owner, true); }
-    catch (...) {
-        g_config.Exceptions.swap(previous);
-        g_config.Save();
+void ReplaceRuleExceptions(HWND owner, exception_file::Rows rows, bool saveToDisk) {
+    static std::mutex writer;
+    std::unique_lock<std::mutex> guard(writer, std::try_to_lock);
+    if (!guard.owns_lock()) throw std::runtime_error("Another change to the allow and exclusion list is in progress.");
+    const auto previous = ActiveRules();
+    const bool changed = rows != g_config.Exceptions;
+    const auto apply = [&] {
+        if (changed && previous) ReloadLists(owner, true, &rows);
+    };
+    try {
+        if (saveToDisk) {
+            auto snapshot = std::make_shared<const exception_file::Rows>(rows);
+            exception_file::Write(path::base_dir().file_str(), g_config.SavedExceptions, rows, apply);
+            g_config.SavedExceptions = std::move(snapshot);
+        } else apply();
+    } catch (...) {
+        // A failure after publication (including a failed file replacement) must restore the previous policy.
+        if (previous && ActiveRules() != previous) {
+            if (g_viewer) g_viewer->index = previous;
+            else {
+                g_filter->setpolicy(previous);
+                SendMessage(g_tabs[0].Tab, WM_LOG_RANGES, 0, 0);
+            }
+        }
         throw;
     }
+    g_config.Exceptions.swap(rows);
+}
+
+void SaveRuleException(HWND owner, const rules::Exception &ex, bool remove) {
+    auto rows = g_config.Exceptions;
+    auto found = std::find(rows.begin(), rows.end(), ex);
+    if (remove && found != rows.end()) rows.erase(std::remove(found, rows.end(), ex), rows.end());
+    else if (!remove && found == rows.end()) rows.push_back(ex);
+    else return;
+    ReplaceRuleExceptions(owner, std::move(rows), !IsViewerMode());
 }
 
 path DynamicList::LegacyFile() const {

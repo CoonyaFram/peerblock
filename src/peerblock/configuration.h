@@ -30,7 +30,7 @@
 #include "tstring.h"
 #include "pathx.hpp"
 
-#include "rule_index.h"
+#include "exception_file.h"
 
 tstring NewListKey();
 
@@ -186,7 +186,8 @@ struct Configuration {
 	int ListEditorColumns[3];
 	int ListManagerColumns[4];
 	int UpdateColumns[3];
-	std::vector<rules::Exception> Exceptions;
+	exception_file::Rows Exceptions;
+    exception_file::Snapshot SavedExceptions;
 	std::vector<StaticList> StaticLists;
 	std::vector<DynamicList> DynamicLists;
 	PortSet PortSet;

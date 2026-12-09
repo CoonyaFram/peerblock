@@ -16,7 +16,7 @@ void UpdateStatus(HWND hwnd, const wchar_t *message = nullptr) {
         SetDlgItemTextW(hwnd, IDC_VIEWER_STATUS, ui::Text(message));
         return;
     }
-    const size_t lists = g_config.StaticLists.size() + g_config.DynamicLists.size();
+    const size_t lists = g_config.StaticLists.size() + g_config.DynamicLists.size() + (g_config.Exceptions.empty() ? 0 : 1);
     std::wstring status;
     if (!lists) status = ui::Text(L"No lists yet. Open the example or add a local file in List manager.");
     else {
@@ -51,10 +51,10 @@ void OpenHistory(HWND hwnd) {
 }
 
 void ShowExample(HWND hwnd) {
-    struct Sample { const wchar_t *file, *name; unsigned direction; };
+    struct Sample { const wchar_t *file, *name, *key; unsigned direction; };
     const Sample samples[] = {
-        {L"examples\\example-network.netset", L"Example network", rules::Both},
-        {L"examples\\example-hosts.p2p", L"Example inbound hosts", rules::Inbound}
+        {L"examples\\example-network.netset", L"Example network", L"@example-network", rules::Both},
+        {L"examples\\example-hosts.p2p", L"Example inbound hosts", L"@example-hosts", rules::Inbound}
     };
     for (const auto &sample : samples) {
         if (!path::exists(path::base_dir()/sample.file))
@@ -65,6 +65,8 @@ void ShowExample(HWND hwnd) {
         if (std::none_of(lists.begin(), lists.end(), [&](const StaticList &l) { return l.File == sample.file; })) {
             StaticList list;
             list.File = sample.file;
+            list.Key = sample.key;
+            g_viewer->savedSourceKeys.insert(list.Key);
             list.Description = ui::Text(sample.name);
             list.Direction = sample.direction;
             lists.push_back(std::move(list));

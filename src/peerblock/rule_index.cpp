@@ -95,15 +95,17 @@ struct Change {
 void Index::Build() {
     exclusions.clear();
     exclusions.resize(sources.size());
-    for (unsigned s = 0; s < sources.size(); ++s) {
-        if (sources[s].kind != Kind::Block && sources[s].kind != Kind::TemporaryBlock) continue;
-        for (const auto &ex : exceptions) {
-            if (ex.target.empty() || ex.target != sources[s].key) continue;
+    std::unordered_multimap<wstring, unsigned> blockSources;
+    for (unsigned s = 0; s < sources.size(); ++s)
+        if (sources[s].kind == Kind::Block || sources[s].kind == Kind::TemporaryBlock) blockSources.emplace(sources[s].key, s);
+    for (const auto &ex : exceptions) {
+        if (ex.target.empty()) continue;
+        const auto match = blockSources.equal_range(ex.target);
+        for (auto it = match.first; it != match.second; ++it)
             for (unsigned d = 0; d < 2; ++d)
-                if (ex.direction & (1u << d)) exclusions[s][d].push_back(ex.range);
-        }
-        for (auto &v : exclusions[s]) Union(v);
+                if (ex.direction & (1u << d)) exclusions[it->second][d].push_back(ex.range);
     }
+    for (auto &source : exclusions) for (auto &spans : source) Union(spans);
     std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
         if (Before(a.range, b.range)) return true;
         if (Before(b.range, a.range)) return false;

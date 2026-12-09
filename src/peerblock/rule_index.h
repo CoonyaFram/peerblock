@@ -15,6 +15,9 @@ struct Exception {
     Span range;
     unsigned direction;
 };
+inline bool operator==(const Exception &a, const Exception &b) {
+    return a.target == b.target && a.range.first == b.range.first && a.range.last == b.range.last && a.direction == b.direction;
+}
 struct Source {
     std::wstring key, name;
     Kind kind;
