@@ -30,16 +30,8 @@ static bool finishedloading = false;
 
 static TCHAR* GetPortTypeString(PortType type)
 {
-	TCHAR* ret;
-
-	if (type == Destination)
-		ret = _T("Outgoing");
-	else if (type == Source)
-		ret = _T("Incoming");
-	else
-		ret = _T("Both");
-
-	return ret;
+	const auto text = ui::Text(type == Destination ? L"Outgoing" : type == Source ? L"Incoming" : L"Both");
+	return const_cast<TCHAR*>(text);
 }
 
 // Saves and merges ports
@@ -106,7 +98,7 @@ static void EditPorts_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify
 			}
 		} break;
 		case IDC_REMOVE:
-			if (MessageBox(hwnd, _T("Are you sure you want to delete the selected profiles?"), _T("Delete profiles"), MB_YESNO) == IDYES) {
+			if (MessageBox(hwnd, ui::Text(L"Are you sure you want to delete the selected profiles?"), ui::Text(L"Delete profiles"), MB_YESNO) == IDYES) {
 				HWND list = GetDlgItem(hwnd, IDC_PORTS);
 
 				stack<int> items;
@@ -191,11 +183,11 @@ static BOOL EditPorts_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	lvc.fmt = LVCFMT_LEFT;
 	lvc.cx = 300;
 	lvc.iSubItem = 0;
-	lvc.pszText = _T("Name");
+	lvc.pszText = const_cast<TCHAR*>(ui::Text(L"Name"));
 
 	ListView_InsertColumn(list, 0, &lvc);
 
-	lvc.pszText = _T("Allow from");
+	lvc.pszText = const_cast<TCHAR*>(ui::Text(L"Allow from"));
 	lvc.cx = 100;
 
 	ListView_InsertColumn(list, 1, &lvc);
@@ -271,6 +263,7 @@ static INT_PTR EditPorts_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh) {
 
 INT_PTR CALLBACK EditPorts_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try
 	{
 		switch(msg)
@@ -279,6 +272,16 @@ INT_PTR CALLBACK EditPorts_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
 			HANDLE_MSG(hwnd, WM_INITDIALOG, EditPorts_OnInitDialog);
 			HANDLE_MSG(hwnd, WM_NOTIFY, EditPorts_OnNotify);
 			HANDLE_MSG(hwnd, WM_SIZE, EditPorts_OnSize);
+            case ui::LanguageChanged: {
+                HWND list = GetDlgItem(hwnd, IDC_PORTS);
+                ui::SetColumns(list, {ui::Text(L"Name"), ui::Text(L"Allow from")});
+                int row = 0;
+                for (const auto &profile : g_config.PortSet.Profiles) {
+                    ListView_SetItemText(list, row, 1, GetPortTypeString(profile.Type));
+                    ++row;
+                }
+                return TRUE;
+            }
 			case WM_PORTSETTINGSCHANGE:
 				CheckDlgButton(hwnd, IDC_HTTPPORT, g_config.PortSet.AllowHttp);
 				return 1;

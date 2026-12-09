@@ -22,6 +22,7 @@
 
 #include "loadingproc.h"
 #include "resource.h"
+#include "ui_language.h"
 #include <commctrl.h>
 #include <atomic>
 #include <cstdint>
@@ -69,6 +70,7 @@ struct LoadingJob {
 }
 
 INT_PTR CALLBACK Loading_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
     switch (msg) {
     case WM_INITDIALOG: {
         auto &data = *reinterpret_cast<LoadingData*>(lParam);

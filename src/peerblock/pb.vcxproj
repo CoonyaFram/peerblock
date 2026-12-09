@@ -313,6 +313,10 @@
     <ClCompile Include="historyproc.cpp" />
     <ClCompile Include="listproc.cpp" />
     <ClCompile Include="lists.cpp" />
+    <ClCompile Include="ui_language.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
     <ClCompile Include="viewer.cpp" />
     <ClCompile Include="rule_browser.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="rule_index.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
@@ -398,6 +402,7 @@
     <ClInclude Include="portprofileproc.h" />
     <ClInclude Include="preseturls.h" />
     <ClInclude Include="prevrel.h" />
+    <ClInclude Include="ui_language.h" />
     <ClInclude Include="viewer.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="settingsproc.h" />

@@ -56,6 +56,7 @@ IDD_MAIN DIALOGEX 0, 0, 358, 225
 STYLE DS_SETFONT | DS_FIXEDSYS | DS_CENTER | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_POPUP | WS_CLIPCHILDREN | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME
 EXSTYLE WS_EX_APPWINDOW
 CAPTION "PeerBlock"
+MENU IDR_LANGUAGE_MENU
 FONT 8, "MS Shell Dlg", 400, 0, 0x1
 BEGIN
     CONTROL         "",IDC_TABS,"SysTabControl32",0x0,7,7,344,211
@@ -261,6 +262,7 @@ END
 IDD_VIEWER DIALOGEX 0, 0, 318, 162
 STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "PeerBlock Viewer - Filtering inactive"
+MENU IDR_LANGUAGE_MENU
 FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "Filtering is inactive in this viewer. No live traffic is monitored or blocked here.",IDC_VIEWER_NOTICE,10,9,298,22
@@ -1116,6 +1118,9 @@ will help fund continued development of PeerBlock itself, additional lists, and 
 END
 
 #endif    // English (United States) resources
+
+#pragma code_page(65001)
+#include "lang/ja.rc2"
 /////////////////////////////////////////////////////////////////////////////
 
 

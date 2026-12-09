@@ -267,6 +267,7 @@ static void Main_OnClose(HWND hwnd) {
 
 static void Main_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 {
+    if (ui::ChooseLanguage(hwnd, id)) return;
 	switch(id)
 	{
 		case ID_TRAY_PEERBLOCK:
@@ -464,6 +465,7 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 {
 	g_main=hwnd;
     int &initError = *reinterpret_cast<int*>(lParam);
+    ui::CheckLanguageMenu(hwnd);
 
 	TRACEI("[mainproc] [Main_OnInitDialog]  > Entering routine.");
 
@@ -946,6 +948,7 @@ static void Main_OnTray(HWND hwnd, UINT id, UINT eventMsg)
 		GetCursorPos(&pt);
 
 		HMENU menu=LoadMenu(GetModuleHandle(NULL), MAKEINTRESOURCE(IDR_TRAYMENU));
+		ui::TranslateMenu(menu);
 		HMENU submenu=GetSubMenu(menu, 0);
 
 		CheckMenuItem(submenu, ID_TRAY_PEERBLOCK, MF_BYCOMMAND|(g_config.WindowHidden?MF_UNCHECKED:MF_CHECKED));
@@ -1062,6 +1065,7 @@ static void Main_OnVisible(HWND hwnd, BOOL visible)
 
 
 INT_PTR CALLBACK Main_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 
 	//TCHAR chBuf[128];
 	//if (msg != 289)
@@ -1083,6 +1087,17 @@ INT_PTR CALLBACK Main_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 			HANDLE_MSG(hwnd, WM_NOTIFY, Main_OnNotify);
 			HANDLE_MSG(hwnd, WM_SIZE, Main_OnSize);
 			HANDLE_MSG(hwnd, WM_TIMER, Main_OnTimer);
+            case ui::LanguageChanged: {
+                HWND tabs = GetDlgItem(hwnd, IDC_TABS);
+                for (size_t i = 0; i < g_tabcount; ++i) {
+                    auto title = LoadString(g_tabs[i].Title);
+                    TCITEM item{};
+                    item.mask = TCIF_TEXT;
+                    item.pszText = &title[0];
+                    TabCtrl_SetItem(tabs, i, &item);
+                }
+                return TRUE;
+            }
 			case WM_PB_TRAY:
 				Main_OnTray(hwnd, (UINT)wParam, (UINT)lParam);
 				return 1;

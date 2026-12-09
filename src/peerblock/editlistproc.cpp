@@ -62,7 +62,8 @@ static void EditList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 			OPENFILENAME ofn={0};
 			ofn.lStructSize=sizeof(ofn);
 			ofn.hwndOwner=hwnd;
-			ofn.lpstrFilter=_T("IPv4 lists and archives\0*.p2p;*.p2b;*.txt;*.dat;*.ipset;*.netset;*.cidr;*.gz;*.zip;*.7z\0")_T("All Files (*.*)\0*.*\0");
+			const auto fileTypes = ui::FileTypes(_T("IPv4 lists and archives\0*.p2p;*.p2b;*.txt;*.dat;*.ipset;*.netset;*.cidr;*.gz;*.zip;*.7z\0")_T("All Files (*.*)\0*.*\0"));
+			ofn.lpstrFilter = fileTypes.c_str();
 			ofn.lpstrFile=file;
 			ofn.nMaxFile=MAX_PATH;
 			ofn.Flags=OFN_PATHMUSTEXIST|OFN_FILEMUSTEXIST;
@@ -198,6 +199,7 @@ static BOOL EditList_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam) {
 }
 
 INT_PTR CALLBACK EditList_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		switch(msg) {
 			HANDLE_MSG(hwnd, WM_COMMAND, EditList_OnCommand);

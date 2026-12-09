@@ -13,11 +13,12 @@ constexpr UINT LoadViewer = WM_APP + 80;
 void UpdateStatus(HWND hwnd) {
     const size_t lists = g_config.StaticLists.size() + g_config.DynamicLists.size();
     std::wstring status;
-    if (!lists) status = L"No lists yet. Open the example or add a local file in List manager.";
+    if (!lists) status = ui::Text(L"No lists yet. Open the example or add a local file in List manager.");
     else {
-        status = std::to_wstring(lists) + L" lists, " + std::to_wstring(g_viewer->index->entries.size()) + L" entries.";
+        status = ui::Format(L"%1% lists, %2% entries.", {std::to_wstring(lists), std::to_wstring(g_viewer->index->entries.size())});
         if (g_viewer->unavailable)
-            status += L" Unavailable: " + std::to_wstring(g_viewer->unavailable) + L". " + g_viewer->firstError;
+            status += ui::Format(L" Unavailable: %1%. %2% (%3%)", {std::to_wstring(g_viewer->unavailable),
+                                g_viewer->unavailableSource, ui::Diagnostic(g_viewer->firstError)});
     }
     SetDlgItemTextW(hwnd, IDC_VIEWER_STATUS, status.c_str());
 }
@@ -25,7 +26,7 @@ void UpdateStatus(HWND hwnd) {
 void OpenHistory(HWND hwnd) {
     const path file = path::base_dir()/L"history.db";
     if (!path::exists(file)) {
-        SetDlgItemTextW(hwnd, IDC_VIEWER_STATUS, L"No saved history in this folder. Try an example block to inspect matching lists.");
+        SetDlgItemTextW(hwnd, IDC_VIEWER_STATUS, ui::Text(L"No saved history in this folder. Try an example block to inspect matching lists."));
         return;
     }
     try {
@@ -36,9 +37,10 @@ void OpenHistory(HWND hwnd) {
         if (DialogBoxW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_HISTORY), hwnd, History_DlgProc) == -1)
             throw std::runtime_error("Cannot open the saved history window");
     } catch (const std::exception &error) {
-        std::wstring message = L"Could not read saved history. If the file is in use, open View History in the running filtering session.\n\n";
-        message += UTF8_TSTRING(error.what());
-        MessageBoxW(hwnd, message.c_str(), L"Saved history unavailable", MB_OK | MB_ICONINFORMATION);
+        std::wstring message = ui::Text(L"Could not read saved history. If the file is in use, open View History in the running filtering session.");
+        message += L"\n\n";
+        message += ui::Diagnostic(error.what());
+        MessageBoxW(hwnd, message.c_str(), ui::Text(L"Saved history unavailable"), MB_OK | MB_ICONINFORMATION);
     }
     g_con.close();
 }
@@ -58,7 +60,7 @@ void ShowExample(HWND hwnd) {
         if (std::none_of(lists.begin(), lists.end(), [&](const StaticList &l) { return l.File == sample.file; })) {
             StaticList list;
             list.File = sample.file;
-            list.Description = sample.name;
+            list.Description = ui::Text(sample.name);
             list.Direction = sample.direction;
             lists.push_back(std::move(list));
         }
@@ -67,17 +69,26 @@ void ShowExample(HWND hwnd) {
     UpdateStatus(hwnd);
     const auto event = ActiveRules()->Explain(0xc0000207, rules::Inbound); // TEST-NET-1, no connection is made.
     if (event.hits.empty()) {
-        SetDlgItemTextW(hwnd, IDC_VIEWER_STATUS, L"The current session allows the example inbound IP 192.0.2.7. Inspect its directions and exceptions in Browse all entries.");
+        SetDlgItemTextW(hwnd, IDC_VIEWER_STATUS, ui::Text(L"The current session allows the example inbound IP 192.0.2.7. Inspect its directions and exceptions in Browse all entries."));
         return;
     }
     ShowRuleBrowser(hwnd, &event, GetModuleHandleW(nullptr), {}, true);
 }
 
 INT_PTR CALLBACK ViewerDialog(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
     try {
         if (msg == WM_INITDIALOG) {
-            if (lParam) SetDlgItemTextW(hwnd, IDC_VIEWER_NOTICE,
-                L"Filtering is inactive. The driver is not registered. This viewer does not monitor or block traffic.");
+            ui::CheckLanguageMenu(hwnd);
+            SetWindowLongPtrW(hwnd, DWLP_USER, lParam);
+        }
+        if (msg == WM_INITDIALOG || msg == ui::LanguageChanged) {
+            if (GetWindowLongPtrW(hwnd, DWLP_USER)) SetDlgItemTextW(hwnd, IDC_VIEWER_NOTICE,
+                ui::Text(L"Filtering is inactive. The driver is not registered. This viewer does not monitor or block traffic."));
+            if (msg == ui::LanguageChanged) {
+                if (g_viewer->index) UpdateStatus(hwnd);
+                return TRUE;
+            }
             SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(
                 LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDI_DISABLED))));
             PostMessageW(hwnd, LoadViewer, 0, 0);
@@ -93,10 +104,11 @@ INT_PTR CALLBACK ViewerDialog(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             LoadLists(hwnd, true);
             UpdateStatus(hwnd);
             if (!loaded && path::exists(path::base_dir()/L"peerblock.conf"))
-                SetDlgItemTextW(hwnd, IDC_VIEWER_STATUS, L"Could not read the saved configuration. You can still open the example or add local lists.");
+                SetDlgItemTextW(hwnd, IDC_VIEWER_STATUS, ui::Text(L"Could not read the saved configuration. You can still open the example or add local lists."));
             return TRUE;
         }
         if (msg != WM_COMMAND) return FALSE;
+        if (ui::ChooseLanguage(hwnd, LOWORD(wParam))) return TRUE;
         switch (LOWORD(wParam)) {
         case IDC_VIEWER_LISTS: {
             g_viewer->browseSource.clear();
@@ -123,7 +135,7 @@ INT_PTR CALLBACK ViewerDialog(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         }
         return TRUE;
     } catch (const std::exception &error) {
-        MessageBoxW(hwnd, UTF8_TSTRING(error.what()).c_str(), L"PeerBlock Viewer", MB_ICONWARNING | MB_OK);
+        MessageBoxW(hwnd, ui::Diagnostic(error.what()).c_str(), ui::Text(L"PeerBlock Viewer"), MB_ICONWARNING | MB_OK);
         return TRUE;
     }
 }

@@ -120,19 +120,19 @@ static void Lists_OnClose(HWND hwnd)
 //
 static tstring ListTypeText(const List &item) {
     tstring text = LoadString(item.Type == List::Allow ? IDS_ALLOW : IDS_BLOCK);
-    return text + (item.Direction == rules::Inbound ? L" / Inbound" : item.Direction == rules::Outbound ? L" / Outbound" : L" / Both");
+    return text + L" / " + ui::Text(item.Direction == rules::Inbound ? L"Inbound" : item.Direction == rules::Outbound ? L"Outbound" : L"Both");
 }
 static tstring UpdateState(const List &item) {
     const auto *feed = dynamic_cast<const DynamicList*>(&item);
-    if (!feed) return L"Local file";
+    if (!feed) return ui::Text(L"Local file");
     bool cached = path::exists(feed->File());
-    if (feed->FailedUpdate) return cached ? L"Update failed; using saved list" : L"Update failed; no saved list";
-    if (!cached) return IsViewerMode() ? L"No cached download" : L"Awaiting download";
+    if (feed->FailedUpdate) return cached ? ui::Text(L"Update failed; using saved list") : ui::Text(L"Update failed; no saved list");
+    if (!cached) return IsViewerMode() ? ui::Text(L"No cached download") : ui::Text(L"Awaiting download");
     tm checked{};
     wchar_t time[48]{};
     if (feed->LastUpdate && localtime_s(&checked, &feed->LastUpdate) == 0 &&
-        wcsftime(time, 48, L"%Y-%m-%d %H:%M", &checked)) return tstring(L"Checked ") + time;
-    return L"Saved list";
+        wcsftime(time, 48, L"%Y-%m-%d %H:%M", &checked)) return ui::Format(L"Checked %1%", {time});
+    return ui::Text(L"Saved list");
 }
 
 static void InsertItem(HWND list, int index, List *plist)
@@ -262,7 +262,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
                 g_deflists.emplace_back();
                 item = &g_deflists.back();
                 item->Url = d.url;
-                item->Description = d.name;
+                item->Description = ui::Text(d.name);
             }
             if (item) item->Enabled = enabled;
             DisplayDefault(hwnd, d, enabled);
@@ -304,7 +304,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
                     if (!item) {
                         g_deflists.push_back(*static_cast<DynamicList*>(l));
                         item = &g_deflists.back();
-                        if (item->Description.empty()) item->Description = d->name;
+                        if (item->Description.empty()) item->Description = ui::Text(d->name);
                         SendDlgItemMessageW(hwnd, d->direction, CB_SETCURSEL, item->Direction-1, 0);
                     }
                     item->Enabled = true;
@@ -468,7 +468,8 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 				ofn.lStructSize=sizeof(ofn);
 				ofn.hwndOwner=hwnd;
 				ofn.lpstrFile=file;
-				ofn.lpstrFilter=_T("PeerBlock Text Lists (*.p2p)\0*.p2p\0PeerBlock Binary Lists (*.p2b)\0*.p2b\0");
+				const auto fileTypes = ui::FileTypes(_T("PeerBlock Text Lists (*.p2p)\0*.p2p\0PeerBlock Binary Lists (*.p2b)\0*.p2b\0"));
+				ofn.lpstrFilter = fileTypes.c_str();
 				ofn.lpstrDefExt=_T("p2p");
 				ofn.nMaxFile=MAX_PATH;
 				ofn.Flags=OFN_HIDEREADONLY|OFN_PATHMUSTEXIST;
@@ -512,7 +513,9 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 				ofn.hwndOwner=hwnd;
 				ofn.lpstrFile=file;
 
-				ofn.lpstrFilter=_T("PeerBlock Text Lists (*.p2p)\0*.p2p\0PeerBlock Binary Lists (*.p2b)\0*.p2b\0");
+				const auto fileTypes = ui::FileTypes(_T("PeerBlock Text Lists (*.p2p)\0*.p2p\0PeerBlock Binary Lists (*.p2b)\0*.p2b\0"));
+
+				ofn.lpstrFilter = fileTypes.c_str();
 				ofn.lpstrDefExt=_T("p2p");
 
 				ofn.nMaxFile=MAX_PATH;
@@ -550,7 +553,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 					lvi.lParam=(LPARAM)sl;
 					lvi.pszText=(LPTSTR)fs.c_str();
 					ListView_SetItem(list, &lvi);
-                    ListView_SetItemText(list, lvi.iItem, 3, const_cast<wchar_t*>(L"Local file"));
+                    ListView_SetItemText(list, lvi.iItem, 3, const_cast<wchar_t*>(ui::Text(L"Local file")));
 
 					g_ret|=LISTS_NEEDRELOAD;
 				}
@@ -676,7 +679,7 @@ static BOOL Lists_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	g_hListsDlg = hwnd;
     g_ret = 0;
     if (g_viewer) {
-        SetWindowTextW(hwnd, L"List Manager - Viewer session");
+        SetWindowTextW(hwnd, ui::Text(L"List Manager - Viewer session"));
         EnableWindow(GetDlgItem(hwnd, IDC_CREATE), FALSE);
     }
 
@@ -779,6 +782,7 @@ static INT_PTR Lists_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 				NMITEMACTIVATE *nmia=(NMITEMACTIVATE*)nmh;
 
 				HMENU menu=LoadMenu(GetModuleHandle(NULL), MAKEINTRESOURCE(IDR_LISTSCONTEXT));
+				ui::TranslateMenu(menu);
 				HMENU context=GetSubMenu(menu, 0);
                 if (g_viewer) EnableMenuItem(context, ID_CONTEXT_EXPORTTO, MF_BYCOMMAND | MF_GRAYED);
 
@@ -905,6 +909,7 @@ static void Lists_OnSize(HWND hwnd, UINT state, int cx, int cy)
 //
 INT_PTR CALLBACK Lists_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try
 	{
 		switch(msg)

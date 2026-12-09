@@ -1382,6 +1382,7 @@ static void UpdateLists_OnTimer(HWND hwnd, UINT id)
 
 
 static INT_PTR CALLBACK UpdateLists_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		switch(msg) {
 			HANDLE_MSG(hwnd, WM_CLOSE, UpdateLists_OnClose);
@@ -1391,6 +1392,9 @@ static INT_PTR CALLBACK UpdateLists_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, 
 			HANDLE_MSG(hwnd, WM_INITDIALOG, UpdateLists_OnInitDialog);
 			HANDLE_MSG(hwnd, WM_SIZE, UpdateLists_OnSize);
 			HANDLE_MSG(hwnd, WM_TIMER, UpdateLists_OnTimer);
+            case ui::LanguageChanged:
+                ui::SetColumns(GetDlgItem(hwnd, IDC_LIST), {LoadString(IDS_DESCRIPTION), LoadString(IDS_TASK), LoadString(IDS_STATUS)});
+                return TRUE;
 			case WM_UPDATE_DONE:
                 UpdateLists_OnDone(hwnd);
                 return TRUE;

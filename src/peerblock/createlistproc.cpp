@@ -46,7 +46,8 @@ static void CreateList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotif
 			OPENFILENAME ofn={0};
 			ofn.lStructSize=sizeof(ofn);
 			ofn.hwndOwner=hwnd;
-			ofn.lpstrFilter=_T("PeerBlock Lists (*.p2p)\0*.p2p\0");
+			const auto fileTypes = ui::FileTypes(_T("PeerBlock Lists (*.p2p)\0*.p2p\0"));
+			ofn.lpstrFilter = fileTypes.c_str();
 			ofn.lpstrFile=file;
 			ofn.nMaxFile=MAX_PATH;
 			ofn.Flags=OFN_HIDEREADONLY|OFN_PATHMUSTEXIST;
@@ -89,6 +90,7 @@ static BOOL CreateList_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam) {
 }
 
 INT_PTR CALLBACK CreateList_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		switch(msg) {
 			HANDLE_MSG(hwnd, WM_COMMAND, CreateList_OnCommand);

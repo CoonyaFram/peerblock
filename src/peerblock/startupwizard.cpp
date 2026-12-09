@@ -28,6 +28,7 @@ static HFONT g_font;
 static bool g_p2p=true, g_ads=false, g_spy=false, g_gov=false, g_edu=false, g_custom=false;
 
 static INT_PTR CALLBACK First_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	switch(msg) {
 		case WM_INITDIALOG:
 			SendDlgItemMessage(hwnd, IDC_TITLE, WM_SETFONT, (WPARAM)g_font, TRUE);
@@ -46,6 +47,7 @@ static INT_PTR CALLBACK First_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 }
 
 static INT_PTR CALLBACK PickLists_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	switch(msg) {
 		case WM_INITDIALOG: {
 			if(g_p2p) CheckDlgButton(hwnd, IDC_P2P, BST_CHECKED);
@@ -100,6 +102,7 @@ static INT_PTR CALLBACK PickLists_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LP
 }
 
 static INT_PTR CALLBACK Updates_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	switch(msg) {
 		case WM_INITDIALOG: {
 			int radio;
@@ -180,6 +183,7 @@ static INT_PTR CALLBACK Updates_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 }
 
 static INT_PTR CALLBACK Last_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	switch(msg) {
 		case WM_INITDIALOG: {
 			SendDlgItemMessage(hwnd, IDC_TITLE, WM_SETFONT, (WPARAM)g_font, TRUE);
@@ -221,13 +225,20 @@ static HFONT MakeFont(LPCTSTR name, int size, bool bold) {
 void DisplayStartupWizard(HWND parent) {
 	g_font=MakeFont(_T("Verdana Bold"), 12, true);
 
+    const auto wizardTitle = LoadString(IDS_STARTUPWIZ);
+    const auto listsTitle = LoadString(IDS_SELECTLISTS);
+    const auto listsSubtitle = LoadString(IDS_SELECTLISTSSUB);
+    const auto customTitle = LoadString(IDS_CUSTOMIZELISTS);
+    const auto customSubtitle = LoadString(IDS_CUSTOMIZELISTSSUB);
+    const auto updatesTitle = LoadString(IDS_AUTOUPDATES);
+    const auto updatesSubtitle = LoadString(IDS_AUTOUPDATESSUB);
 	PROPSHEETPAGE psp[5]={0};
 	HPROPSHEETPAGE hpsp[5]={0};
 
 	psp[0].dwSize=sizeof(PROPSHEETPAGE);
 	psp[0].dwFlags=PSP_DEFAULT|PSP_USETITLE|PSP_HIDEHEADER;
 	psp[0].hInstance=GetModuleHandle(NULL);
-	psp[0].pszTitle=MAKEINTRESOURCE(IDS_STARTUPWIZ);
+	psp[0].pszTitle=wizardTitle.c_str();
 	psp[0].pszTemplate=MAKEINTRESOURCE(IDD_STARTUP_FIRST);
 	psp[0].pfnDlgProc=First_DlgProc;
 	hpsp[0]=CreatePropertySheetPage(&psp[0]);
@@ -235,9 +246,9 @@ void DisplayStartupWizard(HWND parent) {
 	psp[1].dwSize=sizeof(PROPSHEETPAGE);
 	psp[1].dwFlags=PSP_DEFAULT|PSP_USETITLE|PSP_USEHEADERTITLE|PSP_USEHEADERSUBTITLE;
 	psp[1].hInstance=GetModuleHandle(NULL);
-	psp[1].pszTitle=MAKEINTRESOURCE(IDS_STARTUPWIZ);
-	psp[1].pszHeaderTitle=MAKEINTRESOURCE(IDS_SELECTLISTS);
-	psp[1].pszHeaderSubTitle=MAKEINTRESOURCE(IDS_SELECTLISTSSUB);
+	psp[1].pszTitle=wizardTitle.c_str();
+	psp[1].pszHeaderTitle=listsTitle.c_str();
+	psp[1].pszHeaderSubTitle=listsSubtitle.c_str();
 	psp[1].pszTemplate=MAKEINTRESOURCE(IDD_STARTUP_LISTS);
 	psp[1].pfnDlgProc=PickLists_DlgProc;
 	hpsp[1]=CreatePropertySheetPage(&psp[1]);
@@ -245,9 +256,9 @@ void DisplayStartupWizard(HWND parent) {
 	psp[2].dwSize=sizeof(PROPSHEETPAGE);
 	psp[2].dwFlags=PSP_DEFAULT|PSP_USETITLE|PSP_USEHEADERTITLE|PSP_USEHEADERSUBTITLE;
 	psp[2].hInstance=GetModuleHandle(NULL);
-	psp[2].pszTitle=MAKEINTRESOURCE(IDS_STARTUPWIZ);
-	psp[2].pszHeaderTitle=MAKEINTRESOURCE(IDS_CUSTOMIZELISTS);
-	psp[2].pszHeaderSubTitle=MAKEINTRESOURCE(IDS_CUSTOMIZELISTSSUB);
+	psp[2].pszTitle=wizardTitle.c_str();
+	psp[2].pszHeaderTitle=customTitle.c_str();
+	psp[2].pszHeaderSubTitle=customSubtitle.c_str();
 	psp[2].pszTemplate=MAKEINTRESOURCE(IDD_LISTS);
 	psp[2].pfnDlgProc=Lists_DlgProc;
 	hpsp[2]=CreatePropertySheetPage(&psp[2]);
@@ -255,9 +266,9 @@ void DisplayStartupWizard(HWND parent) {
 	psp[3].dwSize=sizeof(PROPSHEETPAGE);
 	psp[3].dwFlags=PSP_DEFAULT|PSP_USETITLE|PSP_USEHEADERTITLE|PSP_USEHEADERSUBTITLE;
 	psp[3].hInstance=GetModuleHandle(NULL);
-	psp[3].pszTitle=MAKEINTRESOURCE(IDS_STARTUPWIZ);
-	psp[3].pszHeaderTitle=MAKEINTRESOURCE(IDS_AUTOUPDATES);
-	psp[3].pszHeaderSubTitle=MAKEINTRESOURCE(IDS_AUTOUPDATESSUB);
+	psp[3].pszTitle=wizardTitle.c_str();
+	psp[3].pszHeaderTitle=updatesTitle.c_str();
+	psp[3].pszHeaderSubTitle=updatesSubtitle.c_str();
 	psp[3].pszTemplate=MAKEINTRESOURCE(IDD_STARTUP_UPDATES);
 	psp[3].pfnDlgProc=Updates_DlgProc;
 	hpsp[3]=CreatePropertySheetPage(&psp[3]);
@@ -265,7 +276,7 @@ void DisplayStartupWizard(HWND parent) {
 	psp[4].dwSize=sizeof(PROPSHEETPAGE);
 	psp[4].dwFlags=PSP_DEFAULT|PSP_USETITLE|PSP_HIDEHEADER;
 	psp[4].hInstance=GetModuleHandle(NULL);
-	psp[4].pszTitle=MAKEINTRESOURCE(IDS_STARTUPWIZ);
+	psp[4].pszTitle=wizardTitle.c_str();
 	psp[4].pszTemplate=MAKEINTRESOURCE(IDD_STARTUP_LAST);
 	psp[4].pfnDlgProc=Last_DlgProc;
 	hpsp[4]=CreatePropertySheetPage(&psp[4]);

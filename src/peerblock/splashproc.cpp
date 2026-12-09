@@ -78,6 +78,7 @@ static void Splash_OnTimer(HWND hwnd, UINT id) {
 }
 
 INT_PTR CALLBACK Splash_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		switch(msg) {
 			HANDLE_MSG(hwnd, WM_DESTROY, Splash_OnDestroy);

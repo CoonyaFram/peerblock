@@ -39,8 +39,14 @@ static void SettingsProc_OnSize(HWND hwnd, UINT state, int cx, int cy)
 }
 
 INT_PTR CALLBACK SettingsFirst_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		switch(msg) {
+            case ui::LanguageChanged:
+                ui::SetChoices(GetDlgItem(hwnd, IDC_LOGALLOWED), {LoadString(IDS_LOGNONE), LoadString(IDS_LOGALLOWED),
+                    LoadString(IDS_LOGBLOCKED), LoadString(IDS_LOGBOTH)});
+                ui::SetChoices(GetDlgItem(hwnd, IDC_CLEANUP), {LoadString(IDS_DONOTHING), LoadString(IDS_REMOVE), LoadString(IDS_ARCHIVEREMOVE)});
+                return TRUE;
 			case WM_COMMAND:
 				switch(LOWORD(wParam)) {
 					case IDC_LOGSIZE:
@@ -267,8 +273,12 @@ INT_PTR CALLBACK SettingsFirst_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 }
 
 INT_PTR CALLBACK SettingsSecond_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		switch(msg) {
+            case ui::LanguageChanged:
+                ui::SetChoices(GetDlgItem(hwnd, IDC_NOTIFYON), {LoadString(IDS_HTTPBLOCKS), LoadString(IDS_ALLBLOCKS)});
+                return TRUE;
 			case WM_COMMAND:
 				switch(LOWORD(wParam)) {
 					case IDC_STARTWITHWINDOWS: {

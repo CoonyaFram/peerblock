@@ -210,7 +210,8 @@ static void ExportHistory_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNo
 			OPENFILENAME ofn={0};
 			ofn.lStructSize=sizeof(ofn);
 			ofn.hwndOwner=hwnd;
-			ofn.lpstrFilter=_T("Text Files (*.txt)\0*.txt\0All Files (*.*)\0*.*\0");
+			const auto fileTypes = ui::FileTypes(_T("Text Files (*.txt)\0*.txt\0All Files (*.*)\0*.*\0"));
+			ofn.lpstrFilter = fileTypes.c_str();
 			ofn.lpstrDefExt=_T("txt");
 			ofn.lpstrFile=file;
 			ofn.nMaxFile=MAX_PATH;
@@ -294,6 +295,7 @@ static BOOL ExportHistory_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 }
 
 INT_PTR CALLBACK ExportHistory_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		switch(msg) {
 			HANDLE_MSG(hwnd, WM_COMMAND, ExportHistory_OnCommand);

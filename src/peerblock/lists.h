@@ -25,6 +25,7 @@
 #include <p2p/list.hpp>
 #include <windows.h>
 #include "pathx.hpp"
+#include "ui_language.h"
 
 void LoadLists(HWND parent, bool requireSuccess = false);
 bool LoadList(path file, p2p::list &list);
@@ -35,9 +36,9 @@ extern p2p::list g_tempblock;
 
 inline void InitListDirection(HWND hwnd, unsigned direction, int id = IDC_RULE_DIRECTION) {
     HWND combo = GetDlgItem(hwnd, id);
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Inbound"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Outbound"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Both"));
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(ui::Text(L"Inbound")));
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(ui::Text(L"Outbound")));
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(ui::Text(L"Both")));
     SendMessageW(combo, CB_SETCURSEL, direction - 1, 0);
 }
 inline unsigned ReadListDirection(HWND hwnd, int id = IDC_RULE_DIRECTION) {

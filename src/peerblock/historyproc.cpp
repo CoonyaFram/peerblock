@@ -148,7 +148,7 @@ static LRESULT CALLBACK Tabs_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 							case IPPROTO_UDP: r.protocol=_T("UDP"); break;
 							case IPPROTO_IDP: r.protocol=_T("XNS IDP"); break;
 							case IPPROTO_ND: r.protocol=_T("NetDisk"); break;
-							default: r.protocol=_T("Unknown"); break;
+							default: r.protocol=ui::Text(L"Unknown"); break;
 						}
 
 						r.full=true;
@@ -215,7 +215,7 @@ static LRESULT CALLBACK Tabs_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 							case IPPROTO_UDP: r.protocol=_T("UDP"); break;
 							case IPPROTO_IDP: r.protocol=_T("XNS IDP"); break;
 							case IPPROTO_ND: r.protocol=_T("NetDisk"); break;
-							default: r.protocol=_T("Unknown"); break;
+							default: r.protocol=ui::Text(L"Unknown"); break;
 						}
 
 						r.full=true;
@@ -368,7 +368,7 @@ static BOOL History_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam) {
     g_rowQuery += hasOrigins ? "originid" : "null";
     g_rowQuery += " from t_history,t_names where t_history.ROWID=? and id=nameid";
     if (IsViewerMode()) {
-        SetWindowTextW(hwnd, L"Saved history - Viewer session");
+        SetWindowTextW(hwnd, ui::Text(L"Saved history - Viewer session"));
         HMENU file = GetSubMenu(GetMenu(hwnd), 0);
         EnableMenuItem(file, ID_FILE_CLEARDATABASE, MF_BYCOMMAND | MF_GRAYED);
         EnableMenuItem(file, ID_FILE_EXPORTTO, MF_BYCOMMAND | MF_GRAYED);
@@ -969,7 +969,7 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia)
 		else
 		{
 			TCHAR *pText = text;
-			_tcscpy_s(pText, MAX_SIZE_IP, _T("multiple IPs\0"));
+			_tcscpy_s(pText, MAX_SIZE_IP, ui::Text(L"multiple IPs"));
 		}
 
 		// Create Menu
@@ -1028,6 +1028,7 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia)
 }
 
 INT_PTR CALLBACK History_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		switch(msg) {
 			HANDLE_MSG(hwnd, WM_CLOSE, History_OnClose);

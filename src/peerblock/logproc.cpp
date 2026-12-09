@@ -122,6 +122,21 @@ private:
 	std::queue<Action> dbqueue;
 
 public:
+    void RefreshLanguage() {
+        const auto newAllowed = LoadString(IDS_ALLOWED), newBlocked = LoadString(IDS_BLOCKED);
+        HWND list = log;
+        for (int row = 0, count = ListView_GetItemCount(list); row < count; ++row) {
+            wchar_t previous[64]{};
+            ListView_GetItemText(list, row, 5, previous, 64);
+            if (previous == allowed || previous == blocked) {
+                const auto &action = previous == allowed ? newAllowed : newBlocked;
+                ListView_SetItemText(list, row, 5, const_cast<wchar_t*>(action.c_str()));
+            }
+        }
+        allowed = newAllowed;
+        blocked = newBlocked;
+    }
+
 	LogFilterAction(HWND hwnd, HWND l, bool db=true)
         : stopping(CreateEventW(NULL, TRUE, FALSE, NULL), &CloseHandle)
         , space(CreateSemaphoreW(NULL, capacity, capacity, NULL), &CloseHandle)
@@ -303,7 +318,7 @@ public:
 						case IPPROTO_UDP: lvi.pszText=_T("UDP"); break;
 						case IPPROTO_IDP: lvi.pszText=_T("XNS IDP"); break;
 						case IPPROTO_ND: lvi.pszText=_T("NetDisk"); break;
-						default: lvi.pszText=_T("Unknown"); break;
+						default: lvi.pszText=const_cast<TCHAR*>(ui::Text(L"Unknown")); break;
 					}
 					ListView_SetItem(log, &lvi);
 
@@ -327,7 +342,7 @@ public:
 
 						lvi2.mask=LVIF_TEXT;
 						lvi2.iSubItem=1;
-						lvi2.pszText=_T("Stopped displaying allowed packets, for performance reasons.  Re-enable by selecting 'Show allowed connections' option to override.");
+						lvi2.pszText=const_cast<TCHAR*>(ui::Text(L"Stopped displaying allowed packets, for performance reasons.  Re-enable by selecting 'Show allowed connections' option to override."));
 						ListView_SetItem(log, &lvi2);
 					}
 				}
@@ -1293,7 +1308,7 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia, LVITEM
 		else
 		{
 			TCHAR *pText = text;
-			_tcscpy_s(pText, MAX_SIZE_IP, _T("multiple IPs\0"));
+			_tcscpy_s(pText, MAX_SIZE_IP, ui::Text(L"multiple IPs"));
 		}
 
 		// Create Menu
@@ -1347,6 +1362,7 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia, LVITEM
 }
 
 INT_PTR CALLBACK Log_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		TCHAR chBuf[256];
 		_stprintf_s(chBuf, _countof(chBuf), _T("[LogProc] [Log_DlgProc]    processing hwnd:[%p] msg:[%u]"), hwnd, msg);
@@ -1359,6 +1375,12 @@ INT_PTR CALLBACK Log_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 			HANDLE_MSG(hwnd, WM_NOTIFY, Log_OnNotify);
 			HANDLE_MSG(hwnd, WM_SIZE, Log_OnSize);
 			HANDLE_MSG(hwnd, WM_TIMER, Log_OnTimer);
+            case ui::LanguageChanged:
+                ui::SetColumns(GetDlgItem(hwnd, IDC_LIST), {LoadString(IDS_TIME), LoadString(IDS_RANGE), LoadString(IDS_SOURCE),
+                    LoadString(IDS_DESTINATION), LoadString(IDS_PROTOCOL), LoadString(IDS_ACTION)});
+                if (g_log) g_log->RefreshLanguage();
+                UpdateStatus(hwnd);
+                return TRUE;
 			case WM_LOG_DELIVER:
 				if (g_log) g_log->Drain();
 				return 1;

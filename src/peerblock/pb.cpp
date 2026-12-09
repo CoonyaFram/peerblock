@@ -145,8 +145,8 @@ static int StartElevatedFilter(int show) {
     launch.nShow = show;
     if (ShellExecuteExW(&launch)) return 0;
     DWORD error = GetLastError();
-    MessageBoxW(nullptr, L"Filtering did not start. Open PeerBlock with --view to browse without administrator access.",
-                L"PeerBlock - Filtering inactive", MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(nullptr, ui::Text(L"Filtering did not start. Open PeerBlock with --view to browse without administrator access."),
+                ui::Text(L"PeerBlock - Filtering inactive"), MB_OK | MB_ICONINFORMATION);
     return static_cast<int>(error);
 }
 
@@ -166,6 +166,7 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE, LPTSTR, int nCmdShow)
 {
 	int exitCode = 0;
 	hPeerBlockInstance = hInstance;
+    ui::InitializeLanguage();
 
     int argc = 0;
     LPWSTR *args = CommandLineToArgvW(GetCommandLineW(), &argc);

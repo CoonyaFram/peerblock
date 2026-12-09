@@ -364,6 +364,7 @@ static BOOL ListUpdateErrorWin_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lP
 }
 
 INT_PTR CALLBACK ListUpdateErrorWin_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		switch(msg) {
 			HANDLE_MSG(hwnd, WM_COMMAND, ListUpdateErrorWin_OnCommand);

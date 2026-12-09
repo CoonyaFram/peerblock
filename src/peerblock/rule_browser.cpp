@@ -3,6 +3,7 @@
 #endif
 #include "rule_browser.h"
 #include "resource.h"
+#include "ui_language.h"
 #include "viewer.h"
 #include <commctrl.h>
 #include <algorithm>
@@ -19,7 +20,7 @@ using std::wstring;
 constexpr UINT ShowSources = 5200, GlobalIP = 5201, FirstSource = 5210;
 constexpr UINT Ready = WM_APP + 71;
 const wchar_t *DirectionName(unsigned dir) {
-    return dir == Inbound ? L"Inbound" : dir == Outbound ? L"Outbound" : L"Both";
+    return ui::Text(dir == Inbound ? L"Inbound" : dir == Outbound ? L"Outbound" : L"Both");
 }
 wstring RangeName(Span range) {
     auto first = FormatIP(range.first);
@@ -31,24 +32,25 @@ bool Permit(HWND owner, const Hit &hit, unsigned ip, unsigned direction, bool wh
         const auto current = ActiveRules();
         if (!current || std::none_of(current->sources.begin(), current->sources.end(), [&](const Source &s) {
                 return s.key == hit.key && (s.kind == Kind::Block || s.kind == Kind::TemporaryBlock); })) {
-            MessageBoxW(owner, L"This source is no longer configured as a block list.", L"PeerBlock", MB_OK);
+            MessageBoxW(owner, ui::Text(L"This source is no longer configured as a block list."), L"PeerBlock", MB_OK);
             return false;
         }
     }
     const auto count = static_cast<uint64_t>(ex.range.last) - ex.range.first + 1;
-    wstring message = (global ? L"Allow across all lists" : L"Exclude from " + hit.source) +
-        wstring(L"\n\n") + RangeName(ex.range) + L"\n" + std::to_wstring(count) + L" address(es), " + DirectionName(direction) +
-        (IsViewerMode() ? L"\n\nTry this exception in this viewer session only?" :
-                          L"\n\nKeep this exception after updates and restarts?");
-    if (MessageBoxW(owner, message.c_str(), L"Confirm exception", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) return false;
+    wstring message = global ? ui::Text(L"Allow across all lists") : ui::Format(L"Exclude from %1%", {hit.source});
+    message += L"\n\n" + RangeName(ex.range) + L"\n";
+    message += ui::Format(L"%1% address(es), %2%", {std::to_wstring(count), DirectionName(direction)});
+    message += L"\n\n";
+    message += ui::Text(IsViewerMode() ? L"Try this exception in this viewer session only?" : L"Keep this exception after updates and restarts?");
+    if (MessageBoxW(owner, message.c_str(), ui::Text(L"Confirm exception"), MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) return false;
     SaveRuleException(owner, ex, false);
     return true;
 }
 void AddActions(HMENU menu, UINT base, bool single, bool range) {
-    if (single) AppendMenuW(menu, MF_STRING, base, L"Exclude only this IP from this list...");
+    if (single) AppendMenuW(menu, MF_STRING, base, ui::Text(L"Exclude only this IP from this list..."));
     if (range) {
-        AppendMenuW(menu, MF_STRING, base+1, L"Exclude this entire entry from this list...");
-        AppendMenuW(menu, MF_STRING, base+2, L"Allow this entire entry across all lists...");
+        AppendMenuW(menu, MF_STRING, base+1, ui::Text(L"Exclude this entire entry from this list..."));
+        AppendMenuW(menu, MF_STRING, base+2, ui::Text(L"Allow this entire entry across all lists..."));
     }
 }
 wstring Text(HWND control) {
@@ -64,14 +66,19 @@ bool ContainsText(const wstring &value, const wstring &needle) {
 }
 bool IsBlock(Kind k) { return k == Kind::Block || k == Kind::TemporaryBlock; }
 bool IsException(const Source &s) { return s.kind == Kind::Exception || (s.kind == Kind::OverrideAllow && s.key.empty()); }
+wstring SourceTitle(const Source &s) {
+    if (s.kind == Kind::TemporaryBlock || s.kind == Kind::OverrideAllow) return ui::Text(s.name.c_str());
+    if (s.kind == Kind::Exception && s.name.empty()) return ui::Text(L"Removed source");
+    return s.name;
+}
 const wchar_t *State(const Source &s) {
-    if (!s.enabled) return L"Disabled";
-    if (IsException(s)) return s.key.empty() ? L"Global permit" : L"Source exception";
-    return IsBlock(s.kind) ? L"Block" : L"Allow";
+    if (!s.enabled) return ui::Text(L"Disabled");
+    if (IsException(s)) return s.key.empty() ? ui::Text(L"Global permit") : ui::Text(L"Source exception");
+    return IsBlock(s.kind) ? ui::Text(L"Block") : ui::Text(L"Allow");
 }
 int Combo(HWND hwnd, int id) { return static_cast<int>(SendDlgItemMessageW(hwnd, id, CB_GETCURSEL, 0, 0)); }
 void Fill(HWND hwnd, int id, std::initializer_list<const wchar_t*> choices) {
-    for (auto s : choices) SendDlgItemMessageW(hwnd, id, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(s));
+    for (auto s : choices) SendDlgItemMessageW(hwnd, id, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(ui::Text(s)));
     SendDlgItemMessageW(hwnd, id, CB_SETCURSEL, 0, 0);
 }
 struct Query {
@@ -93,13 +100,13 @@ struct Browser {
     wstring sourceKey;
     bool example = false;
     void SetBrowseTitle() const {
-        wstring title = L"Browse filter lists";
+        wstring title = ui::Text(L"Browse filter lists");
         if (!sourceKey.empty()) {
             const auto index = ActiveRules();
             if (index) for (const auto &s : index->sources)
-                if (s.key == sourceKey) { title = s.name; break; }
+                if (s.key == sourceKey) { title = SourceTitle(s); break; }
         }
-        if (IsViewerMode()) title += L" - Viewer session";
+        if (IsViewerMode()) title = ui::Format(L"%1% - Viewer session", {title});
         SetWindowTextW(hwnd, title.c_str());
     }
     std::atomic<unsigned> version{0};
@@ -123,7 +130,7 @@ struct Browser {
             query.version = ++version;
             requested = std::move(query);
         }
-        SetDlgItemTextW(hwnd, IDC_RULE_COUNT, L"Searching...");
+        SetDlgItemTextW(hwnd, IDC_RULE_COUNT, ui::Text(L"Searching..."));
         changed.notify_one();
     }
     void Work() {
@@ -151,7 +158,9 @@ struct Browser {
                             (q.state == 1 && s.enabled && IsBlock(s.kind)) ||
                             (q.state == 2 && s.enabled && !IsBlock(s.kind) && !IsException(s)) ||
                             (q.state == 3 && IsException(s)) || (q.state == 4 && !s.enabled));
-                        named[i] = q.text.empty() || result.byIP || ContainsText(s.name, q.text);
+                        named[i] = q.text.empty() || result.byIP || ContainsText(SourceTitle(s), q.text);
+                        if (!named[i] && IsException(s))
+                            named[i] = ContainsText(ui::Text(s.key.empty() ? L"Global exception" : L"Source exception"), q.text);
                     }
                     std::vector<bool> labels;
                     if (!q.text.empty() && !result.byIP) {
@@ -190,7 +199,7 @@ struct Browser {
         if (event) count = event->hits.size();
         else {
             std::lock_guard<std::mutex> guard(lock);
-            if (!error.empty()) { SetDlgItemTextW(hwnd, IDC_RULE_COUNT, L"Search failed; narrow the search and retry."); return; }
+            if (!error.empty()) { SetDlgItemTextW(hwnd, IDC_RULE_COUNT, ui::Text(L"Search failed; narrow the search and retry.")); return; }
             if (ready.query.version != version || !ready.query.index) return;
             shown = std::move(ready);
             count = shown.identity ? shown.query.index->entries.size() : shown.rows.size();
@@ -198,7 +207,7 @@ struct Browser {
         ListView_SetItemState(list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
         ListView_SetItemCountEx(list, static_cast<int>(count), 0);
         InvalidateRect(list, nullptr, FALSE);
-        SetDlgItemTextW(hwnd, IDC_RULE_COUNT, (std::to_wstring(count) + L" entries").c_str());
+        SetDlgItemTextW(hwnd, IDC_RULE_COUNT, ui::Format(L"%1% entries", {std::to_wstring(count)}).c_str());
     }
     const Entry &At(size_t row) const {
         return shown.query.index->entries[shown.identity ? row : shown.rows[row]];
@@ -210,7 +219,7 @@ struct Browser {
             case 0: return hit.source;
             case 1: return hit.label;
             case 2: return RangeName(hit.range);
-            case 3: return example ? L"Example block" : L"Blocked at event";
+            case 3: return example ? ui::Text(L"Example block") : ui::Text(L"Blocked at event");
             default: return DirectionName(hit.direction);
             }
         }
@@ -218,8 +227,8 @@ struct Browser {
         const auto &index = *shown.query.index;
         const auto &s = index.sources[e.source];
         switch (col) {
-        case 0: return s.name;
-        case 1: return index.labels[e.label];
+        case 0: return SourceTitle(s);
+        case 1: return IsException(s) ? ui::Text(index.labels[e.label].c_str()) : index.labels[e.label];
         case 2: return RangeName(e.range);
         case 3:
             if (shown.byIP && s.enabled && IsBlock(s.kind)) {
@@ -228,7 +237,7 @@ struct Browser {
                     const auto &ids = shown.contributors[d];
                     if (std::binary_search(ids.begin(), ids.end(), shown.rows[row])) effective |= 1u << d;
                 }
-                return effective ? wstring(L"Block: ") + DirectionName(effective) : L"Excepted";
+                return effective ? ui::Format(L"Block: %1%", {DirectionName(effective)}) : ui::Text(L"Excepted");
             }
             return State(s);
         default: return DirectionName(s.direction);
@@ -250,14 +259,13 @@ struct Browser {
             const auto &source = shown.query.index->sources[entry.source];
             if (IsException(source)) {
                 Exception ex{source.key, entry.range, source.direction};
-                if (MessageBoxW(hwnd, (L"Remove the exception for " + RangeName(ex.range) + L" (" +
-                                DirectionName(ex.direction) + L")?").c_str(), L"Remove exception", MB_YESNO | MB_DEFBUTTON2) == IDYES) {
+                if (MessageBoxW(hwnd, ui::Format(L"Remove the exception for %1% (%2%)?", {RangeName(ex.range), DirectionName(ex.direction)}).c_str(), ui::Text(L"Remove exception"), MB_YESNO | MB_DEFBUTTON2) == IDYES) {
                     SaveRuleException(hwnd, ex, true);
                     Search();
                 }
                 return;
             }
-            if (!IsBlock(source.kind) || !source.enabled) { SetDlgItemTextW(hwnd, IDC_RULE_COUNT, L"Select an enabled block entry or a saved exception."); return; }
+            if (!IsBlock(source.kind) || !source.enabled) { SetDlgItemTextW(hwnd, IDC_RULE_COUNT, ui::Text(L"Select an enabled block entry or a saved exception.")); return; }
             hit = {source.key, source.name, shown.query.index->labels[entry.label], entry.range, source.direction};
             dir = shown.query.dir ? shown.query.dir : source.direction;
             single = shown.byIP || hit.range.first == hit.range.last;
@@ -265,8 +273,8 @@ struct Browser {
         }
         HMENU menu = CreatePopupMenu();
         AddActions(menu, FirstSource, single, hit.range.first != hit.range.last);
-        if (single) AppendMenuW(menu, MF_STRING, GlobalIP, L"Allow only this IP across all lists...");
-        if (!single) AppendMenuW(menu, MF_GRAYED, 0, L"Search an IP to permit just that address");
+        if (single) AppendMenuW(menu, MF_STRING, GlobalIP, ui::Text(L"Allow only this IP across all lists..."));
+        if (!single) AppendMenuW(menu, MF_GRAYED, 0, ui::Text(L"Search an IP to permit just that address"));
         POINT point;
         GetCursorPos(&point);
         UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, hwnd, nullptr);
@@ -281,6 +289,7 @@ struct Browser {
     }
 };
 INT_PTR CALLBACK Dialog(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
     auto *b = reinterpret_cast<Browser*>(GetWindowLongPtrW(hwnd, DWLP_USER));
     try {
         if (msg == WM_INITDIALOG) {
@@ -294,15 +303,15 @@ INT_PTR CALLBACK Dialog(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             for (int i = 0; i < 5; ++i) {
                 LVCOLUMNW col = {};
                 col.mask = LVCF_TEXT | LVCF_WIDTH;
-                col.pszText = const_cast<wchar_t*>(titles[i]);
+                col.pszText = const_cast<wchar_t*>(ui::Text(titles[i]));
                 col.cx = MulDiv(widths[i], GetDpiForWindow(hwnd), 96);
                 ListView_InsertColumn(b->list, i, &col);
             }
             Fill(hwnd, IDC_RULE_STATE, {L"All states", L"Block lists", L"Allow lists", L"Saved exceptions", L"Disabled"});
             Fill(hwnd, IDC_RULE_DIRECTION, {L"All directions", L"Inbound", L"Outbound"});
             if (b->event) {
-                SetWindowTextW(hwnd, b->example ? L"Example block - matching lists" :
-                              IsViewerMode() ? L"Sources at the time of blocking - Viewer session" : L"Sources at the time of blocking");
+                SetWindowTextW(hwnd, b->example ? ui::Text(L"Example block - matching lists") :
+                              IsViewerMode() ? ui::Text(L"Sources at the time of blocking - Viewer session") : ui::Text(L"Sources at the time of blocking"));
                 SetDlgItemTextW(hwnd, IDC_RULE_SEARCH, (FormatIP(b->event->ip) + L"  /  " + DirectionName(b->event->direction)).c_str());
                 for (int id : {IDC_RULE_SEARCH, IDC_RULE_STATE, IDC_RULE_DIRECTION}) EnableWindow(GetDlgItem(hwnd,id), FALSE);
                 b->Display();
@@ -368,7 +377,7 @@ INT_PTR CALLBACK Dialog(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             return TRUE;
         }
     } catch (const std::exception &e) {
-        MessageBoxA(hwnd, e.what(), "PeerBlock", MB_OK | MB_ICONERROR);
+        MessageBoxW(hwnd, ui::Diagnostic(e.what()).c_str(), L"PeerBlock", MB_OK | MB_ICONERROR);
     }
     return FALSE;
 }
@@ -384,8 +393,8 @@ void ShowRuleBrowser(HWND owner, const rules::Trace *event, HINSTANCE resources,
 }
 void AppendRuleMenu(HMENU menu, const rules::Trace &event) {
     if (event.hits.empty()) return;
-    AppendMenuW(menu, MF_STRING, ShowSources, L"Show all matching list entries...");
-    AppendMenuW(menu, MF_STRING, GlobalIP, (L"Allow only " + rules::FormatIP(event.ip) + L" across all lists...").c_str());
+    AppendMenuW(menu, MF_STRING, ShowSources, ui::Text(L"Show all matching list entries..."));
+    AppendMenuW(menu, MF_STRING, GlobalIP, ui::Format(L"Allow only %1% across all lists...", {rules::FormatIP(event.ip)}).c_str());
     if (event.hits.size() <= 12) {
         for (size_t i = 0; i < event.hits.size(); ++i) {
             const auto &hit = event.hits[i];

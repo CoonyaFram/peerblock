@@ -125,9 +125,12 @@ static void ApplyCurrentLists(HWND parent) {
             oldSources.emplace(previous->sources[i].key, i);
     }
     size_t unavailable = 0;
-    tstring firstError;
+    tstring unavailableSource, firstError;
     auto recordUnavailable = [&](const rules::Source &source, const tstring &error) {
-        if (++unavailable == 1) firstError = source.name + L" (" + error + L")";
+        if (++unavailable == 1) {
+            unavailableSource = source.name;
+            firstError = error;
+        }
     };
     bool missing = false;
     size_t step = 0;
@@ -183,7 +186,7 @@ static void ApplyCurrentLists(HWND parent) {
                 tstring title = L"All lists";
                 if (!global) {
                     auto found = std::find_if(inputs.begin(), inputs.end(), [&](const Input &i) { return i.source.key == ex.target; });
-                    title = found == inputs.end() ? L"Removed source" : found->source.name;
+                    title = found == inputs.end() ? L"" : found->source.name;
                 }
                 unsigned id = next->AddSource({ex.target, title, global ? rules::Kind::OverrideAllow : rules::Kind::Exception,
                                                 ex.direction, true});
@@ -212,6 +215,7 @@ static void ApplyCurrentLists(HWND parent) {
         g_viewer->index = std::move(next);
         g_viewer->unavailable = unavailable;
         g_viewer->firstError = std::move(firstError);
+        g_viewer->unavailableSource = std::move(unavailableSource);
         return;
     }
     if (!g_filter) throw std::runtime_error("The filter has stopped");

@@ -762,6 +762,7 @@ static INT_PTR List_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 					}
 
 					HMENU menu=LoadMenu(GetModuleHandle(NULL), MAKEINTRESOURCE(IDR_LISTCONTEXT));
+					ui::TranslateMenu(menu);
 					HMENU context=GetSubMenu(menu, 0);
 
 					{
@@ -956,6 +957,7 @@ static void List_OnSize(HWND hwnd, UINT state, int cx, int cy)
 //
 INT_PTR CALLBACK List_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try
 	{
 		switch(msg)

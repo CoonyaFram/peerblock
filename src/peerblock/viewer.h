@@ -9,7 +9,7 @@ struct ViewerSession {
     std::shared_ptr<const rules::Index> index;
     std::wstring browseSource;
     size_t unavailable = 0;
-    std::wstring firstError;
+    std::wstring unavailableSource, firstError;
 };
 extern ViewerSession *g_viewer;
 bool IsViewerMode();
