@@ -57,7 +57,12 @@ jobs:
         run: |
           $os = Get-CimInstance Win32_OperatingSystem
           if ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000) { throw "Expected Windows 11 client, found $($os.Caption)" }
-          Write-Output "$($os.Caption) build $($os.BuildNumber), $env:PROCESSOR_ARCHITECTURE"
+          $secureBoot = try { Confirm-SecureBootUEFI -ErrorAction Stop } catch { 'unavailable' }
+          $memoryIntegrity = try {
+            $guard = Get-CimInstance -Namespace root\Microsoft\Windows\DeviceGuard -ClassName Win32_DeviceGuard -ErrorAction Stop
+            $guard.SecurityServicesRunning -contains 2
+          } catch { 'unavailable' }
+          Write-Output "::notice::$($os.Caption) build $($os.BuildNumber), $env:PROCESSOR_ARCHITECTURE, Secure Boot=$secureBoot, memory integrity=$memoryIntegrity"
           python tests/windows_package.py package
           exit $LASTEXITCODE
       - name: Run native WFP traffic, list and policy tests on Windows 11

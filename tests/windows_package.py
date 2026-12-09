@@ -17,6 +17,15 @@ import time
 import xml.etree.ElementTree as ET
 
 
+def check_driver_absent():
+    for service in ("pbfilter", "PeerBlockFilter11"):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, "SYSTEM\\CurrentControlSet\\Services\\" + service):
+                raise AssertionError(f"{service} is installed. This test requires a host without a PeerBlock driver.")
+        except FileNotFoundError:
+            pass
+
+
 def check_image(path, subsystem):
     data = path.read_bytes()
     pe, = struct.unpack_from("<I", data, 60)
@@ -572,15 +581,21 @@ def close_filter(proc, main):
     assert proc.wait(timeout=20) == 0
 
 
-def connects(source, destination):
-    with socket.socket() as server, socket.socket() as client:
+def connects(source, destination, mapped=False):
+    family = socket.AF_INET6 if mapped else socket.AF_INET
+    with socket.socket() as server, socket.socket(family, socket.SOCK_STREAM) as client:
         server.bind((destination, 0))
         server.listen(1)
         server.settimeout(1.5)
+        target = server.getsockname()
+        if mapped:
+            client.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            source = "::ffff:" + source
+            target = ("::ffff:" + destination, target[1])
         client.bind((source, 0))
         client.settimeout(1.5)
         try:
-            client.connect(server.getsockname())
+            client.connect(target)
             client.sendall(b"PB")
             peer, _ = server.accept()
             with peer:
@@ -605,8 +620,8 @@ def udp_delivered(src, dst):
 def live_traffic(exe):
     out = "22581cb6-6aa0-41a8-b529-a1de1ef7dc2b"
     incoming = "1b980a0c-bafb-4bee-8cc4-1768bdab25ef"
-    def tcp(src, dst):
-        return connects("127.77.0." + str(src), "127.77.0." + str(dst))
+    def tcp(src, dst, mapped=False):
+        return connects("127.77.0." + str(src), "127.77.0." + str(dst), mapped)
     with package_directory("live-traffic") as root:
         app = root / "peerblock.exe"
         shutil.copy2(exe, app)
@@ -625,10 +640,12 @@ def live_traffic(exe):
             <List><Key>{incoming}</Key><File>in.netset</File><Description>Incoming feed</Description><Direction>1</Direction></List>
             <List><File>overlap.ipset</File><Description>Overlap feed</Description><Direction>1</Direction></List></Lists></PeerBlock>""")
         assert tcp(1,3) and tcp(8,15), "Baseline local TCP did not connect"
+        assert tcp(1,3, mapped=True) and tcp(8,15, mapped=True), "Baseline dual-stack TCP did not connect"
         assert udp_delivered(1,3) and udp_delivered(8,15), "Baseline local UDP did not arrive"
         with running(app) as proc:
             main = wait_filter(proc)
             assert not tcp(1,3) and not tcp(8,15), "WFP did not enforce outbound and inbound lists"
+            assert not tcp(1,3, mapped=True) and not tcp(8,15, mapped=True), "Dual-stack sockets bypassed blocking"
             assert not udp_delivered(1,3) and not udp_delivered(8,15), "WFP did not enforce UDP in both directions"
             assert tcp(3,15) and tcp(1,8), "Reverse connections or their replies were blocked"
             assert tcp(1,4) and tcp(9,15) and not tcp(10,15), "Global/source exceptions or overlapping feeds failed"
@@ -648,6 +665,7 @@ def live_traffic(exe):
             assert tcp(1,7) and tcp(8,15), "A list reload activated a paused policy"
             message(main, 0x0111, 40002)
             assert not tcp(1,3) and not tcp(8,15) and not tcp(1,7), "Tray Enable did not apply the current lists"
+            assert tcp(1,4) and tcp(9,15) and not tcp(10,15), "Resume changed the scope of exceptions"
             assert not udp_delivered(1,3) and not udp_delivered(8,15), "Tray Enable did not restore UDP"
             message(main, 0x0111, 40003)
             close_filter(proc, main)
@@ -681,7 +699,9 @@ def startup(exe, state):
             <CacheByKey>yes</CacheByKey><Type>block</Type><Direction>1</Direction><LastDownload>2300000000</LastDownload></List>
             <Exception><Target>{key}</Target><First>3221225985</First><Last>3221225985</Last><Direction>1</Direction></Exception>
             <Exception><Target/><First>3221226000</First><Last>3221226015</Last><Direction>2</Direction></Exception></Lists>"""
-        config = config.replace(b"</PeerBlock>", lists.encode() + b"</PeerBlock>")
+        ports = b'<PortSet><Profiles><Profile><Name>Last TCP ports</Name><Enabled>yes</Enabled><Type>Both</Type>' \
+                b'<Ports><Range Start="65534" End="65535"/></Ports></Profile></Profiles></PortSet>'
+        config = config.replace(b"</PeerBlock>", lists.encode() + ports + b"</PeerBlock>")
     config = config.replace(b"</PeerBlock>", b"<Updates><UpdateAtStartup>no</UpdateAtStartup><UpdateLists>no</UpdateLists>"
                             b"<UpdatePeerBlock>no</UpdatePeerBlock></Updates></PeerBlock>").ljust(4096, b" ")
     with package_directory(state) as root:
@@ -712,7 +732,10 @@ def startup(exe, state):
         assert backup.exists()
         if state == "list-settings":
             def verify():
-                lists = ET.parse(primary).find("Lists")
+                saved = ET.parse(primary)
+                port_range = saved.find("./PortSet/Profiles/Profile/Ports/Range")
+                assert port_range is not None and port_range.attrib == {"Start": "65534", "End": "65535"}
+                lists = saved.find("Lists")
                 old = next(e for e in lists.findall("List") if e.findtext("File") == "legacy.p2b")
                 feed = next(e for e in lists.findall("List") if e.find("Url") is not None)
                 assert old.findtext("Direction") == "3" and len(old.findtext("Key")) == 36
@@ -745,6 +768,7 @@ if __name__ == "__main__":
     try:
         package = Path(sys.argv[1]).resolve()
         exe = package / "peerblock.exe"
+        check_driver_absent()
         check_image(exe, 2)
         assert not list(package.rglob("*.sys")) and not (package/"Manage-Driver.ps1").exists()
         print("PASS x64 PE headers, NX, ASLR and driver-free package")
@@ -761,6 +785,7 @@ if __name__ == "__main__":
             exception_list_test(exe)
             print("PASS managed exception list editing, scoped ranges, explicit save, restarts, deleted entries and stale writers")
             live_traffic(exe)
+            check_driver_absent()
             print("PASS live IPv4 TCP and UDP, both GUI toggles, exceptions, provenance, restart and crash cleanup")
             for state in ("fresh", "existing", "recovery", "list-settings"):
                 startup(exe, state)

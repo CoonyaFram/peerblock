@@ -64,7 +64,7 @@ ZIP には x64 版の`peerblock.exe`、サンプルリスト、README、ライ�
 
 ## ソースからビルド
 
-Git の履歴を含めて `windows11-x64` ブランチを取得します。Windows に Visual Studio 2022 の「C++ によるデスクトップ開発」、MSVC v143 x64、Windows SDK **10.0.26100.0**を用意します。`git`、`msbuild`、`vcpkg`、テスト用の `cmake`、Python 3、`openssl` を Developer PowerShell から実行できるようにしてください。
+Git の履歴を含めて `windows11-x64` ブランチを取得します。Windows に Visual Studio 2022 の「C++ によるデスクトップ開発」、MSVC v143 x64、Windows SDK **10.0.26100.0** を用意します。`git`、`msbuild`、`vcpkg`、テスト用の `cmake`、Python 3、`openssl` を Developer PowerShell から実行できるようにしてください。
 
 ```powershell
 git clone --branch windows11-x64 https://github.com/CoonyaFram/peerblock.git

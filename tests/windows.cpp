@@ -117,10 +117,12 @@ void Run() {
         filter.setpolicy(Policy());
         filter.setblock(true);
         Require(!server.connectFrom(Base+1) && !neutral.connectFrom(Base+8), "Re-enable did not reinstate both directions");
-        filter.setdestinationports({ntohs(server.addr.sin_port), ntohs(external.addr.sin_port)});
+        filter.setports({ntohs(neutral.addr.sin_port)}, {ntohs(server.addr.sin_port), ntohs(external.addr.sin_port)});
+        Require(neutral.connectFrom(Base+8), "Inbound TCP local port exception ignored");
         Require(!external.connectFrom(Base+1), "PeerBlock port exception bypassed an independent firewall");
         Require(server.connectFrom(Base+1), "TCP remote port exception ignored");
-        filter.setdestinationports({});
+        filter.setports({}, {});
+        Require(!neutral.connectFrom(Base+8), "Removed TCP local port exception still permits");
         Require(!server.connectFrom(Base+1), "Removed TCP exception still permits");
         p2p::list updater;
         updater.insert(p2p::range(L"test",Base+3,Base+3));
@@ -137,7 +139,10 @@ void Run() {
         auto scale = Policy();
         auto feed = scale->AddSource({L"scale", L"Fixture", rules::Kind::Block, rules::Outbound, true});
         constexpr unsigned count = 24000;
-        for (unsigned n = 0; n < count; ++n) scale->Add(feed, {0xc6120000 + n*4, 0xc6120000 + n*4}, L"fixture");
+        constexpr unsigned startIp = 0x7f580000;
+        for (unsigned n = 0; n < count; ++n) scale->Add(feed, {startIp + n*4, startIp + n*4}, L"fixture");
+        Listener last(startIp + (count-1)*4), gap(startIp + (count-1)*4-1);
+        Require(last.connectFrom(Base+1) && gap.connectFrom(Base+1), "Fixture endpoint preflight failed");
         scale->Build();
         auto start = std::chrono::steady_clock::now();
         filter.setpolicy(scale);
@@ -155,6 +160,7 @@ void Run() {
                   << duration_cast<milliseconds>(paused-loaded).count() << " ms, enable "
                   << duration_cast<milliseconds>(resumed-resuming).count() << " ms\n";
         Require(!server.connectFrom(Base+1), "Larger update lost block");
+        Require(!last.connectFrom(Base+1) && gap.connectFrom(Base+1), "Wrong coverage at end of large feed");
     }
     Require(server.connectFrom(Base+1) && neutral.connectFrom(Base+8), "Session close leaked filters");
     Require(!external.connectFrom(Base+1), "Session close affected an independent firewall");
