@@ -2,6 +2,9 @@
 import ctypes
 from ctypes import wintypes
 from pathlib import Path
+import hashlib
+import sqlite3
+from contextlib import closing
 import shutil
 import struct
 import subprocess
@@ -39,6 +42,8 @@ user.EnumChildWindows.argtypes = [wintypes.HWND, enum_callback, wintypes.LPARAM]
 user.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
 user.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user.GetDlgCtrlID.argtypes = [wintypes.HWND]
+user.GetDlgItem.argtypes = [wintypes.HWND, ctypes.c_int]
+user.GetDlgItem.restype = wintypes.HWND
 user.GetDpiAwarenessContextForProcess.argtypes = [wintypes.HANDLE]
 user.GetDpiAwarenessContextForProcess.restype = wintypes.HANDLE
 user.AreDpiAwarenessContextsEqual.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
@@ -117,6 +122,137 @@ def dismiss(proc, title, expected, on_open=None):
     raise RuntimeError(f"Expected {title!r}. Windows {list(windows)}, controls {details}, exit {proc.poll()}")
 
 
+VIEWER = "PeerBlock Viewer - Filtering inactive"
+BROWSER = "Browse filter lists - Viewer session"
+
+
+def wait_dialog(proc, title, expected=""):
+    until = time.monotonic() + 15
+    while proc.poll() is None and time.monotonic() < until:
+        hwnd = process_windows(proc.pid).get(title)
+        if hwnd and expected in dialog_text(hwnd):
+            return hwnd
+        time.sleep(0.05)
+    windows = {name: dialog_text(window)[:180] for name, window in process_windows(proc.pid).items()}
+    raise RuntimeError(f"Waiting for {title!r}, {expected!r}. Windows {windows}, exit {proc.poll()}")
+
+
+def command(hwnd, control):
+    assert user.PostMessageW(hwnd, 0x0111, control, 0)
+
+
+def message(hwnd, msg, w=0, l=0):
+    result = ctypes.c_size_t()
+    assert hwnd and user.SendMessageTimeoutW(hwnd, msg, w, l, 2, 3000, ctypes.byref(result)), (hwnd, msg)
+    return result.value
+
+
+def set_text(hwnd, control, value):
+    text = ctypes.create_unicode_buffer(value)
+    message(user.GetDlgItem(hwnd, control), 0x000C, 0, ctypes.addressof(text))
+
+
+def snapshot(root):
+    return {p.relative_to(root): (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).digest())
+            for p in root.rglob("*") if p.is_file()}
+
+
+def view_package(exe, state):
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        app = root / "peerblock.exe"
+        shutil.copy2(exe, app)
+        shutil.copytree(exe.parent / "examples", root / "examples")
+        history = root / "history.db"
+        if state != "fresh":
+            # Missing IDs force migrations in live mode. The viewer must read this backup in place.
+            (root / "peerblock.conf").write_text("<WrongRoot/>")
+            key = "f60b92cf-f566-4ff8-a5b7-1d60cfc087c5"
+            (root / "peerblock.conf.bak").write_text(f"""<PeerBlock><Lists>
+                <List><File>ローカル.netset</File><Description>Local range</Description><Direction>1</Direction></List>
+                <List><Key>{key}</Key><Url>https://example.invalid/ipset</Url><Description>Cached hosts</Description>
+                <Direction>2</Direction></List><List><File>missing.txt</File></List></Lists></PeerBlock>""", encoding="utf-8")
+            (root / "ローカル.netset").write_text("198.51.100.0/24\n")
+            (root / "lists").mkdir()
+            (root / "lists" / (key + ".list")).write_text("198.51.100.7\n")
+            with closing(sqlite3.connect(history)) as db:
+                db.executescript("""create table t_names (id integer primary key, name text);
+                    insert into t_names values(1,'saved entry');
+                    create table t_history(time real,nameid integer,source integer,sourceport integer,
+                                           destination integer,destport integer,protocol integer,action integer);
+                    insert into t_history values(julianday('now'),1,123,443,456,789,6,1);""")
+                if state == "current":
+                    db.executescript("""alter table t_history add column originid integer;
+                        create table t_origins(id integer primary key, details text unique);""")
+        trial_file = root / "trial-only.ipset"
+        trial_file.write_text("203.0.113.17\n")
+        before = snapshot(root)
+        args = [] if state == "fresh" else ["--view"]
+        proc = subprocess.Popen([str(app), *args], cwd=root)
+        try:
+            main = wait_dialog(proc, VIEWER, "No lists yet" if state == "fresh" else "3 lists, 2 entries")
+            notice = dialog_text(main)
+            assert "Filtering is inactive" in notice and "session" in notice
+            if state == "fresh":
+                assert "driver is not registered" in notice
+                command(main, 1082)  # history without a database
+                wait_dialog(proc, VIEWER, "No saved history")
+                command(main, 4933)  # open simulated block
+                example = wait_dialog(proc, "Example block - matching lists", "2 entries")
+                assert "192.0.2.7" in dialog_text(example)
+                command(example, 4912)  # find address in current lists
+                browser = wait_dialog(proc, BROWSER, "2 entries")
+                combo = user.GetDlgItem(browser, 4910)
+                message(combo, 0x014E, 2)  # CB_SETCURSEL, Outbound
+                command(browser, 4910 | (1 << 16))  # CBN_SELCHANGE
+                wait_dialog(proc, BROWSER, "1 entries")
+                command(browser, 2)
+                wait_dialog(proc, VIEWER, "2 lists, 2 entries")
+            else:
+                assert "missing.txt" in notice and "Unavailable: 1" in notice
+                command(main, 4912)
+                browser = wait_dialog(proc, BROWSER, "2 entries")
+                set_text(browser, 4913, "198.51.100.7")
+                wait_dialog(proc, BROWSER, "2 entries")
+                set_text(browser, 4913, "Cached hosts")
+                wait_dialog(proc, BROWSER, "1 entries")
+                command(browser, 2)
+                if state == "legacy":
+                    with closing(sqlite3.connect(history)) as lock:
+                        lock.execute("begin exclusive")
+                        command(main, 1082)
+                        dismiss(proc, "Saved history unavailable", "in use")
+                command(main, 1082)
+                saved = wait_dialog(proc, "Saved history - Viewer session")
+                rows = next(h for h, cls, _, cid in controls(saved) if cls == "SysListView32" and cid == 100)
+                assert message(rows, 0x1004) == 1, "Saved history row was not displayed"  # LVM_GETITEMCOUNT
+                command(saved, 40023)  # A stale Clear Database command must also be ignored.
+                assert user.PostMessageW(saved, 0x0010, 0, 0)
+            command(main, 4934)
+            manager = wait_dialog(proc, "List Manager - Viewer session")
+            command(manager, 1026)  # Existing Add List dialog.
+            add = wait_dialog(proc, "Add List")
+            set_text(add, 1036, "Session range")
+            # Use the existing local-file control and verify this addition reaches the actual browser.
+            local = next(h for h, cls, label, _ in controls(add) if cls.lower() == "button" and label == "Add File:")
+            message(local, 0x00F5)  # BM_CLICK
+            set_text(add, 1029, str(trial_file))
+            command(add, 1)
+            command(manager, 4912)
+            browser = wait_dialog(proc, BROWSER)
+            set_text(browser, 4913, "Session range")
+            wait_dialog(proc, BROWSER, "1 entries")
+            command(browser, 2)
+            command(main, 2)
+            assert proc.wait(timeout=15) == 0
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        after = snapshot(root)
+        assert after == before, f"Viewer changed files: {[str(p) for p in after.keys() | before.keys() if after.get(p) != before.get(p)]}"
+
+
 def startup(exe, state):
     config = b"<PeerBlock><Settings><LastVersionRun>65535</LastVersionRun></Settings><Logging><LogSize>173</LogSize></Logging></PeerBlock>"
     key = "f60b92cf-f566-4ff8-a5b7-1d60cfc087c5"
@@ -137,14 +273,14 @@ def startup(exe, state):
         if state != "fresh":
             primary.write_bytes(b"<WrongRoot/>" if state == "recovery" else config)
             backup.write_bytes(config)
-        proc = subprocess.Popen([str(app)], cwd=root)
+        proc = subprocess.Popen([str(app), "--filter"], cwd=root)
         try:
             if state == "recovery":
                 dismiss(proc, "Configuration File Error", "last known good configuration")
             def check_running_app():
                 context = user.GetDpiAwarenessContextForProcess(int(proc._handle))
                 assert user.AreDpiAwarenessContextsEqual(context, -4), "GUI did not start with Per-Monitor V2 DPI awareness"
-                second = subprocess.run([str(app)], cwd=root, timeout=8)
+                second = subprocess.run([str(app), "--filter"], cwd=root, timeout=8)
                 assert second.returncode == 0, f"Second instance returned {second.returncode}"
 
             dismiss(proc, "Driver Error", "Filtering is inactive", check_running_app)
@@ -179,7 +315,7 @@ def startup(exe, state):
             doc = ET.parse(primary)
             ET.SubElement(ET.SubElement(doc.find("Lists"), "List"), "File").text = "another.p2b"
             doc.write(primary, encoding="utf-8", xml_declaration=True)
-            again = subprocess.Popen([str(app)], cwd=root)
+            again = subprocess.Popen([str(app), "--filter"], cwd=root)
             try:
                 dismiss(again, "Driver Error", "Filtering is inactive")
                 assert again.wait(timeout=20) == 1060
@@ -203,6 +339,9 @@ if __name__ == "__main__":
         check_image(exe, 2)
         check_image(package / "driver/pbfilter.sys", 1)
         print("PASS x64 PE headers, NX, ASLR, section permissions and driver integrity")
+        for viewer_state in ("fresh", "legacy", "current"):
+            view_package(exe, viewer_state)
+        print("PASS offline viewer, overlap, local/cached lists, directions, session changes, locked and legacy history, unchanged files")
         for state in ("fresh", "existing", "recovery", "list-settings"):
             startup(exe, state)
         print("PASS Per-Monitor V2, single instance, missing driver, intact configuration and backup recovery")
