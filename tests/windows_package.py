@@ -288,6 +288,16 @@ def language_test(exe, key, choose):
             wait_dialog(proc, ja_title, "リスト 3 件、項目 3 件")
             command(main, 4934)
             manager = wait_dialog(proc, "リスト管理 - 閲覧モード")
+            select_list_row(manager, 0)
+            command(manager, 1064)
+            editor = wait_dialog(proc, "許可・除外リスト", "リストを保存")
+            command(editor, 1026)
+            entry = wait_dialog(proc, "許可・除外する IP 範囲", "開始 IPv4")
+            assert "全リストで許可" in dialog_text(entry)
+            command(entry, 2)
+            wait_closed(entry)
+            command(editor, 2)
+            wait_closed(editor)
             command(manager, 1026)
             add = wait_dialog(proc, "リストを追加", "ファイル")
             combo = user.GetDlgItem(add, 4910)
@@ -455,12 +465,13 @@ def exception_list_test(exe):
         (root / "feed.ipset").write_text("198.51.100.0/24\n")
         (root / "peerblock.conf").write_text(f"""<PeerBlock><Lists>
             <List><Key>{key}</Key><File>feed.ipset</File><Description>Scanner</Description><Type>block</Type></List>
+            <List><Key>5b786310-5a01-477f-81bc-b898254c8deb</Key><Url>https://sample:private@example.invalid/@feed?account=17</Url></List>
             <Exception><Target/><First>3221225991</First><Last>3221225991</Last><Direction>1</Direction></Exception>
             </Lists></PeerBlock>""", encoding="utf-8")
         before = snapshot(root)
         filename = Path("lists/exceptions.tsv")
         with running(app, "--view") as proc:
-            main = wait_dialog(proc, VIEWER, "2 lists, 2 entries")
+            main = wait_dialog(proc, VIEWER, "3 lists, 2 entries")
             manager, editor = exception_editor(proc, main)
             select_list_row(editor, 0)
             command(editor, 1027)
@@ -471,6 +482,8 @@ def exception_list_test(exe):
             command(editor, 1026)
             entry = wait_dialog(proc, "Allow or exclude an IP range")
             target = user.GetDlgItem(entry, 4942)
+            public_name = ctypes.create_unicode_buffer("https://example.invalid/@feed")
+            assert message(target, 0x0158, -1, ctypes.addressof(public_name)) < message(target, 0x0146)
             scanner = ctypes.create_unicode_buffer("Scanner")
             source = message(target, 0x0158, -1, ctypes.addressof(scanner))  # CB_FINDSTRINGEXACT
             assert source < message(target, 0x0146)  # CB_GETCOUNT
@@ -503,7 +516,7 @@ def exception_list_test(exe):
         assert set(after) == set(before) | {filename} and all(after[path] == value for path, value in before.items())
 
         with running(app, "--view") as proc:
-            main = wait_dialog(proc, VIEWER, "2 lists, 3 entries")
+            main = wait_dialog(proc, VIEWER, "3 lists, 3 entries")
             manager, editor = exception_editor(proc, main)
             select_list_row(editor, 1)
             command(editor, 1027)
@@ -531,7 +544,7 @@ def exception_list_test(exe):
             assert proc.wait(timeout=15) == 0
 
         with running(app, "--view") as proc:
-            main = wait_dialog(proc, VIEWER, "1 lists, 1 entries")
+            main = wait_dialog(proc, VIEWER, "2 lists, 1 entries")
             manager, editor = exception_editor(proc, main)
             assert message(user.GetDlgItem(editor, 1002), 0x1004) == 0, "Deleted legacy XML rule resurfaced"
             # Simulate a second writer. The open editor must refuse to overwrite the newer file.

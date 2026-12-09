@@ -194,7 +194,8 @@ void ShowExceptionList(HWND owner, const std::vector<const List*> &lists) {
         wstring title = list->Description;
         if (title.empty()) {
             if (auto *local = dynamic_cast<const StaticList*>(list)) title = local->File.file_str();
-            else title = list->Key;
+            else if (auto *feed = dynamic_cast<const DynamicList*>(list)) title = feed->DisplayUrl();
+            if (title.empty()) title = list->Key;
         }
         if (g_viewer && !g_viewer->savedSourceKeys.count(list->Key)) title = ui::Format(L"Session-only source: %1%", {title});
         editor.targets.emplace(list->Key, std::move(title));

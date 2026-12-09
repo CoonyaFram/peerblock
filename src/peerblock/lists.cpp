@@ -105,15 +105,7 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited) {
         inputs.push_back({std::move(source), absolute, remote});
     };
     for (const auto &list : g_config.StaticLists) addInput(list, list.File, list.File.file_str(), false);
-    for (const auto &list : g_config.DynamicLists) {
-        // Credentials and query strings have no place in persistent connection history.
-        tstring name = list.Url.substr(0, list.Url.find_first_of(L"?#"));
-        const size_t userinfo = name.find(L'@');
-        const size_t scheme = name.find(L"://");
-        if (userinfo != tstring::npos && scheme != tstring::npos && userinfo > scheme+2)
-            name.erase(scheme+3, userinfo-scheme-2);
-        addInput(list, list.File(), name, true);
-    }
+    for (const auto &list : g_config.DynamicLists) addInput(list, list.File(), list.DisplayUrl(), true);
     auto addRanges = [&](const rules::Source &source, const p2p::list &list) {
         unsigned id = next->AddSource(source);
         for (const auto &r : list) next->Add(id, {r.start.ipl, r.end.ipl}, r.name);
@@ -319,6 +311,19 @@ void SaveRuleException(HWND owner, const rules::Exception &ex, bool remove) {
     else if (!remove && found == rows.end()) rows.push_back(ex);
     else return;
     ReplaceRuleExceptions(owner, std::move(rows), !IsViewerMode());
+}
+
+tstring DynamicList::DisplayUrl() const {
+    // Credentials and query strings have no place in the editor or persistent connection history.
+    tstring name = Url.substr(0, Url.find_first_of(L"?#"));
+    const size_t scheme = name.find(L"://");
+    if (scheme != tstring::npos) {
+        const size_t authority = scheme + 3;
+        const size_t end = name.find(L'/', authority);
+        const size_t at = name.rfind(L'@', end);
+        if (at != tstring::npos && at >= authority) name.erase(authority, at - authority + 1);
+    }
+    return name;
 }
 
 path DynamicList::LegacyFile() const {

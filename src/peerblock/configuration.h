@@ -67,6 +67,7 @@ struct DynamicList : List {
 	path TempFile() const;
     path DownloadFile() const;
     path LegacyFile() const;
+    tstring DisplayUrl() const;
 
 	path Path() const { return File(); }
 
