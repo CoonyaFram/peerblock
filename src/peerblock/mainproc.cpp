@@ -382,7 +382,8 @@ static void Main_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 				lastBlockTime = g_lastblocktime;
 			}
 
-			if (exitTime > lastBlockTime + 1000 * g_config.RecentBlockWarntime)
+			if (!g_config.Block || !g_config.RecentBlockWarntime || !lastBlockTime ||
+                static_cast<ULONGLONG>(exitTime - lastBlockTime) >= 1000ULL * g_config.RecentBlockWarntime)
 			{
 				TRACEI("[mainproc] [Main_OnCommand]    sufficient time has passed since last block, exiting program");
 			}

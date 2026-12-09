@@ -578,7 +578,11 @@ def wait_filter(proc):
 
 def close_filter(proc, main):
     command(main, 40006)
-    assert proc.wait(timeout=20) == 0
+    try:
+        assert proc.wait(timeout=20) == 0
+    except subprocess.TimeoutExpired:
+        windows = {name: dialog_text(hwnd)[:250] for name, hwnd in process_windows(proc.pid).items()}
+        raise RuntimeError(f"PeerBlock did not finish exiting: {windows}") from None
 
 
 def connects(source, destination, mapped=False):
