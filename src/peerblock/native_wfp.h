@@ -27,8 +27,7 @@ public:
     void setblock(bool enabled);
     void setpolicy(std::shared_ptr<const rules::Index> policy);
     std::shared_ptr<const rules::Index> currentPolicy() const;
-    void setdestinationports(const std::set<USHORT> &ports);
-    void setsourceports(const std::set<USHORT> &ports);
+    void setports(std::set<USHORT> local, std::set<USHORT> remote);
     void setUpdateAddresses(const p2p::list &ranges);
     void setactionfunc(const action_function &callback = {});
     std::uint64_t blockcount() const;

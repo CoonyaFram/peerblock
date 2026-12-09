@@ -360,7 +360,7 @@
     {L"List editor error", L"リスト編集エラー"},
     {L"The entries changed while this window was open. Reopen the list before saving.", L"編集中にリストの内容が変更されました。リストを開き直してから保存してください。"},
     {L"Windows filtering could not start. Check administrator access and the Base Filtering Engine service. Error %1% (%2%).", L"Windows の通信遮断を開始できませんでした。管理者権限と Base Filtering Engine サービスを確認してください。エラー %1%（%2%）。"},
-    {L"Windows network event collection is off. Filtering can run, but new connection history is unavailable.", L"Windows のネットワークイベント収集が無効です。通信遮断は利用できますが、新しい通信履歴を記録できません。"},
+    {L"Windows connection events are unavailable. Filtering can still run. New connections will not appear in history.", L"Windows の接続通知を取得できません。通信の遮断は利用できます。新しい接続は履歴に表示されません。"},
     {L"The Windows filtering session was lost. Restart PeerBlock after the Base Filtering Engine is available.", L"Windows の通信遮断セッションが切断されました。Base Filtering Engine が利用可能になってから PeerBlock を再起動してください。"},
     {L"Could not change filtering. The previous setting is still in effect. %1%", L"遮断の切り替えに失敗しました。直前の設定で動作しています。%1%"},
     {L"The filtering change is active, but the setting could not be saved. %1%", L"遮断の切り替えは反映されましたが、設定を保存できませんでした。%1%"},

@@ -63,6 +63,10 @@ public:
 
 	void setdestinationports(const std::set<USHORT> &ports);
 	void setsourceports(const std::set<USHORT> &ports);
+    void setports(const std::set<USHORT> &local, const std::set<USHORT> &remote) {
+        setdestinationports(remote);
+        setsourceports(local);
+    }
 
 	HANDLE stop_event() const { return m_exitevt; }
 	void setactionfunc(const action_function &func = action_function());

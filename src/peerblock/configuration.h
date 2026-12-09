@@ -158,19 +158,11 @@ struct PortSet
 				for (vector<PortRange>::const_iterator iter2 = pp.Ports.begin(); iter2 != pp.Ports.end(); ++iter2) {
 					PortRange pr =(PortRange) *iter2;
 
-					if (pr.Start <= pr.End)
-					{
-						if (pp.Type == Destination || pp.Type == Both) {
-							for (USHORT i = pr.Start; i <= pr.End; i++) {
-								DestinationPorts.insert(i);
-							}
-						}
-
-						if (pp.Type == Source || pp.Type == Both) {
-							for (USHORT i = pr.Start; i <= pr.End; i++) {
-								SourcePorts.insert(i);
-							}
-						}
+					// The counter must be able to advance past TCP port 65535.
+					for (unsigned int port = pr.Start; port <= pr.End; ++port) {
+						auto value = static_cast<USHORT>(port);
+						if (pp.Type == Destination || pp.Type == Both) DestinationPorts.insert(value);
+						if (pp.Type == Source || pp.Type == Both) SourcePorts.insert(value);
 					}
 				}
 			}

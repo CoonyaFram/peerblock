@@ -210,12 +210,13 @@ struct NativeWfp::Impl {
             FwpmFreeMemory0(reinterpret_cast<void**>(&layer));
         }
         FWP_VALUE0 *option = nullptr;
-        Check(FwpmEngineGetOption0(engine, FWPM_ENGINE_COLLECT_NET_EVENTS, &option), "FwpmEngineGetOption0");
-        eventLogging = option->type == FWP_UINT32 && option->uint32 != 0;
-        FwpmFreeMemory0(reinterpret_cast<void**>(&option));
-        if (eventLogging) {
-            FWPM_NET_EVENT_SUBSCRIPTION0 subEvents{};
-            Check(FwpmNetEventSubscribe1(engine, &subEvents, notify, this, &subscription), "FwpmNetEventSubscribe1");
+        if (FwpmEngineGetOption0(engine, FWPM_ENGINE_COLLECT_NET_EVENTS, &option) == ERROR_SUCCESS) {
+            const bool collecting = option->type == FWP_UINT32 && option->uint32 != 0;
+            FwpmFreeMemory0(reinterpret_cast<void**>(&option));
+            if (collecting) {
+                FWPM_NET_EVENT_SUBSCRIPTION0 subEvents{};
+                eventLogging = FwpmNetEventSubscribe1(engine, &subEvents, notify, this, &subscription) == ERROR_SUCCESS;
+            }
         }
     }
     ~Impl() {
@@ -295,20 +296,7 @@ struct NativeWfp::Impl {
         std::lock_guard<std::mutex> guard(delivery);
         if (callback && WaitForSingleObject(stop, 0) == WAIT_TIMEOUT) callback(result);
     }
-    void setPorts(bool local, std::set<USHORT> ports) {
-        std::lock_guard<std::mutex> guard(state);
-        auto &current = local ? localPorts : remotePorts;
-        if (ports == current) return;
-        if (hasInstalledPolicy()) {
-            auto &ids = local ? localIds : remoteIds;
-            Transaction tx(engine);
-            Remove(engine, ids);
-            auto next = Ports(engine, ports, local ? FWPM_CONDITION_IP_LOCAL_PORT : FWPM_CONDITION_IP_REMOTE_PORT);
-            tx.commit();
-            ids.swap(next);
-        }
-        current.swap(ports);
-    }
+
 };
 
 NativeWfp::NativeWfp() : impl(new Impl) { impl->open(); }
@@ -372,8 +360,28 @@ void NativeWfp::setblock(bool enable) {
     }
     impl->enabled = enable;
 }
-void NativeWfp::setsourceports(const std::set<USHORT> &ports) { impl->setPorts(true, ports); }
-void NativeWfp::setdestinationports(const std::set<USHORT> &ports) { impl->setPorts(false, ports); }
+void NativeWfp::setports(std::set<USHORT> local, std::set<USHORT> remote) {
+    std::lock_guard<std::mutex> guard(impl->state);
+    const bool localChanged = local != impl->localPorts, remoteChanged = remote != impl->remotePorts;
+    if (!localChanged && !remoteChanged) return;
+    if (impl->hasInstalledPolicy()) {
+        Transaction tx(impl->engine);
+        Ids localIds, remoteIds;
+        if (localChanged) {
+            Remove(impl->engine, impl->localIds);
+            localIds = Ports(impl->engine, local, FWPM_CONDITION_IP_LOCAL_PORT);
+        }
+        if (remoteChanged) {
+            Remove(impl->engine, impl->remoteIds);
+            remoteIds = Ports(impl->engine, remote, FWPM_CONDITION_IP_REMOTE_PORT);
+        }
+        tx.commit();
+        if (localChanged) impl->localIds.swap(localIds);
+        if (remoteChanged) impl->remoteIds.swap(remoteIds);
+    }
+    impl->localPorts.swap(local);
+    impl->remotePorts.swap(remote);
+}
 void NativeWfp::setUpdateAddresses(const p2p::list &list) {
     std::vector<rules::Span> ranges;
     for (const auto &r : list) ranges.push_back({r.start.ipl, r.end.ipl});

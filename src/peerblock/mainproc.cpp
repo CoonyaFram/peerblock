@@ -204,7 +204,7 @@ void SetBlockHttp(bool _block, unsigned int _time)
     auto ports = g_config.PortSet;
     ports.AllowHttp = !_block;
     ports.Merge();
-    g_filter->setdestinationports(ports.DestinationPorts);
+    g_filter->setports(ports.SourcePorts, ports.DestinationPorts);
     g_config.PortSet = std::move(ports);
 
 	// set icon to match our new state
@@ -550,11 +550,6 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 		return FALSE;
 	}
 
-#if _WIN32_WINNT >= 0x0A00
-    if (!g_filter->collectsEvents())
-        MessageBoxW(hwnd, ui::Text(L"Windows network event collection is off. Filtering can run, but new connection history is unavailable."),
-                    L"PeerBlock", MB_OK | MB_ICONINFORMATION);
-#endif
     if (firsttime) {
         DisplayStartupWizard(hwnd);
         g_config.Save();
@@ -562,8 +557,7 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 
 	// block ports
 	g_config.PortSet.Merge();
-	g_filter->setdestinationports(g_config.PortSet.DestinationPorts);
-	g_filter->setsourceports(g_config.PortSet.SourcePorts);
+	g_filter->setports(g_config.PortSet.SourcePorts, g_config.PortSet.DestinationPorts);
 
 	TRACEI("[mainproc] [Main_OnInitDialog]    getting tabs");
 	HWND tabs=GetDlgItem(hwnd, IDC_TABS);
@@ -674,6 +668,11 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 
     mainInitialized = true;
     initError = ERROR_SUCCESS;
+#if _WIN32_WINNT >= 0x0A00
+    if (!g_filter->collectsEvents())
+        MessageBoxW(hwnd, ui::Text(L"Windows connection events are unavailable. Filtering can still run. New connections will not appear in history."),
+                    L"PeerBlock", MB_OK | MB_ICONINFORMATION);
+#endif
 	return FALSE;
 }
 
