@@ -21,6 +21,8 @@
 */
 
 #include "stdafx.h"
+#include "feed_download.h"
+#include <boost/algorithm/string/predicate.hpp>
 #include "resource.h"
 #include "versioninfo.h"
 
@@ -52,29 +54,31 @@ extern TraceLog g_tlog;
 #define BUILDSTR STRINGIFY(BUILDTYPE) STRINGIFY(BUILDDATE) STRINGIFY(PB_VER_BUILDNUM)
 
 static const char *g_agent="PeerBlock/" STRINGIFY(PB_VER_MAJOR) "." STRINGIFY(PB_VER_MINOR) "." STRINGIFY(PB_VER_BUGFIX) "." STRINGIFY(PB_VER_BUILDNUM);
-static const LPCTSTR g_updateserver=_T("http://www.peerblock.com");	// displayed in Update UI
+static const LPCTSTR g_updateserver=_T("https://www.peerblock.com");	// displayed in Update UI
 const unsigned long long g_build=boost::lexical_cast<unsigned long long>(BUILDSTR);
 
 #ifdef PB_RELTYPE_STABLE
-static const char *g_updateurl="http://update.peerblock.com/pb_update.php?build="BUILDSTR;
-static const LPCTSTR g_homepage=_T("http://update.peerblock.com/latest-release");		// displayed in web-browser if new program version is found
+static const char *g_updateurl="https://update.peerblock.com/pb_update.php?build=" BUILDSTR;
+static const LPCTSTR g_homepage=_T("https://update.peerblock.com/latest-release");		// displayed in web-browser if new program version is found
 #endif
 #ifdef PB_RELTYPE_BETA
-static const char *g_updateurl="http://update.peerblock.com/pb_update_ir.php?build="BUILDSTR;
-static const LPCTSTR g_homepage=_T("http://update.peerblock.com/latest-interim-release");
+static const char *g_updateurl="https://update.peerblock.com/pb_update_ir.php?build=" BUILDSTR;
+static const LPCTSTR g_homepage=_T("https://update.peerblock.com/latest-interim-release");
 #endif
 #ifdef PB_RELTYPE_TEST
-static const char *g_updateurl="http://update.peerblock.com/pb_update_test.php?build="BUILDSTR;
-static const LPCTSTR g_homepage=_T("http://update.peerblock.com/latest-test-release");
+static const char *g_updateurl="https://update.peerblock.com/pb_update_test.php?build=" BUILDSTR;
+static const LPCTSTR g_homepage=_T("https://update.peerblock.com/latest-test-release");
 #endif
 #ifdef PB_RELTYPE_DEV
-static const char *g_updateurl="http://update.peerblock.com/pb_update_dev.php?build="BUILDSTR;
-static const LPCTSTR g_homepage=_T("http://www.peerblock.com");
+static const char *g_updateurl="https://update.peerblock.com/pb_update_dev.php?build=" BUILDSTR;
+static const LPCTSTR g_homepage=_T("https://www.peerblock.com");
 #endif
 
 static const UINT TIMER_COUNTDOWN=1;
 static unsigned short g_countdown;
 
+static const UINT WM_UPDATE_DONE = WM_APP + 30;
+static bool closeAfterUpdate, stoppingUpdates;
 static HWND g_updater=NULL;
 HWND g_hUpdateListsDlg = NULL;
 
@@ -86,7 +90,7 @@ private:
 		UpdateThread *ut;
 		string url;
 		path tempfile;
-		FILE *fp;
+		feeds::Sink sink;
 		DynamicList *list;
 		int index;
 		bool finished;
@@ -94,7 +98,6 @@ private:
 
 		HandleData(UpdateThread *ut)
 			: ut(ut)
-			, fp(NULL)
 			, list(NULL)
 			, finished(false)
 			, progress(0.0)
@@ -111,6 +114,10 @@ private:
 
 	HWND hwnd, list, progress;
 	bool autoupdate;
+    vector<DynamicList> feedsToUpdate;
+    bool updateApp = false, updateFeeds = false;
+    long proxyType = 0;
+    tstring proxyAddress, subscriber, pin, providerId;
 
 
 
@@ -148,7 +155,7 @@ private:
 					allow.optimize(true);
 
 					if(g_filter) {
-						g_filter->setranges(allow, false);
+						g_filter->setUpdateAddresses(allow);
 					}
 				}
 			}
@@ -157,13 +164,25 @@ private:
 		TRACEV("[UpdateThread] [preconnect_func]  < Leaving routine.");
 
 	} // End of preconnect_func()
+    static curl_socket_t OpenUpdateSocket(void *context, curlsocktype purpose, curl_sockaddr *address) {
+        if (purpose != CURLSOCKTYPE_IPCXN) return CURL_SOCKET_BAD;
+        try {
+            preconnect_func(context, &address->addr, address->addrlen);
+        } catch (const std::exception &) {
+            return CURL_SOCKET_BAD;
+        }
+        return socket(address->family, address->socktype, address->protocol);
+    }
+
 
 
 
 	static size_t append_func(void *data, size_t size, size_t count, void *arg) {
-		size_t ret=size*count;
+		if (size && count > 4096 / size) return 0;
+        size_t ret=size*count;
 
-		((string*)arg)->append((const char*)data, ret);
+		if (ret > 4096 || ((string*)arg)->size() > 4096-ret) return 0;
+        try { ((string*)arg)->append((const char*)data, ret); } catch (...) { return 0; }
 
 		return ret;
 	}
@@ -173,6 +192,7 @@ private:
 		TRACED("[UpdateThread] [progress_func]  > Entering routine.");
 
 		HandleData *data=(HandleData*)arg;
+        if (data->ut->Aborted()) return 1;
 
 		if(total>0.0) {
 			data->progress=min(pos/total*100.0, 100.0);
@@ -242,7 +262,13 @@ private:
 
 public:
 	int changes;
-	bool aborted;
+    LONG abortRequested;
+    bool updatepb = false;
+    set<int> errors;
+    std::exception_ptr failure;
+
+    void Abort() { InterlockedExchange(&abortRequested, 1); }
+    bool Aborted() { return InterlockedCompareExchange(&abortRequested, 0, 0) != 0; }
 
 	UpdateThread()
 		: hwnd(NULL)
@@ -250,7 +276,7 @@ public:
 		, progress(NULL)
 		, autoupdate(false)
 		, changes(0)
-		, aborted(false)
+		, abortRequested(0)
 		, progressmod(0.0)
 		, maxprogress(0.0)
 	{
@@ -263,22 +289,44 @@ public:
 		, progress(progress)
 		, autoupdate(autoupdate)
 		, changes(0)
-		, aborted(false)
+		, abortRequested(0)
 		, progressmod(0.0)
 		, maxprogress(0.0)
 	{
-		TRACEI("[UpdateThread] [UpdateThread]    created thread class");
+		feedsToUpdate = g_config.DynamicLists;
+        updateApp = g_config.UpdatePeerBlock;
+        updateFeeds = g_config.UpdateLists;
+        proxyType = g_config.UpdateProxyType;
+        proxyAddress = g_config.UpdateProxy;
+        subscriber = g_config.IblUsername;
+        pin = g_config.IblPin;
+        if (updateFeeds && std::any_of(feedsToUpdate.begin(), feedsToUpdate.end(), [](const DynamicList &l) {
+                return l.Enabled && (boost::istarts_with(l.Url, L"https://list.iblocklist.com/") ||
+                                     boost::istarts_with(l.Url, L"http://list.iblocklist.com/")); }) && g_config.EnsureUniqueId())
+            g_config.Save();
+        providerId = g_config.UniqueId;
 	}
 
-	~UpdateThread()
-	{
-		if(!allowed.empty() && g_filter) {
-			g_filter->setranges(p2p::list(), false);
-		}
-		TRACEI("[UpdateThread] [UpdateThread]    destroyed thread class");
-	}
+    void PublishResults() {
+        for (const auto &result : feedsToUpdate) {
+            auto it = std::find_if(g_config.DynamicLists.begin(), g_config.DynamicLists.end(), [&](const DynamicList &item) {
+                return item.Key == result.Key && item.Url == result.Url;
+            });
+            if (it != g_config.DynamicLists.end()) {
+                it->LastUpdate = result.LastUpdate;
+                it->LastDownload = result.LastDownload;
+                it->FailedUpdate = result.FailedUpdate;
+                it->CacheByKey = result.CacheByKey;
+            }
+        }
+    }
 
-
+    void ClearUpdateAddresses() {
+        if (!allowed.empty()) {
+            if (g_filter) g_filter->setUpdateAddresses(p2p::list());
+            allowed.clear();
+        }
+    }
 
 	//============================================================================================
 	//
@@ -294,16 +342,14 @@ public:
 	{
 		TRACEV("[UpdateThread] [_Process]  > Entering routine.");
 		unsigned short total=0;
-		bool updatepb=false;
 		bool updatelists=false;
 
-		set<int> errors;
 
-		if(g_config.UpdatePeerBlock) total+=1;
-		if(g_config.UpdateLists)
+		if(updateApp) total+=1;
+		if(updateFeeds)
 		{
-			for(vector<DynamicList>::size_type i=0; i<g_config.DynamicLists.size(); i++) {
-				if(g_config.DynamicLists[i].Enabled) {
+			for(vector<DynamicList>::size_type i=0; i<feedsToUpdate.size(); i++) {
+				if(feedsToUpdate[i].Enabled) {
 					total++;
 					updatelists=true;
 				}
@@ -312,7 +358,7 @@ public:
 
 		if(total>0)
 		{
-			const string proxy=TSTRING_UTF8(g_config.UpdateProxy);
+			const string proxy=TSTRING_UTF8(proxyAddress);
 
 			string build;
 			vector<CURL*> handles;
@@ -327,14 +373,14 @@ public:
 				maxprogress=total*100.0;
 			}
 
-			curl_global_init(CURL_GLOBAL_WIN32);
+			curl_global_init(CURL_GLOBAL_DEFAULT);
 
 			CURLM *multi=curl_multi_init();
 
 			///////////////////////////////////////////////
 			/// Update PeerBlock
 
-			if(g_config.UpdatePeerBlock)
+			if(updateApp)
 			{
 				TRACEI("[UpdateThread] [_Process]    updating peerblock");
 				TCHAR buf[128];
@@ -351,14 +397,22 @@ public:
 				if(site)
 				{
 					TRACEV("[UpdateThread] [_Process]    curl returned site, now setting options");
-					curl_easy_setopt(site, CURLOPT_PRECONNECT, preconnect_func);
-					curl_easy_setopt(site, CURLOPT_PRECONNECTDATA, &allowed);
-					curl_easy_setopt(site, CURLOPT_FOLLOWLOCATION, 1);
+					curl_easy_setopt(site, CURLOPT_OPENSOCKETFUNCTION, OpenUpdateSocket);
+					curl_easy_setopt(site, CURLOPT_OPENSOCKETDATA, &allowed);
+					curl_easy_setopt(site, CURLOPT_FOLLOWLOCATION, 1L);
+                    curl_easy_setopt(site, CURLOPT_CONNECTTIMEOUT, 20L);
+                    curl_easy_setopt(site, CURLOPT_LOW_SPEED_LIMIT, 1L);
+                    curl_easy_setopt(site, CURLOPT_LOW_SPEED_TIME, 60L);
 					curl_easy_setopt(site, CURLOPT_PROGRESSFUNCTION, progress_func);
 					curl_easy_setopt(site, CURLOPT_PROGRESSDATA, data);
 					curl_easy_setopt(site, CURLOPT_NOPROGRESS, 0);
 					curl_easy_setopt(site, CURLOPT_USERAGENT, g_agent);
 					curl_easy_setopt(site, CURLOPT_URL, g_updateurl);
+#if LIBCURL_VERSION_NUM >= 0x075500
+                    curl_easy_setopt(site, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+#else
+                    curl_easy_setopt(site, CURLOPT_REDIR_PROTOCOLS, (long)CURLPROTO_HTTPS);
+#endif
 					curl_easy_setopt(site, CURLOPT_WRITEFUNCTION, append_func);
 					curl_easy_setopt(site, CURLOPT_WRITEDATA, &build);
 					curl_easy_setopt(site, CURLOPT_FAILONERROR, 1);
@@ -367,7 +421,7 @@ public:
 					if(proxy.length()>0)
 					{
 						curl_easy_setopt(site, CURLOPT_PROXY, proxy.c_str());
-						curl_easy_setopt(site, CURLOPT_PROXYTYPE, g_config.UpdateProxyType);
+						curl_easy_setopt(site, CURLOPT_PROXYTYPE, proxyType);
 					}
 
 					hdata.push_back(data);
@@ -412,27 +466,26 @@ public:
 			///////////////////////////////////////////////
 			/// Update dynamic lists
 
-			if(g_config.UpdateLists && updatelists)
+			if(updateFeeds && updatelists)
 			{
 				TRACEI("[UpdateThread] [_Process]    updating dynamic lists");
 				time_t curtime=time(NULL);
 
-				for(vector<DynamicList>::size_type i=0; i<g_config.DynamicLists.size(); i++)
+				for(vector<DynamicList>::size_type i=0; i<feedsToUpdate.size(); i++)
 				{
-					if(!g_config.DynamicLists[i].Enabled)
+					if(!feedsToUpdate[i].Enabled)
 					{
-						tstring strBuf = boost::str(tformat(_T("[UpdateThread] [_Process]    list not enabled, so not updating url: [%1%]")) % g_config.DynamicLists[i].Url );
-						TRACEBUFI(strBuf);
+						TRACEI("[UpdateThread] skipping disabled list");
 						continue;
 					}
 
-					const path file=g_config.DynamicLists[i].File();
+					const path file=feedsToUpdate[i].File();
 
-					tstring strBuf = boost::str(tformat(_T("[UpdateThread] [_Process]    updating file:[%1%] from url:[%2%]"))
-						%  file.c_str() % g_config.DynamicLists[i].Url );
+					tstring strBuf = boost::str(tformat(_T("[UpdateThread] [_Process]    updating file:[%1%]"))
+						% file.c_str() );
 					TRACEBUFI(strBuf);
 
-					time_t elapsedTime = curtime-g_config.DynamicLists[i].LastUpdate;
+					time_t elapsedTime = curtime-feedsToUpdate[i].LastUpdate;
 					bool fileExists = path::exists(file);
 					DWORD fileSize = 0;
 
@@ -453,50 +506,35 @@ public:
 						TRACEI("[UpdateThread] [_Process]    + file does not exist");
 					}
 
-					if(elapsedTime >= 43200 || !fileExists || fileSize==0)
+					if(elapsedTime >= 43200 || feedsToUpdate[i].FailedUpdate || !fileExists || fileSize==0)
 					{
 						HandleData *data=new HandleData(this);
 
-						data->list=&g_config.DynamicLists[i];
-						data->tempfile=g_config.DynamicLists[i].TempFile();
+						data->list=&feedsToUpdate[i];
+						data->tempfile=feedsToUpdate[i].TempFile();
 
 						// check for I-Blocklist Subscription, append params to URL if so
-						tstring url(g_config.DynamicLists[i].Url);
-						if (!g_config.IblUsername.empty() && !g_config.IblPin.empty())
-						{
-							if ((string::npos != url.find(_T("http://list.iblocklist.com/?list="))
-                                || string::npos != url.find(_T("https://list.iblocklist.com/?list="))) 
-								&& string::npos == url.find(_T("username="))
-								&& string::npos == url.find(_T("id="))
-								&& string::npos == url.find(_T("pin="))
-								)
-							{
-								// old style iblocklist.com lists:  http://list.iblocklist.com/?list=tor
-								url += _T("&username=") + g_config.IblUsername + _T("&pin=") + g_config.IblPin;
-							}
-							else if ((string::npos != url.find(_T("http://list.iblocklist.com/lists/"))
-                                || string::npos != url.find(_T("https://list.iblocklist.com/lists/")))
-								&& string::npos == url.find(_T("username="))
-								&& string::npos == url.find(_T("id="))
-								&& string::npos == url.find(_T("pin="))
-								)
-							{
-								// new ("friendly") style iblocklist.com lists:  http://list.iblocklist.com/lists/atma/atma
-								url += _T("?username=") + g_config.IblUsername + _T("&pin=") + g_config.IblPin;
-							}
-						}
+						tstring url(feedsToUpdate[i].Url);
+                        const tstring origin = _T("https://list.iblocklist.com/");
+                        if (boost::istarts_with(url, _T("http://list.iblocklist.com/")))
+                            url.insert(4, _T("s"));
+                        const bool provider = boost::istarts_with(url, origin);
+                        if (provider && !subscriber.empty() && !pin.empty() &&
+                            (url.compare(origin.size(), 6, _T("?list=")) == 0 ||
+                             url.compare(origin.size(), 6, _T("lists/")) == 0) &&
+                            url.find(_T("username=")) == tstring::npos && url.find(_T("id=")) == tstring::npos &&
+                            url.find(_T("pin=")) == tstring::npos) {
+                            url += url.find(_T('?')) == tstring::npos ? _T("?") : _T("&");
+                            url += _T("username=") + subscriber + _T("&pin=") + pin;
+                        }
 
-                        if (string::npos != url.find(_T("list.iblocklist.com")))
+                        if (provider)
                         {
-                            if(g_config.EnsureUniqueId())
-                            {
-                                g_config.Save();
-                            }
                             if (string::npos != url.find(_T("?")))
                             {
-                                url += _T("&uid=") + g_config.UniqueId;
+                                url += _T("&uid=") + providerId;
                             } else {
-                                url += _T("?uid=") + g_config.UniqueId;
+                                url += _T("?uid=") + providerId;
                             }
 
                             if (!fileExists || fileSize == 0)
@@ -512,38 +550,38 @@ public:
 
 						if(!path::exists(data->tempfile.without_leaf())) path::create_directory(data->tempfile.without_leaf());
 
-						data->fp=_tfopen(data->tempfile.c_str(), _T("wbT"));
+						data->sink.file=_tfopen(data->tempfile.c_str(), _T("wbT"));
 
-						if(data->fp)
+						if(data->sink.file)
 						{
 							CURL *site=curl_easy_init();
+                                if (site && !feeds::Configure(site, data->url.c_str(), boost::istarts_with(url, L"https://"), data->sink)) {
+                                    curl_easy_cleanup(site);
+                                    site = nullptr;
+                                }
 							if(site)
 							{
-								curl_easy_setopt(site, CURLOPT_PRECONNECT, preconnect_func);
-								curl_easy_setopt(site, CURLOPT_PRECONNECTDATA, &allowed);
-								curl_easy_setopt(site, CURLOPT_FOLLOWLOCATION, 1);
+								curl_easy_setopt(site, CURLOPT_OPENSOCKETFUNCTION, OpenUpdateSocket);
+								curl_easy_setopt(site, CURLOPT_OPENSOCKETDATA, &allowed);
 								curl_easy_setopt(site, CURLOPT_PROGRESSFUNCTION, progress_func);
 								curl_easy_setopt(site, CURLOPT_PROGRESSDATA, data);
 								curl_easy_setopt(site, CURLOPT_NOPROGRESS, 0);
 								curl_easy_setopt(site, CURLOPT_USERAGENT, g_agent);
-								curl_easy_setopt(site, CURLOPT_URL, data->url.c_str());
-								curl_easy_setopt(site, CURLOPT_WRITEFUNCTION, NULL);
-								curl_easy_setopt(site, CURLOPT_WRITEDATA, data->fp);
 								curl_easy_setopt(site, CURLOPT_PRIVATE, data);
 								curl_easy_setopt(site, CURLOPT_ERRORBUFFER, data->errbuf);
 
 								if(proxy.length()>0)
 								{
 									curl_easy_setopt(site, CURLOPT_PROXY, proxy.c_str());
-									curl_easy_setopt(site, CURLOPT_PROXYTYPE, g_config.UpdateProxyType);
+									curl_easy_setopt(site, CURLOPT_PROXYTYPE, proxyType);
 								}
 
-								if(g_config.DynamicLists[i].LastDownload && path::exists(g_config.DynamicLists[i].File()))
+								if(feedsToUpdate[i].LastDownload && fileExists && fileSize)
 								{
-									tstring strBuf = boost::str(tformat(_T("[UpdateThread] [_Process]    + checking against last-downloaded time:[%1%]")) % g_config.DynamicLists[i].LastDownload );
+									tstring strBuf = boost::str(tformat(_T("[UpdateThread] [_Process]    + checking against last-downloaded time:[%1%]")) % feedsToUpdate[i].LastDownload );
 									TRACEBUFI(strBuf);
 									curl_easy_setopt(site, CURLOPT_TIMECONDITION, CURL_TIMECOND_IFMODSINCE);
-									curl_easy_setopt(site, CURLOPT_TIMEVALUE, g_config.DynamicLists[i].LastDownload);
+									curl_easy_setopt(site, CURLOPT_TIMEVALUE_LARGE, static_cast<curl_off_t>(feedsToUpdate[i].LastDownload));
 								}
 								else curl_easy_setopt(site, CURLOPT_TIMECONDITION, CURL_TIMECOND_NONE);
 
@@ -555,7 +593,7 @@ public:
 							else
 							{
 								TRACEW("[UpdateThread] [_Process]    *  Dynamic-list site not found by curl!");
-								fclose(data->fp);
+								fclose(data->sink.file);
 								{
 									try
 									{
@@ -563,22 +601,22 @@ public:
 									}
 									catch(exception &ex)
 									{
-										ExceptionBox(hwnd, ex, __FILE__, __LINE__);
+										if (!failure) failure = std::current_exception();
 									}
 								}
 
 								delete data;
 								data=NULL;
-								g_config.DynamicLists[i].FailedUpdate=true;
+								feedsToUpdate[i].FailedUpdate=true;
 							}
 						}
 						else
 						{
-							TRACEW("[UpdateThread] [_Process]    *  Couldn't open data->fp!");
+							TRACEW("[UpdateThread] [_Process]    *  Couldn't open data->sink.file!");
 							delete data;
 							data=NULL;
 
-							g_config.DynamicLists[i].FailedUpdate=true;
+							feedsToUpdate[i].FailedUpdate=true;
 						}
 
 						if(list)
@@ -586,11 +624,11 @@ public:
 							TRACEI("[UpdateThread] [_Process]    found list, adding stuff to list-view");
 
 							lvi.iSubItem=0;
-							lvi.pszText=(LPTSTR)g_config.DynamicLists[i].Description.c_str();
+							lvi.pszText=(LPTSTR)feedsToUpdate[i].Description.c_str();
 							ListView_InsertItem(list, &lvi);
 
 							lvi.iSubItem=1;
-							lvi.pszText=(LPTSTR)g_config.DynamicLists[i].Url.c_str();
+							lvi.pszText=(LPTSTR)feedsToUpdate[i].Url.c_str();
 							ListView_SetItem(list, &lvi);
 
 							const tstring str=LoadString(data?IDS_CONNECTING:IDS_ERRFILEOPEN);
@@ -614,11 +652,11 @@ public:
 							TRACEV("[UpdateThread] [_Process]    setting list-items, \"no update needed\"");
 
 							lvi.iSubItem=0;
-							lvi.pszText=(LPTSTR)g_config.DynamicLists[i].Description.c_str();
+							lvi.pszText=(LPTSTR)feedsToUpdate[i].Description.c_str();
 							ListView_InsertItem(list, &lvi);
 
 							lvi.iSubItem=1;
-							lvi.pszText=(LPTSTR)g_config.DynamicLists[i].Url.c_str();
+							lvi.pszText=(LPTSTR)feedsToUpdate[i].Url.c_str();
 							ListView_SetItem(list, &lvi);
 
 							const tstring str=LoadString(IDS_NOUPDATENEEDED);
@@ -630,7 +668,7 @@ public:
 						}
 
 						TRACEV("[UpdateThread] [_Process]    finished updating list");
-						g_config.DynamicLists[i].FailedUpdate=false;
+						feedsToUpdate[i].FailedUpdate=false;
 					}
 				}
 			}
@@ -646,26 +684,27 @@ public:
 				///////////////////////////////////////////////
 				/// Perform Updates
 
-				int max;
-				fd_set read, write, error;
-
-				int running;
-				TRACEI("[UpdateThread] [_Process]    performing updates");
-				while(curl_multi_perform(multi, &running)==CURLM_CALL_MULTI_PERFORM);
-
-				TRACEV("[UpdateThread] [_Process]    called initial curl_multi_perform");
-				while(!aborted && running)
-				{
-					FD_ZERO(&read); FD_ZERO(&write); FD_ZERO(&error);
-					curl_multi_fdset(multi, &read, &write, &error, &max);
-
-					timeval tv={2,0};
-
-					if(select(FD_SETSIZE, &read, &write, &error, &tv)!=-1)
-					{
-						while(curl_multi_perform(multi, &running)==CURLM_CALL_MULTI_PERFORM);
-						TRACED("[UpdateThread] [_Process]    called curl_multi_perform");
-
+                int running = 1;
+                bool first = true;
+                while (!Aborted() && running) {
+                    if (!first) {
+#if LIBCURL_VERSION_NUM >= 0x074200
+                        if (curl_multi_poll(multi, NULL, 0, 250, NULL) != CURLM_OK) break;
+#else
+                        fd_set rd, wr, errors;
+                        FD_ZERO(&rd); FD_ZERO(&wr); FD_ZERO(&errors);
+                        int maxfd = -1;
+                        curl_multi_fdset(multi, &rd, &wr, &errors, &maxfd);
+                        timeval timeout = {0, 250000};
+                        if (maxfd < 0) Sleep(100);
+                        else select(0, &rd, &wr, &errors, &timeout);
+#endif
+                    }
+                    first = false;
+                    CURLMcode result;
+                    do { result = curl_multi_perform(multi, &running); } while (result == CURLM_CALL_MULTI_PERFORM);
+                    if (result != CURLM_OK) break;
+                    {
 						int msgs;
 						while(CURLMsg *msg=curl_multi_info_read(multi, &msgs))
 						{
@@ -680,10 +719,10 @@ public:
 								data->progress=100.0;
 								if(this->progress) this->UpdateProgress();
 
-								if(data->fp)
+								if(data->sink.file)
 								{
-									fclose(data->fp);
-									data->fp=NULL;
+									if (fclose(data->sink.file) != 0) msg->data.result = CURLE_WRITE_ERROR;
+									data->sink.file=NULL;
 								}
 
 								if(msg->data.result==CURLE_OK)
@@ -710,22 +749,23 @@ public:
 											try
 											{
 												// Verify that list is useful
-												p2p::list testlist;
-												LoadList(data->tempfile, testlist);
-												if (testlist.size() > 0)
+												if (feeds::Install(data->tempfile.file_str(), data->list->DownloadFile().file_str(), feeds::HttpGzip(msg->easy_handle)))
 												{
 													// Overwrite old list-file
 													TRACES("[UpdateThread] [_Process]    Verified newly downloaded list, so overwriting old list");
-													path::move(data->tempfile, data->list->File(), true);
 													data->list->FailedUpdate=false;
 
 													time(&data->list->LastUpdate);
-													time(&data->list->LastDownload);
+													data->list->CacheByKey = true;
+                                                    curl_off_t modified = -1;
+                                                    curl_easy_getinfo(msg->easy_handle, CURLINFO_FILETIME_T, &modified);
+                                                    data->list->LastDownload = modified > 0 ? static_cast<time_t>(modified) : 0;
 													changes++;
 												}
 												else
 												{
-													// Failed to verify!
+													data->list->FailedUpdate = true;
+                                                // Failed to verify!
 													TRACEW("[UpdateThread] [_Process]    Newly downloaded list failed verification: has 0 elements!!");
 
 													// copy over to .failed
@@ -750,7 +790,7 @@ public:
 											}
 											catch(exception &ex)
 											{
-												ExceptionBox(hwnd, ex, __FILE__, __LINE__);
+												if (!failure) failure = std::current_exception();
 												data->list->FailedUpdate=true;
 
 												try
@@ -828,7 +868,7 @@ public:
 											}
 										}
 									}
-									else if(code==304)
+									else if(code==304 && data->list && path::exists(data->list->File()))
 									{
 										TRACEI("[UpdateThread] [_Process]    NO UPDATE AVAILABLE; code:[304]");
 										if(data->list)
@@ -1058,7 +1098,7 @@ public:
 									}
 									catch(exception &ex)
 									{
-										ExceptionBox(hwnd, ex, __FILE__, __LINE__);
+										if (!failure) failure = std::current_exception();
 									}
 								}
 							}
@@ -1076,7 +1116,7 @@ public:
 					HandleData *data;
 					curl_easy_getinfo(handles[i], CURLINFO_PRIVATE, &data);
 
-					if(list && aborted && !data->finished) {
+					if(list && Aborted() && !data->finished) {
 						TRACEW("[UpdateThread] [_Process]    processing aborted before finished");
 						const tstring str=LoadString(IDS_ABORTED);
 						lvi.iItem=data->index;
@@ -1085,14 +1125,14 @@ public:
 						ListView_SetItem(list, &lvi);
 					}
 
-					if(data->fp) fclose(data->fp);
+					if(data->sink.file) fclose(data->sink.file);
 
 					if(data->list) {
 						try {
 							if(path::exists(data->tempfile)) path::remove(data->tempfile);
 						}
 						catch(exception &ex) {
-							ExceptionBox(hwnd, ex, __FILE__, __LINE__);
+							if (!failure) failure = std::current_exception();
 						}
 					}
 
@@ -1110,125 +1150,71 @@ public:
 				delete hdata[i];
 			}
 
-			if(!aborted && updatepb && MessageBox(hwnd, IDS_PBUPDATETEXT, IDS_PBUPDATE, MB_ICONQUESTION|MB_YESNO)==IDYES)
-			{
-				TRACEI("[UpdateThread] [_Process]    program update found; showing homepage");
-				ShellExecute(NULL, NULL, g_homepage, NULL, NULL, SW_SHOWNORMAL);
-			}
-		}
+        }
+        return changes;
+    }
 
-		HWND abort=GetDlgItem(hwnd, IDC_ABORT);
-		HWND close=GetDlgItem(hwnd, IDC_CLOSE);
+    void operator()() {
+        try { _Process(); }
+        catch (...) { failure = std::current_exception(); }
+        try { ClearUpdateAddresses(); }
+        catch (...) { failure = std::current_exception(); }
+        PostMessage(hwnd, WM_UPDATE_DONE, 0, 0);
+    }
 
-		SendMessage(hwnd, DM_SETDEFID, IDC_CLOSE, 0);
-		SetFocus(close);
-
-		EnableWindow(abort, FALSE);
-		EnableWindow(close, TRUE);
-
-		TRACEI("[UpdateThread] [_Process]    finished downloading updates");
-
-		if(IsWindowVisible(hwnd))
-		{
-			TRACEV("[UpdateThread] [_Process]    waiting for update-window to close");
-			if(g_config.UpdateCountdown==0) {
-				TRACEI("[UpdateThread] [_Process]    closing window now, since UpdateCountdown == 0");
-				if(g_updater==(HWND)-1) EndDialog(hwnd, changes);
-				else DestroyWindow(hwnd);
-			}
-			if(g_config.UpdateCountdown>0) {
-				TRACEI("[UpdateThread] [_Process]    starting countdown, since UpdateCountdown > 0");
-				g_countdown=(unsigned short)g_config.UpdateCountdown;
-				tstring s=boost::str(tformat(LoadString(IDS_CLOSEX))%g_countdown);
-				SetDlgItemText(hwnd, IDC_CLOSE, s.c_str());
-
-				SetTimer(hwnd, TIMER_COUNTDOWN, 1000, NULL);
-			}
-		}
-		else if(g_updater==(HWND)-1)
-		{
-			TRACEV("[UpdateThread] [_Process]    window not visible, g_updater:[FFFFFFFF]:  calling EndDialog()");
-			if (!EndDialog(hwnd, changes))
-			{
-				DWORD err = GetLastError();
-				if (err == 5) // access denied
-				{
-					SendMessage(hwnd, WM_CLOSE, 0, 0);
-				}
-				else
-				{
-					TRACEERR("[UpdateThread] [_Process]", L"ERROR calling EndDialog(), trying WM_CLOSE", GetLastError());
-					SendMessage(hwnd, WM_CLOSE, 0, 0);
-				}
-			}
-		}
-		else
-		{
-			TRACEV("[UpdateThread] [_Process]    closing invisible auto-update window");
-			if (!DestroyWindow(hwnd))
-			{
-				DWORD err = GetLastError();
-				if (err == 5) // access denied
-				{
-					SendMessage(hwnd, WM_CLOSE, 0, 0);
-				}
-				else
-				{
-					TRACEERR("[UpdateThread] [_Process]", L"ERROR calling DestroyWindow(), trying WM_CLOSE", GetLastError());
-					SendMessage(hwnd, WM_CLOSE, 0, 0);
-				}
-			}
-		}
-
-		// if any errors were detected, pop up the error window
-		if (!errors.empty()) 
-		{
-            ListUpdateErrorWin(hwnd, errors);
-		}
-
-		TRACEV("[UpdateThread] [_Process]  < Leaving routine.");
-		return changes;
-
-	} // End of _Process()
-
-
-
-	int Process() {
-		try {
-			return this->_Process();
-		}
-		catch(exception &ex) {
-			UncaughtExceptionBox(hwnd, ex, __FILE__, __LINE__);
-			return 0;
-		}
-		catch(...) {
-			UncaughtExceptionBox(hwnd, __FILE__, __LINE__);
-			return 0;
-		}
-	}
-
-	void operator()() {
-		this->Process();
-	}
+    void ShowResults() {
+        if (failure) {
+            try { std::rethrow_exception(failure); }
+            catch (const std::exception &ex) { UncaughtExceptionBox(hwnd, ex, __FILE__, __LINE__); }
+            catch (...) { UncaughtExceptionBox(hwnd, __FILE__, __LINE__); }
+        }
+        if (!Aborted() && updatepb && MessageBox(hwnd, IDS_PBUPDATETEXT, IDS_PBUPDATE, MB_ICONQUESTION|MB_YESNO) == IDYES)
+            ShellExecute(NULL, NULL, g_homepage, NULL, NULL, SW_SHOWNORMAL);
+        if (!Aborted() && !errors.empty()) ListUpdateErrorWin(hwnd, errors);
+    }
 };
 
 static UpdateThread g_ut;
 static boost::shared_ptr<thread> g_updatethread;
 
+static void CloseUpdateDialog(HWND hwnd) {
+    if (g_updater == (HWND)-1) EndDialog(hwnd, g_ut.changes);
+    else DestroyWindow(hwnd);
+}
 
+static void UpdateLists_OnClose(HWND hwnd) {
+    if (g_updatethread) {
+        closeAfterUpdate = true;
+        g_ut.Abort();
+    } else CloseUpdateDialog(hwnd);
+}
 
-static void UpdateLists_OnClose(HWND hwnd)
-{
-	g_ut.aborted=true;
-
-	if(g_updater==(HWND)-1)
-		EndDialog(hwnd, g_ut.changes);
-	else
-		DestroyWindow(hwnd);
-
-} // End of UpdateLists_OnClose()
-
-
+static void UpdateLists_OnDone(HWND hwnd) {
+    if (!g_updatethread) return;
+    g_updatethread->join();
+    g_updatethread.reset();
+    if (closeAfterUpdate) {
+        CloseUpdateDialog(hwnd);
+        return;
+    }
+    g_ut.ShowResults();
+    if (!IsWindow(hwnd)) return;
+    if (!IsWindowVisible(hwnd) || g_config.UpdateCountdown == 0) {
+        CloseUpdateDialog(hwnd);
+        return;
+    }
+    HWND close = GetDlgItem(hwnd, IDC_CLOSE);
+    EnableWindow(GetDlgItem(hwnd, IDC_ABORT), FALSE);
+    EnableWindow(close, TRUE);
+    SendMessage(hwnd, DM_SETDEFID, IDC_CLOSE, 0);
+    SetFocus(close);
+    if (g_config.UpdateCountdown > 0) {
+        g_countdown = static_cast<unsigned short>(g_config.UpdateCountdown);
+        tstring text = boost::str(tformat(LoadString(IDS_CLOSEX)) % g_countdown);
+        SetWindowText(close, text.c_str());
+        SetTimer(hwnd, TIMER_COUNTDOWN, 1000, NULL);
+    }
+}
 
 static void UpdateLists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 {
@@ -1236,13 +1222,9 @@ static void UpdateLists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNoti
 	{
 		TRACEI("[UpdateLists_OnCommand]    IDC_ABORT");
 		EnableWindow(GetDlgItem(hwnd, IDC_ABORT), FALSE);
-		g_ut.aborted=true;
+		g_ut.Abort();
 	}
-	else if(id==IDC_CLOSE) {
-		TRACEI("[UpdateLists_OnCommand]    IDC_CLOSE");
-		if(g_updater==(HWND)-1) EndDialog(hwnd, g_ut.changes);
-		else DestroyWindow(hwnd);
-	}
+	else if(id==IDC_CLOSE) UpdateLists_OnClose(hwnd);
 
 } // End of UpdateLists_OnCommand()
 
@@ -1252,11 +1234,14 @@ static void UpdateLists_OnDestroy(HWND hwnd)
 {
 	TRACEI("[UpdateLists_OnDestroy]  > Entering routine.");
 
-	TRACEI("[UpdateLists_OnDestroy]    loading lists");
-	if(g_ut.changes>0) LoadLists(GetParent(hwnd));
-
-	TRACEI("[UpdateLists_OnDestroy]    resetting update-thread");
-	g_updatethread.reset();
+    const bool interrupted = static_cast<bool>(g_updatethread);
+    if (interrupted) {
+        g_ut.Abort();
+        g_updatethread->join_dispatch();
+        g_updatethread.reset();
+    }
+    g_ut.PublishResults();
+    if (!interrupted && !stoppingUpdates && g_filter && g_ut.changes > 0) LoadLists(GetParent(hwnd));
 
 	TRACEI("[UpdateLists_OnDestroy]    updating list columns");
 	HWND list=GetDlgItem(hwnd, IDC_LIST);
@@ -1332,6 +1317,8 @@ static BOOL UpdateLists_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	UpdateLists_OnSize(hwnd, 0, rc.right, rc.bottom);
 
 	TRACEI("[UpdateLists_OnInitDialog]    spawning updatethread");
+    stoppingUpdates = false;
+    closeAfterUpdate = false;
 	g_ut=UpdateThread(hwnd, list, GetDlgItem(hwnd, IDC_PROGRESS), false);
 	g_updatethread=boost::shared_ptr<thread>(new thread(boost::ref(g_ut)));
 
@@ -1395,6 +1382,7 @@ static void UpdateLists_OnTimer(HWND hwnd, UINT id)
 
 
 static INT_PTR CALLBACK UpdateLists_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		switch(msg) {
 			HANDLE_MSG(hwnd, WM_CLOSE, UpdateLists_OnClose);
@@ -1404,7 +1392,13 @@ static INT_PTR CALLBACK UpdateLists_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, 
 			HANDLE_MSG(hwnd, WM_INITDIALOG, UpdateLists_OnInitDialog);
 			HANDLE_MSG(hwnd, WM_SIZE, UpdateLists_OnSize);
 			HANDLE_MSG(hwnd, WM_TIMER, UpdateLists_OnTimer);
-			case WM_DIALOG_ICON_REFRESH:
+            case ui::LanguageChanged:
+                ui::SetColumns(GetDlgItem(hwnd, IDC_LIST), {LoadString(IDS_DESCRIPTION), LoadString(IDS_TASK), LoadString(IDS_STATUS)});
+                return TRUE;
+			case WM_UPDATE_DONE:
+                UpdateLists_OnDone(hwnd);
+                return TRUE;
+            case WM_DIALOG_ICON_REFRESH:
 				RefreshDialogIcon(hwnd);
 				return 1;
 			default: return 0;
@@ -1446,6 +1440,19 @@ static INT_PTR CALLBACK UpdateLists_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, 
 ///   is already in progress.
 /// </remarks>
 //
+void StopListUpdates()
+{
+    if (!g_hUpdateListsDlg) return;
+    stoppingUpdates = true;
+    closeAfterUpdate = true;
+    if (g_updatethread) {
+        g_ut.Abort();
+        g_updatethread->join_dispatch();
+        g_updatethread.reset();
+    }
+    CloseUpdateDialog(g_hUpdateListsDlg);
+}
+
 int UpdateLists(HWND parent)
 {
 	TRACEI("[UpdateLists]  > Entering routine.");

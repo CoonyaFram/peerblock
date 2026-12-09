@@ -21,8 +21,9 @@
 
 #pragma once
 
-#include <boost\lockfree\fifo.hpp>
+#include "threadx.hpp"
 #include <string>
+#include <atomic>
 #include <windows.h>
 
 using namespace std;
@@ -39,52 +40,23 @@ typedef enum TRACELOG_LEVEL {
 	TRACELOG_LEVEL_MAX
 } TracelogLevel;
 
-typedef struct TRACELOG_ENTRY {
-	tstring Message;
-	TRACELOG_LEVEL Level;
-	DWORD Tid;
-} TracelogEntry;
-
-#ifndef _DEBUG
-	static const TRACELOG_LEVEL TRACELOG_LEVEL_DEFAULT = TRACELOG_LEVEL_VERBOSE;
-#else
-	static const TRACELOG_LEVEL TRACELOG_LEVEL_DEFAULT = TRACELOG_LEVEL_INFO;
-#endif
-
-static const int TRACELOG_QUEUE_LENGTH = 20;
-
+static const TracelogLevel TRACELOG_LEVEL_DEFAULT = TRACELOG_LEVEL_INFO;
 
 class TraceLog {
-
-private:
-	bool HaveLogfile;
-	TracelogLevel LoggingLevel;
-	tstring LogfileName;
-
-	// TODO:  switch to wofstream or ofstream depending on unicode or not
-	wofstream LogFile;
-
-	boost::lockfree::fifo<TRACELOG_ENTRY *> MsgQueue;
-	boost::lockfree::fifo<TRACELOG_ENTRY *> MsgFreelist;
-
-
+    ::mutex lock;
+    std::atomic<TracelogLevel> level;
+    tstring filename;
+    std::wofstream file;
 public:
-	HANDLE LoggingReady;
-	HANDLE LoggingMutex; // TODO:  Change this to PG2 mutex-object
-
-	void LogMessage(tstring messsage, TracelogLevel level);
-	void LogErrorMessage(tstring location, tstring buf, DWORD err);
-	void SetLogfile(tstring filename = _T("peerblock.log"));
-	void SetLoglevel(TRACELOG_LEVEL level);
-	void StartLogging();
-	void StopLogging();
-
-	void ProcessMessages();
-
-	TraceLog();
-	~TraceLog();
+    TraceLog();
+    void LogMessage(const TCHAR *message, TracelogLevel severity);
+    void LogMessage(const tstring &message, TracelogLevel severity) { LogMessage(message.c_str(), severity); }
+    void LogErrorMessage(tstring location, tstring message, DWORD error);
+    void SetLogfile(tstring name = _T("peerblock.log"));
+    void SetLoglevel(TracelogLevel severity);
+    void StartLogging();
+    void StopLogging();
 };
-
 
 #define TRACEC(msg)		g_tlog.LogMessage(_T(msg), TRACELOG_LEVEL_CRITICAL);
 #define TRACEE(msg)		g_tlog.LogMessage(_T(msg), TRACELOG_LEVEL_ERROR);

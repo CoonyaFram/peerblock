@@ -38,9 +38,9 @@ pbfilter_base::pbfilter_base()
 	, m_allowcount(0)
 	, m_thread(NULL)
 	, m_exitevt(NULL)
+    , m_readevt(NULL)
 	, m_blocklabelsid(0)
 	, m_allowlabelsid(0)
-	, m_runthread(false)
 {}
 
 
@@ -48,16 +48,22 @@ pbfilter_base::pbfilter_base()
 void pbfilter_base::start_thread()
 {
 	TRACEV("[pbfilter_base] [start_thread]  > Entering routine.");
-	m_runthread = true;
 
 	m_exitevt = CreateEvent(0, TRUE, FALSE, 0);
-	if(!m_exitevt) throw win32_error("CreateEvent", 0);
+	if (!m_exitevt) throw win32_error("CreateEvent");
+    m_readevt = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!m_readevt) {
+        DWORD error = GetLastError();
+        CloseHandle(m_exitevt);
+        throw win32_error("CreateEvent", error);
+    }
 
 	TRACEI("[pbfilter_base] [start_thread]    creating thread_thunk");
 	m_thread = CreateThread(0, 0, thread_thunk, this, 0, 0);
 	if(!m_thread) {
 		DWORD err = GetLastError();
 
+		CloseHandle(m_readevt);
 		CloseHandle(m_exitevt);
 
 		TRACEE("[pbfilter_base] [start_thread]    ERROR creating thread_thunk!!");
@@ -77,13 +83,13 @@ void pbfilter_base::start_thread()
 void pbfilter_base::stop_thread()
 {
 	TRACEV("[pbfilter_base] [stop_thread]  > Entering routine.");
-	m_runthread = false;
 	SetEvent(m_exitevt);
 
 	TRACEV("[pbfilter_base] [stop_thread]    waiting for thread to terminate");
 	WaitForSingleObject(m_thread, INFINITE);
 
 	CloseHandle(m_thread);
+	CloseHandle(m_readevt);
 	CloseHandle(m_exitevt);
 	TRACEV("[pbfilter_base] [stop_thread]  < Leaving routine.");
 
@@ -106,7 +112,6 @@ void pbfilter_base::setblock(bool block)
 			TRACEI("[pbfilter_base] [setblock]    resetting m_block to: [false]");
 		}
 
-		m_block = block;
 		int data = block ? 1 : 0;
 
 		TRACEI("[pbfilter_base] [setblock]    sending block request to driver...");
@@ -117,6 +122,7 @@ void pbfilter_base::setblock(bool block)
 			TRACEERR("[pbfilter_base] [setblock]", L"sending block request to driver", ret);
 			throw win32_error("DeviceIoControl", ret);
 		}
+		m_block = block;
 	}
 	else
 	{
@@ -130,144 +136,91 @@ void pbfilter_base::setblock(bool block)
 
 
 
-void pbfilter_base::setranges(const p2p::list &ranges, bool block)
+void pbfilter_base::setUpdateAddresses(const p2p::list &ranges)
 {
-	typedef stdext::hash_map<std::wstring, const wchar_t*> hmap_type;
+    const size_t header = offsetof(PBRANGES, ranges);
+    if (ranges.size() > (MAXDWORD - header) / sizeof(PBIPRANGE))
+        throw std::length_error("IP list exceeds the driver transfer limit");
+    const DWORD bytes = static_cast<DWORD>(header + ranges.size() * sizeof(PBIPRANGE));
+    std::unique_ptr<PBRANGES, decltype(&free)> data(static_cast<PBRANGES*>(malloc(bytes)), &free);
+    if (!data) throw std::bad_alloc();
+    data->block = 0;
+    data->count = static_cast<ULONG>(ranges.size());
+    std::unordered_map<std::wstring, size_t> offsets;
+    std::vector<wchar_t> names;
+    boost::uint64_t addresses = 0;
+    size_t i = 0;
+    for (const auto &range : ranges) {
+        auto added = offsets.emplace(range.name, names.size() + 1);
+        if (added.second) {
+            names.insert(names.end(), range.name.begin(), range.name.end());
+            names.push_back(L'\0');
+        }
+        PBIPRANGE &dest = data->ranges[i++];
+        dest.label = added.first->second;
+        dest.start = range.start.ipl;
+        dest.end = range.end.ipl;
+        addresses += static_cast<boost::uint64_t>(dest.end) - dest.start + 1;
+    }
 
-	TRACEV("[pbfilter_base] [setranges]  > Entering routine.");
+    // Keep a notification's generation and label buffer together, including during replacement.
+    mutex::scoped_lock guard(m_labelslock);
+    data->labelsid = m_allowlabelsid + 1;
+    DWORD error = m_filter.write(IOCTL_PEERBLOCK_SETUPDATEALLOW, data.get(), bytes);
+    if (error != ERROR_SUCCESS) throw win32_error("DeviceIoControl", error);
+    m_allowlabelsid = data->labelsid;
+    m_allowlabels.swap(names);
+    m_allowcount = addresses;
+}
 
-	hmap_type labels;
-	std::vector<wchar_t> labelsbuf;
-	unsigned int ipcount = 0;
+std::shared_ptr<const rules::Index> pbfilter_base::currentPolicy() const {
+    mutex::scoped_lock lock(m_labelslock);
+    return m_policy;
+}
 
-	TRACEV("[pbfilter_base] [setranges]    initial for-loop");
+void pbfilter_base::setpolicy(std::shared_ptr<const rules::Index> index) {
+    const size_t header = offsetof(PBRANGES, ranges);
+    if (index->policy.size() > (MAXDWORD - header) / sizeof(PBIPRANGE))
+        throw std::length_error("IPv4 policy exceeds driver transfer limit");
+    const DWORD bytes = static_cast<DWORD>(header + index->policy.size() * sizeof(PBIPRANGE));
+    std::unique_ptr<PBRANGES, decltype(&free)> data(static_cast<PBRANGES*>(calloc(1, bytes)), &free);
+    if (!data) throw std::bad_alloc();
+    data->block = 1;
+    data->count = static_cast<ULONG>(index->policy.size());
+    if (data->count) memcpy(data->ranges, index->policy.data(), bytes-header);
+    mutex::scoped_lock lock(m_labelslock);
+    data->labelsid = m_blocklabelsid + 1;
+    std::uint64_t cutoff = 0;
+    m_retired.push_back({0, m_blocklabelsid, m_policy});
+    const DWORD error = m_filter.rawio(IOCTL_PEERBLOCK_SETDIRECTIONS, data.get(), bytes, &cutoff, sizeof(cutoff));
+    if (error != ERROR_SUCCESS) {
+        m_retired.pop_back();
+        throw win32_error("Installing connection policy (matching pbfilter.sys required)", error);
+    }
+    if (cutoff <= m_consumed || cutoff == m_cutoff || !m_policy) m_retired.pop_back();
+    else m_retired.back().until = cutoff;
+    m_cutoff = cutoff;
+    m_blocklabelsid = data->labelsid;
+    m_policy = std::move(index);
+    m_blockcount = m_policy->addressCount;
+}
 
-	for(p2p::list::const_iterator iter = ranges.begin(); iter != ranges.end(); ++iter)
-	{
-		const wchar_t* &label = labels[iter->name];
-
-		if(!label) {
-			label = (const wchar_t*)labelsbuf.size();
-
-			labelsbuf.insert(labelsbuf.end(), iter->name.begin(), iter->name.end());
-			labelsbuf.push_back(L'\0');
-		}
-	}
-
-	TRACEV("[pbfilter_base] [setranges]    second for-loop");
-
-	for(hmap_type::iterator iter = labels.begin(); iter != labels.end(); ++iter) {
-		iter->second = (&labelsbuf.front()) + (std::vector<wchar_t>::size_type)iter->second;
-	}
-
-	DWORD pbrsize = (DWORD)offsetof(PBRANGES, ranges[ranges.size()]);
-
-	PBRANGES *pbr = (PBRANGES*)malloc(pbrsize);
-	if(!pbr) throw std::bad_alloc();
-
-	pbr->block = block ? 1 : 0;
-	pbr->count = (ULONG)ranges.size();
-
-	TRACEV("[pbfilter_base] [setranges]    third for-loop");
-
-	unsigned int i = 0;
-	for(p2p::list::const_iterator iter = ranges.begin(); iter != ranges.end(); ++iter) {
-		pbr->ranges[i].label = labels[iter->name];
-		pbr->ranges[i].start = iter->start.ipl;
-		pbr->ranges[i++].end = iter->end.ipl;
-
-		ipcount += iter->end.ipl - iter->start.ipl + 1;
-	}
-
-	DWORD ret;
-	{
-		// TODO: this mutex doesn't appear necessary, and removing it fixes the "hangs at startup" bug; but is it safe?
-		//TRACEV("[pbfilter_base] [setranges]    about to acquire mutex");
-		//mutex::scoped_lock lock(m_lock);
-		//TRACEV("[pbfilter_base] [setranges]    acquired mutex");
-
-		pbr->labelsid = block ? (m_blocklabelsid + 1) : (m_allowlabelsid + 1);
-
-		ret = m_filter.write(IOCTL_PEERBLOCK_SETRANGES, pbr, pbrsize);
-		if(ret == ERROR_SUCCESS) {
-			if(block) {
-				++m_blocklabelsid;
-				m_blockcount = ipcount;
-				m_blocklabels.swap(labelsbuf);
-			}
-			else {
-				++m_allowlabelsid;
-				m_allowcount = ipcount;
-				m_allowlabels.swap(labelsbuf);
-			}
-		}
-		//TRACEV("[pbfilter_base] [setranges]    mutex leaving scope");
-	}
-
-	free(pbr);
-
-	TRACEV("[pbfilter_base] [setranges]  < Leaving routine.");
-
-	if(ret != ERROR_SUCCESS) {
-		throw win32_error("DeviceIoControl", ret);
-	}
-
-} // End of setranges()
-
-
+static void WritePorts(driver &device, DWORD request, const std::set<USHORT> &ports)
+{
+    std::vector<USHORT> values(ports.begin(), ports.end());
+    DWORD error = device.write(request, values.data(), static_cast<DWORD>(values.size() * sizeof(USHORT)));
+    if (error != ERROR_SUCCESS) throw win32_error("DeviceIoControl", error);
+}
 
 void pbfilter_base::setdestinationports(const std::set<USHORT> &ports)
 {
-	USHORT *nports = (USHORT*) malloc(sizeof(USHORT) * ports.size());
-	ULONG pcount = 0;
-
-	TRACEI("[pbfilter_base] [setdestinationports]  > Entering routine.");
-	for (set<USHORT>::const_iterator it = ports.begin(); it != ports.end(); ++it)
-	{
-		nports[pcount++] = *it;
-		TRACEI("[pbfilter_base] [setdestinationports]    ...iter...");
-	}
-
-	TRACEI("[pbfilter_base] [setdestinationports]    finished parsing ports");
-	DWORD ret = m_filter.write(IOCTL_PEERBLOCK_SETDESTINATIONPORTS, nports, (DWORD)(sizeof(USHORT) * ports.size()));
-
-	if (ret != ERROR_SUCCESS)
-	{
-		TRACEERR("[pbfilter_base] [setdestinationports]", L"Problems talking to driver", ret);
-		throw win32_error("DeviceIoControl", ret);
-	}
-
-	TRACEI("[pbfilter_base] [setdestinationports]  < Leaving Routine.");
-
-} // End of setdestinationports()
-
+    WritePorts(m_filter, IOCTL_PEERBLOCK_SETDESTINATIONPORTS, ports);
+}
 
 void pbfilter_base::setsourceports(const std::set<USHORT> &ports)
 {
-	USHORT *nports = (USHORT*) malloc(sizeof(USHORT) * ports.size());
-	ULONG pcount = 0;
-
-	TRACEI("[pbfilter_base] [setsourceports]  > Entering routine.");
-	for (set<USHORT>::const_iterator it = ports.begin(); it != ports.end(); ++it)
-	{
-		nports[pcount++] = *it;
-		TRACEI("[pbfilter_base] [setsourceports]    ...iter...");
-	}
-
-	TRACEI("[pbfilter_base] [setsourceports]    finished parsing ports");
-	DWORD ret = m_filter.write(IOCTL_PEERBLOCK_SETSOURCEPORTS, nports, (DWORD)(sizeof(USHORT) * ports.size()));
-
-	if (ret != ERROR_SUCCESS)
-	{
-		TRACEERR("[pbfilter_base] [setsourceports]", L"Problems talking to driver", ret);
-		throw win32_error("DeviceIoControl", ret);
-	}
-
-	TRACEI("[pbfilter_base] [setsourceports]  < Leaving Routine.");
-
-} // End of setsourceports()
-
-
+    WritePorts(m_filter, IOCTL_PEERBLOCK_SETSOURCEPORTS, ports);
+}
 
 void pbfilter_base::setactionfunc(const action_function &func)
 {
@@ -283,12 +236,8 @@ void pbfilter_base::setactionfunc(const action_function &func)
 void pbfilter_base::thread_func()
 {
 	TRACEV("[pbfilter_base] [thread_func]  > Entering routine.");
-	HANDLE evts[2];
-
-	evts[0] = CreateEvent(0, TRUE, FALSE, 0);
-	evts[1] = m_exitevt;
-
-	while(m_runthread) {
+	HANDLE evts[] = {m_readevt, m_exitevt};
+	while (WaitForSingleObject(m_exitevt, 0) == WAIT_TIMEOUT) {
 		OVERLAPPED ovl = {0};
 		ovl.hEvent = evts[0];
 
@@ -296,28 +245,16 @@ void pbfilter_base::thread_func()
 
 		TRACEV("[pbfilter_base] [thread_func]    sending IOCTL_PEERBLOCK_GETNOTIFICATION to driver");
 		DWORD ret = m_filter.read(IOCTL_PEERBLOCK_GETNOTIFICATION, &pbn, sizeof(pbn), &ovl);
-		if(ret != ERROR_SUCCESS) {
-			TRACEW("[pbfilter_base] [thread_func]    ERROR reading from filter driver");
-			if(ret == ERROR_OPERATION_ABORTED) break;
-			else {
-				std::wcout << L"error: read failed." << std::endl;
-			}
-		}
-
-		// waiting for overlapped-event (0), or exit-event (1)
-		TRACEV("[pbfilter_base] [thread_func]    waiting for notification from driver");
-		ret = WaitForMultipleObjects(2, evts, FALSE, INFINITE);
-		if(ret > (WAIT_OBJECT_0 + 1)) {
-			std::wcout << L"error: WaitForMultipleObjects failed." << std::endl;
-		}
-
-		TRACEV("[pbfilter_base] [thread_func]    received driver notification");
-		if(!m_runthread) {
-			TRACEI("[pbfilter_base] [thread_func]    thread terminating");
-			m_filter.cancelio();
-			m_filter.getresult(&ovl);
-			break;
-		}
+        if (ret != ERROR_SUCCESS) {
+            TRACEERR("[pbfilter_base]", L"reading a driver notification", ret);
+            break;
+        }
+        ret = WaitForMultipleObjects(2, evts, FALSE, INFINITE);
+        if (ret != WAIT_OBJECT_0 || WaitForSingleObject(m_exitevt, 0) == WAIT_OBJECT_0) {
+            m_filter.cancelio();
+            m_filter.getresult(&ovl);
+            break;
+        }
 
 		ret = m_filter.getresult(&ovl);
 		if(ret == ERROR_SUCCESS)
@@ -352,13 +289,36 @@ void pbfilter_base::thread_func()
 				a.dest.addr6 = pbn.dest.addr6;
 			}
 
-			{
-				TRACEV("[pbfilter_base] [thread_func]    acquiring mutex");
-				mutex::scoped_lock lock(m_lock);
-
-				if(pbn.label && ((a.type == action::blocked && pbn.labelsid == m_blocklabelsid) || (a.type == action::allowed && pbn.labelsid == m_allowlabelsid))) {
-					a.label = pbn.label;
-				}
+            if (a.type == action::blocked) {
+                std::shared_ptr<const rules::Index> index;
+                {
+                    mutex::scoped_lock guard(m_labelslock);
+                    if (pbn.labelsid == m_blocklabelsid) index = m_policy;
+                    else for (const auto &retired : m_retired)
+                        if (retired.generation == pbn.labelsid) { index = retired.index; break; }
+                    ++m_consumed;
+                    while (!m_retired.empty() && m_retired.front().until <= m_consumed) m_retired.pop_front();
+                }
+                if (index) {
+                    auto trace = std::make_shared<rules::Trace>(index->Explain(static_cast<unsigned>(pbn.label >> 2),
+                                                                                static_cast<unsigned>(pbn.label & 3)));
+                    if (!trace->hits.empty()) {
+                        for (const auto &hit : trace->hits) {
+                            if (!a.label.empty()) a.label += L"; ";
+                            a.label += hit.source;
+                            if (!hit.label.empty()) a.label += L" / " + hit.label;
+                        }
+                        a.trace = std::move(trace);
+                    }
+                }
+                if (!a.trace) a.label = L"Source information unavailable";
+            } else if (pbn.label && a.type == action::allowed) {
+                mutex::scoped_lock guard(m_labelslock);
+                if (pbn.labelsid == m_allowlabelsid && pbn.label <= m_allowlabels.size())
+                    a.label = &m_allowlabels[pbn.label - 1];
+            }
+            {
+                mutex::scoped_lock lock(m_lock);
 
 				if(m_onaction)
 				{
@@ -384,7 +344,6 @@ void pbfilter_base::thread_func()
 		ResetEvent(evts[0]);
 	}
 
-	CloseHandle(evts[0]);
 	TRACEV("[pbfilter_base] [thread_func]  < Leaving routine.");
 }
 

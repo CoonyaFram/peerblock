@@ -29,6 +29,7 @@
 using namespace std;
 using namespace sqlite3x;
 
+static bool mainInitialized;
 static UINT WM_TRAY_CREATED;
 static UINT WM_PB_VISIBLE;
 static UINT WM_PB_LOADLISTS;
@@ -36,6 +37,7 @@ static const UINT WM_PB_TRAY=WM_APP+2;
 static const UINT TRAY_ID=1;
 static const UINT TIMER_BLINKTRAY=1;
 static const UINT TIMER_PROCESSDB=2;
+static const UINT TIMER_WFP_HEALTH=4;
 static const UINT TIMER_TEMPALLOWHTTP=3; // used to "Allow HTTP for X Minutes"
 
 bool g_trayactive;
@@ -118,8 +120,7 @@ HICON DetermineIcon()
 //    - Called by Log_OnCommand() if user clicked Enable/Disable button on main UI
 //
 /// <summary>
-///   Updates our internal state to Block/Allow HTTP (temporarily, if requested), and notifies
-///   the driver.
+///   Applies the filtering change before updating the configuration and controls.
 /// </summary>
 /// <param name="block">
 ///   True if we are being set to Enabled, meaning we will start filtering network traffic.
@@ -132,8 +133,22 @@ void SetBlock(bool block)
 	tstring strBuf = boost::str(tformat(_T("[mainproc] [SetBlock]   setting PeerBlock blocking from [%1%] to [%2%]"))
 		% g_config.Block % block);
 	TRACEBUFI(strBuf);
-	g_config.Block=block;
-	g_filter->setblock(block);
+    try {
+        g_filter->setblock(block);
+    } catch (const std::exception &ex) {
+        if (!mainInitialized) throw;
+#if _WIN32_WINNT >= 0x0A00
+        if (g_filter->health() != ERROR_SUCCESS) {
+            SendMessage(g_main, WM_TIMER, TIMER_WFP_HEALTH, 0);
+            return;
+        }
+#endif
+        const auto message = ui::Format(L"Could not change filtering. The previous setting is still in effect. %1%",
+                                        {ui::Diagnostic(ex.what())});
+        MessageBoxW(g_main, message.c_str(), L"PeerBlock", MB_OK | MB_ICONERROR);
+        return;
+    }
+    g_config.Block = block;
 
 	g_nid.hIcon = DetermineIcon();
 	if(g_trayactive) Shell_NotifyIcon(NIM_MODIFY, &g_nid);
@@ -144,6 +159,14 @@ void SetBlock(bool block)
 	SendDialogIconRefreshMessage();
 
 	SendMessage(g_tabs[0].Tab, WM_LOG_HOOK, 0, 0);
+    if (mainInitialized) {
+        try { g_config.Save(); }
+        catch (const std::exception &ex) {
+            const auto message = ui::Format(L"The filtering change is active, but the setting could not be saved. %1%",
+                                            {ui::Diagnostic(ex.what())});
+            MessageBoxW(g_main, message.c_str(), L"PeerBlock", MB_OK | MB_ICONWARNING);
+        }
+    }
 	TRACEV("[mainproc] [SetBlock]  < Leaving routine.");
 
 } // End of SetBlock()
@@ -178,9 +201,11 @@ void SetBlockHttp(bool _block, unsigned int _time)
 	TRACEBUFI(strBuf);
 
 	// setup new PortAllow style http-blocking
-	g_config.PortSet.AllowHttp = !_block;
-	g_config.PortSet.Merge();
-	g_filter->setdestinationports(g_config.PortSet.DestinationPorts);
+    auto ports = g_config.PortSet;
+    ports.AllowHttp = !_block;
+    ports.Merge();
+    g_filter->setports(ports.SourcePorts, ports.DestinationPorts);
+    g_config.PortSet = std::move(ports);
 
 	// set icon to match our new state
 	if (g_config.Block)
@@ -244,15 +269,13 @@ void SetBlockHttp(bool _block, unsigned int _time)
 void Shutdown()
 {
 	TRACES("[mainproc] [Shutdown]    Shutting down PeerBlock.");
+    StopListUpdates();
 
 	if(g_filter)
 	{
 		TRACES("[mainproc] [Shutdown]    Resetting filter driver on exit");
 		g_filter.reset();
 	}
-
-	TRACES("[mainproc] [Shutdown]    Shutting down winsock");
-	WSACleanup();
 
 	TRACES("[mainproc] [Shutdown]    Finished shutting down PeerBlock.");
 
@@ -268,6 +291,7 @@ static void Main_OnClose(HWND hwnd) {
 
 static void Main_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 {
+    if (ui::ChooseLanguage(hwnd, id)) return;
 	switch(id)
 	{
 		case ID_TRAY_PEERBLOCK:
@@ -358,7 +382,8 @@ static void Main_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 				lastBlockTime = g_lastblocktime;
 			}
 
-			if (exitTime > lastBlockTime + 1000 * g_config.RecentBlockWarntime)
+			if (!g_config.Block || !g_config.RecentBlockWarntime || !lastBlockTime ||
+                static_cast<ULONGLONG>(exitTime - lastBlockTime) >= 1000ULL * g_config.RecentBlockWarntime)
 			{
 				TRACEI("[mainproc] [Main_OnCommand]    sufficient time has passed since last block, exiting program");
 			}
@@ -388,7 +413,8 @@ static void Main_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 static void Main_OnDestroy(HWND hwnd)
 {
 	TRACEI("[mainproc] [Main_OnDestroy]    destroying main window");
-	{
+	if (mainInitialized) {
+        mainInitialized = false;
 		TRACEI("[mainproc] [Main_OnDestroy]    writing config out to disk");
 		try {
 			g_config.Save();
@@ -430,7 +456,7 @@ static void Main_OnEndSession(HWND hwnd, BOOL fEnding)
 	if(fEnding)
 	{
 		TRACEW("[mainproc] [Main_OnEndSession]    System requires immediate termination, due to shutdown/logoff.");
-		Main_OnDestroy(hwnd);
+		DestroyWindow(hwnd);
 		Shutdown();
 		TRACES("PeerBlock is now exiting, due to Windows shutdown/logoff.  Have a nice day!");
 	}
@@ -463,6 +489,8 @@ static void Main_OnSize(HWND hwnd, UINT state, int cx, int cy);
 static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 {
 	g_main=hwnd;
+    int &initError = *reinterpret_cast<int*>(lParam);
+    ui::CheckLanguageMenu(hwnd);
 
 	TRACEI("[mainproc] [Main_OnInitDialog]  > Entering routine.");
 
@@ -470,15 +498,8 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	bool firsttime=false;
 	try
 	{
-		if(!g_config.Load())
-		{
-			TRACEI("[mainproc] [Main_OnInitDialog]    displaying first-time wizard");
-			DisplayStartupWizard(hwnd);
-			g_config.Save();
-			firsttime=true;
-		}
-		else
-		{
+        firsttime = !g_config.Load();
+        if (!firsttime) {
 			TRACES("[mainproc] [Main_OnInitDialog]    Config loaded.");
 			TRACEI("[mainproc] [Main_OnInitDialog]    checking if previous-release updates are required");
 			PerformPrevRelUpdates(hwnd);
@@ -497,8 +518,6 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	{
 		TRACEC("[mainproc] [Main_OnInitDialog]    Exception trying to load config!");
 		ExceptionBox(hwnd, ex, __FILE__, __LINE__);
-		DestroyWindow(hwnd);
-		PostQuitMessage(0);
 		return FALSE;
 	}
 
@@ -513,45 +532,33 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	catch(peerblock_error &ex)
 	{
 		PeerBlockExceptionBox(NULL, ex);
-		DestroyWindow(hwnd);
-		PostQuitMessage(0);
 		return FALSE;
 	}
 	catch(win32_error &ex)
 	{
 		DWORD code = ex.error();
-		if (code == 577)
-		{
-			const tstring text=boost::str(tformat(LoadString(IDS_UNSIGNEDDRIVERTEXT)) % ex.func() % ex.error() % ex.what());
-			MessageBox(hwnd, text, IDS_DRIVERERR, MB_ICONERROR|MB_OK);
-		}
-		else
-		{
-			const tstring text=boost::str(tformat(LoadString(IDS_DRIVERERRWIN32TEXT)) % ex.func() % ex.error() % ex.what());
-			MessageBox(hwnd, text, IDS_DRIVERERR, MB_ICONERROR|MB_OK);
-		}
+        const auto message = ui::Format(L"Windows filtering could not start. Check administrator access and the Base Filtering Engine service. Error %1% (%2%).",
+            {std::to_wstring(code), ui::Diagnostic(ex.func() ? ex.func() : "WFP")});
+        MessageBoxW(hwnd, message.c_str(), ui::Text(L"PeerBlock - Filtering inactive"), MB_OK | MB_ICONERROR);
 
-		DestroyWindow(hwnd);
-		PostQuitMessage(0);
+        initError = static_cast<int>(code);
 		return FALSE;
 	}
 	catch(exception &ex)
 	{
-		const tstring text=boost::str(tformat(LoadString(IDS_DRIVERERRTEXT))%typeid(ex).name()%ex.what());
-		MessageBox(hwnd, text, IDS_DRIVERERR, MB_ICONERROR|MB_OK);
+        MessageBoxW(hwnd, ui::Diagnostic(ex.what()).c_str(), ui::Text(L"PeerBlock - Filtering inactive"), MB_OK | MB_ICONERROR);
 
-		DestroyWindow(hwnd);
-		PostQuitMessage(0);
 		return FALSE;
 	}
 
-	TRACEI("[mainproc] [Main_OnInitDialog]    setting block, forcing to Enabled");
-	SetBlock(true);
+    if (firsttime) {
+        DisplayStartupWizard(hwnd);
+        g_config.Save();
+    }
 
 	// block ports
 	g_config.PortSet.Merge();
-	g_filter->setdestinationports(g_config.PortSet.DestinationPorts);
-	g_filter->setsourceports(g_config.PortSet.SourcePorts);
+	g_filter->setports(g_config.PortSet.SourcePorts, g_config.PortSet.DestinationPorts);
 
 	TRACEI("[mainproc] [Main_OnInitDialog]    getting tabs");
 	HWND tabs=GetDlgItem(hwnd, IDC_TABS);
@@ -581,14 +588,14 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 		SendMessage(g_tabs[0].Tab, WM_TIMER, TIMER_UPDATE, 0);
 	}
 
-	if (!firsttime)
+	SetBlock(g_config.Block);
+	if (!g_filter->currentPolicy())
 	{
 		TRACEI("[mainproc] [Main_OnInitDialog]    loading lists");
 		LoadLists(hwnd);
 		TRACES("[mainproc] [Main_OnInitDialog]    Lists loaded.");
 	}
 
-	SendMessage(g_tabs[0].Tab, WM_LOG_HOOK, 0, g_config.Block?TRUE:FALSE);
 
 	TRACEI("[mainproc] [Main_OnInitDialog]    doing other stuff");
 	g_nid.cbSize=sizeof(NOTIFYICONDATA);
@@ -643,9 +650,10 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 
 	SetTimer(hwnd, TIMER_BLINKTRAY, 500, NULL);
 	SetTimer(hwnd, TIMER_PROCESSDB, 600000, NULL);
+#if _WIN32_WINNT >= 0x0A00
+    SetTimer(hwnd, TIMER_WFP_HEALTH, 15000, nullptr);
+#endif
 
-	if(g_config.WindowHidden)
-		SetProcessWorkingSetSize(GetCurrentProcess(), (size_t)-1, (size_t)-1);
 
 	if (g_config.UpdateAtStartup && g_config.LastUpdate < g_config.LastStarted )
 	{
@@ -658,15 +666,14 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 
 		LoadLists(hwnd);
 	}
-	else if(g_filter) // HACK: This should allow us to block at startup, even if we don't update
-	{
-		TRACEI("[mainproc] [Main_OnInitDialog]    not updating at startup");
-		p2p::list allow;
-		allow.insert(p2p::range(L"Auto-allow hack", 0, 0));
-		allow.optimize(true);
-		g_filter->setranges(allow, false);
-	}
 
+    mainInitialized = true;
+    initError = ERROR_SUCCESS;
+#if _WIN32_WINNT >= 0x0A00
+    if (!g_filter->collectsEvents())
+        MessageBoxW(hwnd, ui::Text(L"Windows connection events are unavailable. Filtering can still run. New connections will not appear in history."),
+                    L"PeerBlock", MB_OK | MB_ICONINFORMATION);
+#endif
 	return FALSE;
 }
 
@@ -825,6 +832,7 @@ static void Main_ProcessDb()
 				// first delete all data from the t_history table
 				ss << "delete from t_history where time <= julianday('now', '-" << g_config.CleanupInterval << " days');";
 				g_con.executenonquery(ss.str());
+                g_con.executenonquery("delete from t_origins where id not in (select distinct originid from t_history where originid is not null);");
 				lock.commit();
 
 				// now delete all free btree page structures, as per
@@ -866,6 +874,15 @@ static void Main_ProcessDb()
 
 static void Main_OnTimer(HWND hwnd, UINT id)
 {
+#if _WIN32_WINNT >= 0x0A00
+    if (id == TIMER_WFP_HEALTH && g_filter && g_filter->health() != ERROR_SUCCESS) {
+        KillTimer(hwnd, TIMER_WFP_HEALTH);
+        MessageBoxW(hwnd, ui::Text(L"The Windows filtering session was lost. Restart PeerBlock after the Base Filtering Engine is available."),
+                    ui::Text(L"PeerBlock - Filtering inactive"), MB_OK | MB_ICONERROR);
+        DestroyWindow(hwnd);
+        return;
+    }
+#endif
 	if(id==TIMER_BLINKTRAY && g_trayactive) {
 		if(g_config.BlinkOnBlock!=Never && (GetTickCount()-6000) < g_blinkstart) {
 			if((g_trayblink=!g_trayblink)) {
@@ -935,68 +952,20 @@ static void Main_OnTray(HWND hwnd, UINT id, UINT eventMsg)
 		{
 			TRACEI("[Main_OnTray]  > Checking to see if our window is on top");
 
-			// Check four corners of our window to see if we're the visible window there
-			RECT rect;
-			GetWindowRect(hwnd, &rect);
-			rect.right -= 1;	// correct edge, since .right is the first pixel _outside_ our window
-			rect.bottom -= 1;	// correct edge, since .bottom is the first pixel _outside_ our window
-			LONG windowWidth = rect.right - rect.left;
-
-			// Also need to correctly handle part of our window being off-screen
-			int desktopWidth = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-			int desktopHeight = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-
-			tstring strBuf = boost::str(tformat(_T("[Main_OnTray]    rect:[%1%, %2%][%3%, %4%] desktop:[%5% x %6%]"))
-				% rect.left % rect.top % rect.right % rect.bottom % desktopWidth % desktopHeight);
-			TRACEBUFI(strBuf)
-
-			POINT pt;
-			HWND tgtHwnd = 0;
-			bool isOccluded = false;
-
-			// divide window into a 10 x 10 grid of points to check
-			LONG stepx = (LONG)(windowWidth / 10);
-			LONG stepy = (LONG)(desktopHeight / 10);
-			LONG x = 0;
-			LONG y = 0;
-
-			for (x = rect.left; x < rect.right + stepx; x += stepx)
-			{
-				if (x >= rect.right) x = rect.right;
-				for (y = rect.top; y < rect.bottom + stepy; y += stepy)
-				{
-					if (y > rect.bottom) y = rect.bottom;
-					pt.x = x;
-					pt.y = y;
-					tgtHwnd = WindowFromPoint(pt);
-					if (GetAncestor(tgtHwnd, GA_ROOT) != GetAncestor(hwnd, GA_ROOT) &&	// not our window
-						y >= 0 && y <= desktopHeight &&	// point x is onscreen
-						x >= 0 && x <= desktopWidth)	// point y is onscreen
-					{
-						TRACEV("[Main_OnTray] ** not our window");
-						tstring strBuf = boost::str(tformat(_T("[Main_OnTray]  * point [%1%, %2%] not our window")) % x % y );
-						TRACEBUFI(strBuf);
-						strBuf = boost::str(tformat(_T("[Main_OnTray]  * tgtHwnd:[%1%], our hwnd:[%2%]")) % tgtHwnd % hwnd );
-						TRACEBUFV(strBuf);
-						strBuf = boost::str(tformat(_T("[Main_OnTray]  * desktopHeight:[%1%], desktopWidth:[%2%]")) % desktopHeight % desktopWidth );
-						TRACEBUFV(strBuf);
-						strBuf = boost::str(tformat(_T("[Main_OnTray]  * parentHwnd:[%1%] our parentHwnd:[%2%]")) % GetParent(tgtHwnd) % GetParent(hwnd) );
-						TRACEBUFV(strBuf);
-						strBuf = boost::str(tformat(_T("[Main_OnTray]  * tgt ancestor-root:[%1%] our ancestor-root:[%2%]")) % GetAncestor(tgtHwnd, GA_ROOT) % GetAncestor(hwnd, GA_ROOT) );
-						TRACEBUFV(strBuf);
-						strBuf = boost::str(tformat(_T("[Main_OnTray]  * tgt ancestor-rootowner:[%1%] our ancestor-rootowner:[%2%]")) % GetAncestor(tgtHwnd, GA_ROOTOWNER) % GetAncestor(hwnd, GA_ROOTOWNER) );
-						TRACEBUFV(strBuf);
-						isOccluded = true;
-						break;
-					}
-				}
-				if (isOccluded) break;
-			}
-
-			if (isOccluded)
-				showWindow = true;
-			else
-				showWindow = false;
+            RECT rect;
+            GetWindowRect(hwnd, &rect);
+            // Include the last pixel and monitor origins to the left or above the primary display.
+            for (int row = 0; row <= 10 && !showWindow; ++row) {
+                for (int col = 0; col <= 10; ++col) {
+                    POINT point = {rect.left + MulDiv(rect.right - rect.left - 1, col, 10),
+                                   rect.top + MulDiv(rect.bottom - rect.top - 1, row, 10)};
+                    if (MonitorFromPoint(point, MONITOR_DEFAULTTONULL) &&
+                        GetAncestor(WindowFromPoint(point), GA_ROOT) != hwnd) {
+                        showWindow = true;
+                        break;
+                    }
+                }
+            }
 
 			TRACEI("[Main_OnTray]  < Finished checking to see if our window is on top");
 		}
@@ -1009,6 +978,7 @@ static void Main_OnTray(HWND hwnd, UINT id, UINT eventMsg)
 		GetCursorPos(&pt);
 
 		HMENU menu=LoadMenu(GetModuleHandle(NULL), MAKEINTRESOURCE(IDR_TRAYMENU));
+		ui::TranslateMenu(menu);
 		HMENU submenu=GetSubMenu(menu, 0);
 
 		CheckMenuItem(submenu, ID_TRAY_PEERBLOCK, MF_BYCOMMAND|(g_config.WindowHidden?MF_UNCHECKED:MF_CHECKED));
@@ -1117,9 +1087,6 @@ static void Main_OnVisible(HWND hwnd, BOOL visible)
 		g_config.WindowHidden=true;
 		TRACEV("[Main_OnVisible]    set g_config.WindowHidden to [TRUE]");
 
-		TRACEI("[Main_OnVisible]    about to SetProcessWorkingSetSize");
-		SetProcessWorkingSetSize(GetCurrentProcess(), (size_t)-1, (size_t)-1);
-		TRACEV("[Main_OnVisible]    finished with SetProcessWorkingSetSize");
 	}
 	TRACEI("[Main_OnVisible]  < Leaving routine.");
 
@@ -1128,6 +1095,7 @@ static void Main_OnVisible(HWND hwnd, BOOL visible)
 
 
 INT_PTR CALLBACK Main_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 
 	//TCHAR chBuf[128];
 	//if (msg != 289)
@@ -1149,6 +1117,17 @@ INT_PTR CALLBACK Main_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 			HANDLE_MSG(hwnd, WM_NOTIFY, Main_OnNotify);
 			HANDLE_MSG(hwnd, WM_SIZE, Main_OnSize);
 			HANDLE_MSG(hwnd, WM_TIMER, Main_OnTimer);
+            case ui::LanguageChanged: {
+                HWND tabs = GetDlgItem(hwnd, IDC_TABS);
+                for (size_t i = 0; i < g_tabcount; ++i) {
+                    auto title = LoadString(g_tabs[i].Title);
+                    TCITEM item{};
+                    item.mask = TCIF_TEXT;
+                    item.pszText = &title[0];
+                    TabCtrl_SetItem(tabs, i, &item);
+                }
+                return TRUE;
+            }
 			case WM_PB_TRAY:
 				Main_OnTray(hwnd, (UINT)wParam, (UINT)lParam);
 				return 1;
@@ -1174,12 +1153,12 @@ INT_PTR CALLBACK Main_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 	}
 	catch(exception &ex) {
 		UncaughtExceptionBox(hwnd, ex, __FILE__, __LINE__);
-		PostQuitMessage(0);
+		PostQuitMessage(EXIT_FAILURE);
 		return 0;
 	}
 	catch(...) {
 		UncaughtExceptionBox(hwnd, __FILE__, __LINE__);
-		PostQuitMessage(0);
+		PostQuitMessage(EXIT_FAILURE);
 		return 0;
 	}
 }

@@ -27,6 +27,7 @@
 */
 
 #include "stdafx.h"
+#include "viewer.h"
 #include "resource.h"
 using namespace std;
 
@@ -40,70 +41,31 @@ HWND g_hListsDlg = NULL;
 //------------------------------------------------------------
 // Internal routines.  If this were a class, these routines would be marked as Private.
 
-static void AddToDefLists(tstring _url, tstring _desc, List::ListType _type)
-{
-	tstring strBuf = boost::str(tformat(_T("[listsproc] [AddToDefLists]    adding url:[%1%] desc:[%2%]")) % _url % _desc );
-	TRACEBUFD(strBuf);
+struct DefaultList {
+    LPCTSTR url, name;
+    int check, view, direction;
+};
+static const DefaultList defaults[] = {
+    {L"http://list.iblocklist.com/lists/bluetack/level-1", L"Default P2P List", IDC_P2PLIST, IDC_OPENP2P, IDC_DIR_P2P},
+    {L"http://list.iblocklist.com/lists/bluetack/spyware", L"Default Spy List", IDC_SPYLIST, IDC_OPENSPY, IDC_DIR_SPY},
+    {L"http://list.iblocklist.com/lists/bluetack/ads-trackers-and-bad-pr0n", L"Default Ads List", IDC_ADSLIST, IDC_OPENADS, IDC_DIR_ADS},
+    {L"http://list.iblocklist.com/lists/bluetack/edu", L"Default Edu List", IDC_EDULIST, IDC_OPENEDU, IDC_DIR_EDU}
+};
+static const DefaultList *DefaultFor(const tstring &url) {
+    for (const auto &d : defaults)
+        if (url == d.url || (url.compare(0, 8, L"https://") == 0 && url.compare(8, tstring::npos, d.url+7) == 0)) return &d;
+    return nullptr;
+}
+static DynamicList *ConfiguredDefault(const DefaultList &d) {
+    for (auto &l : g_deflists) if (DefaultFor(l.Url) == &d) return &l;
+    return nullptr;
+}
+static void DisplayDefault(HWND hwnd, const DefaultList &d, bool enabled) {
+    CheckDlgButton(hwnd, d.check, enabled ? BST_CHECKED : BST_UNCHECKED);
+    EnableWindow(GetDlgItem(hwnd, d.view), enabled);
+    EnableWindow(GetDlgItem(hwnd, d.direction), enabled);
+}
 
-	DynamicList *list = new DynamicList;
-	list->Url = _url;
-	list->Description = _desc;
-	list->Type = _type;
-	list->Enabled = true;
-
-	g_deflists.push_back(*list);
-	g_ret|=LISTS_NEEDUPDATE;
-
-} // End of AddToDefLists()
-
-
-static void RemoveFromDefLists(tstring _url)
-{
-	tstring strBuf = boost::str(tformat(_T("[listsproc] [AddToDefLists]    removing url:[%1%]")) % _url );
-	TRACEBUFD(strBuf);
-
-	vector<DynamicList>::iterator invalid;
-	invalid = remove(g_deflists.begin(), g_deflists.end(), _url);
-	g_deflists.erase(invalid, g_deflists.end());
-	g_ret|=LISTS_NEEDRELOAD;
-
-} // End of RemoveFromDefLists()
-
-
-
-static vector<DynamicList>::size_type FindInDefLists(tstring _url)
-{
-	tstring strBuf = boost::str(tformat(_T("[listsproc] [FindInDefLists]    finding url:[%1%]")) % _url );
-	TRACEBUFV(strBuf);
-
-	for(vector<DynamicList>::size_type i=0; i<g_deflists.size(); i++)
-	{
-		strBuf = boost::str(tformat(_T("[listsproc] [FindInDefLists]    checking def[%1%] url:[%2%]")) % i % g_deflists[i].Url);
-		TRACEBUFV(strBuf);
-		if (g_deflists[i].Url.compare(_url) == 0)
-		{
-			strBuf = boost::str(tformat(_T("[listsproc] [FindInDefLists]    found def[%1%] url:[%2%]")) % i % g_deflists[i].Url);
-			TRACEBUFV(strBuf);
-			return i;
-		}
-	}
-
-	return -1;
-
-} // End of FindInDefLists()
-
-
-
-//================================================================================================
-//
-//  Lists_OnClose()
-//
-//    - Called by Lists_DlgProc()
-//
-/// <summary>
-///   Closes the List Manager window.
-/// </summary>
-//
 static void Lists_OnClose(HWND hwnd)
 {
 	TRACEI("[listsproc] [Lists_OnClose]  > Entering routine.");
@@ -120,16 +82,24 @@ static void Lists_OnClose(HWND hwnd)
 
 		List *l=(List*)lvi.lParam;
 
+		if (!l) continue; // The built-in exception list has per-entry scope and direction.
 		bool checked=(ListView_GetCheckState(list, i)!=0);
 
 		if(l->Enabled!=checked)
 		{
 			l->Enabled=checked;
+            if (const auto *feed = dynamic_cast<const DynamicList*>(l))
+                if (checked && !path::exists(feed->File())) g_ret |= LISTS_NEEDUPDATE;
 			g_ret|=LISTS_NEEDRELOAD;
 		}
 	}
 
-	EndDialog(hwnd, g_ret);
+	for (const auto &d : defaults) if (auto *item = ConfiguredDefault(d)) {
+        const auto direction = ReadListDirection(hwnd, d.direction);
+        if (item->Direction != direction) g_ret |= LISTS_NEEDRELOAD;
+        item->Direction = direction;
+    }
+    EndDialog(hwnd, g_ret);
 	TRACEI("[listsproc] [Lists_OnClose]  < Leaving routine.");
 
 } // End of Lists_OnClose()
@@ -149,6 +119,23 @@ static void Lists_OnClose(HWND hwnd)
 ///   Note that there are two InsertItem routines.  This one takes a List pointer as the third arg.
 /// </remarks>
 //
+static tstring ListTypeText(const List &item) {
+    tstring text = LoadString(item.Type == List::Allow ? IDS_ALLOW : IDS_BLOCK);
+    return text + L" / " + ui::Text(item.Direction == rules::Inbound ? L"Inbound" : item.Direction == rules::Outbound ? L"Outbound" : L"Both");
+}
+static tstring UpdateState(const List &item) {
+    const auto *feed = dynamic_cast<const DynamicList*>(&item);
+    if (!feed) return ui::Text(L"Local file");
+    bool cached = path::exists(feed->File());
+    if (feed->FailedUpdate) return cached ? ui::Text(L"Update failed; using saved list") : ui::Text(L"Update failed; no saved list");
+    if (!cached) return IsViewerMode() ? ui::Text(L"No cached download") : ui::Text(L"Awaiting download");
+    tm checked{};
+    wchar_t time[48]{};
+    if (feed->LastUpdate && localtime_s(&checked, &feed->LastUpdate) == 0 &&
+        wcsftime(time, 48, L"%Y-%m-%d %H:%M", &checked)) return ui::Format(L"Checked %1%", {time});
+    return ui::Text(L"Saved list");
+}
+
 static void InsertItem(HWND list, int index, List *plist)
 {
 	LVITEM lvi={0};
@@ -167,7 +154,7 @@ static void InsertItem(HWND list, int index, List *plist)
 
 	lvi.mask=LVIF_TEXT;
 
-	tstring buf=LoadString((plist->Type==List::Allow)?IDS_ALLOW:IDS_BLOCK);
+	tstring buf=ListTypeText(*plist);
 
 	lvi.iSubItem=1;
 	lvi.pszText=(LPTSTR)buf.c_str();
@@ -177,7 +164,10 @@ static void InsertItem(HWND list, int index, List *plist)
 	lvi.pszText=(LPTSTR)plist->Description.c_str();
 	ListView_SetItem(list, &lvi);
 
-	ListView_SetCheckState(list, index, plist->Enabled?TRUE:FALSE);
+	tstring status = UpdateState(*plist);
+    ListView_SetItemText(list, index, 3, &status[0]);
+
+    ListView_SetCheckState(list, index, plist->Enabled?TRUE:FALSE);
 
 } // End of InsertItem()
 
@@ -250,163 +240,74 @@ static void InsertColumn(HWND hList, INT iSubItem, INT iWidth, UINT idText)
 ///   Handles clicks on buttons/items on List Manager window.
 /// </summary>
 //
+// A fixed first row is owned by the application. Ordinary file/feed rows have a List pointer.
+static void UpdateExceptionRow(HWND list) {
+    const auto count = ui::Format(L"%1% entries", {std::to_wstring(g_config.Exceptions.size())});
+    ListView_SetItemText(list, 0, 3, const_cast<wchar_t*>(count.c_str()));
+}
+static void OpenExceptions(HWND hwnd, HWND list) {
+    std::vector<const List*> sources;
+    for (const auto &item : g_deflists) sources.push_back(&item);
+    for (int row = 1; row < ListView_GetItemCount(list); ++row) {
+        LVITEM item{};
+        item.mask = LVIF_PARAM;
+        item.iItem = row;
+        if (ListView_GetItem(list, &item) && item.lParam) sources.push_back(reinterpret_cast<const List*>(item.lParam));
+    }
+    ShowExceptionList(hwnd, sources);
+    UpdateExceptionRow(list);
+}
+
+static void OpenList(HWND hwnd, List &list) {
+    if (g_viewer) {
+        // Commit the manager's pending choices to this session before opening its index.
+        g_viewer->browseSource = list.Key;
+        g_ret |= LISTS_BROWSE;
+        Lists_OnClose(hwnd);
+    } else if (DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LIST), hwnd,
+                              List_DlgProc, reinterpret_cast<LPARAM>(&list)) == IDOK) {
+        g_ret |= LISTS_NEEDRELOAD;
+    }
+}
+
 static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 {
-	switch(id)
-	{
-		case IDC_P2PLIST:
-		{
-			TRACED("[listsproc] [Lists_OnCommand]    clicked on IDC_P2PLIST");
-			if (IsDlgButtonChecked(hwnd, IDC_P2PLIST)==BST_CHECKED)
-			{
-				TRACEI("[listsproc] [Lists_OnCommand]    P2P list now selected");
-				AddToDefLists(_T("http://list.iblocklist.com/lists/bluetack/level-1"), _T("Default P2P List"), List::Block);
-				EnableWindow(GetDlgItem(hwnd, IDC_OPENP2P), true);
-			}
-			else
-			{
-				TRACEI("[listsproc] [Lists_OnCommand]    P2P list now NOT selected");
-				RemoveFromDefLists(_T("http://list.iblocklist.com/lists/bluetack/level-1"));
-				EnableWindow(GetDlgItem(hwnd, IDC_OPENP2P), false);
-			}
-
-		} break; // end case IDC_P2PLIST
-
-
-		case IDC_SPYLIST:
-		{
-			TRACED("[listsproc] [Lists_OnCommand]    clicked on IDC_SPYLIST");
-			if (IsDlgButtonChecked(hwnd, IDC_SPYLIST)==BST_CHECKED)
-			{
-				TRACEI("[listsproc] [Lists_OnCommand]    Spy list now selected");
-				AddToDefLists(_T("http://list.iblocklist.com/lists/bluetack/spyware"), _T("Default Spy List"), List::Block);
-				EnableWindow(GetDlgItem(hwnd, IDC_OPENSPY), true);
-			}
-			else
-			{
-				TRACEI("[listsproc] [Lists_OnCommand]    Spy list now NOT selected");
-				RemoveFromDefLists(_T("http://list.iblocklist.com/lists/bluetack/spyware"));
-				EnableWindow(GetDlgItem(hwnd, IDC_OPENSPY), false);
-			}
-
-		} break; // end case IDC_SPYLIST
-
-
-		case IDC_ADSLIST:
-		{
-			TRACED("[listsproc] [Lists_OnCommand]    clicked on IDC_ADSLIST");
-			if (IsDlgButtonChecked(hwnd, IDC_ADSLIST)==BST_CHECKED)
-			{
-				TRACEI("[listsproc] [Lists_OnCommand]    Ads list now selected");
-				AddToDefLists(_T("http://list.iblocklist.com/lists/bluetack/ads-trackers-and-bad-pr0n"), _T("Default Ads List"), List::Block);
-				EnableWindow(GetDlgItem(hwnd, IDC_OPENADS), true);
-			}
-			else
-			{
-				TRACEI("[listsproc] [Lists_OnCommand]    Ads list now NOT selected");
-				RemoveFromDefLists(_T("http://list.iblocklist.com/lists/bluetack/ads-trackers-and-bad-pr0n"));
-				EnableWindow(GetDlgItem(hwnd, IDC_OPENADS), false);
-			}
-
-		} break; // end case IDC_ADSLIST
-
-
-		case IDC_EDULIST:
-		{
-			TRACED("[listsproc] [Lists_OnCommand]    clicked on IDC_EDULIST");
-			if (IsDlgButtonChecked(hwnd, IDC_EDULIST)==BST_CHECKED)
-			{
-				TRACEI("[listsproc] [Lists_OnCommand]    Edu list now selected");
-				AddToDefLists(_T("http://list.iblocklist.com/lists/bluetack/edu"), _T("Default Edu List"), List::Block);
-				EnableWindow(GetDlgItem(hwnd, IDC_OPENEDU), true);
-			}
-			else
-			{
-				TRACEI("[listsproc] [Lists_OnCommand]    Edu list now NOT selected");
-				RemoveFromDefLists(_T("http://list.iblocklist.com/lists/bluetack/edu"));
-				EnableWindow(GetDlgItem(hwnd, IDC_OPENEDU), false);
-			}
-
-		} break; // end case IDC_EDULIST
-
-
-		case IDC_OPENP2P:
-		{
-			TRACEI("[listsproc] [Lists_OnCommand]    clicked on IDC_OPENP2P");
-
-			vector<DynamicList>::size_type i = FindInDefLists(_T("http://list.iblocklist.com/lists/bluetack/level-1"));
-			if (i != -1)
-			{
-				TRACEV("[listsproc] [Lists_OnCommand]    found P2P list in def-lists");
-				if(DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LIST), hwnd, List_DlgProc, (LPARAM)&g_deflists[i])==IDOK)
-					g_ret|=LISTS_NEEDRELOAD;
-			}
-			else
-			{
-				TRACEW("[listsproc] [Lists_OnCommand]    couldn't find P2P list in def-lists");
-			}
-
-		} break; // end case IDC_OPENP2P
-
-
-		case IDC_OPENSPY:
-		{
-			TRACEI("[listsproc] [Lists_OnCommand]    clicked on IDC_OPENSPY");
-
-			vector<DynamicList>::size_type i = FindInDefLists(_T("http://list.iblocklist.com/lists/bluetack/spyware"));
-			if (i != -1)
-			{
-				TRACEV("[listsproc] [Lists_OnCommand]    found Spy list in def-lists");
-				if(DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LIST), hwnd, List_DlgProc, (LPARAM)&g_deflists[i])==IDOK)
-					g_ret|=LISTS_NEEDRELOAD;
-			}
-			else
-			{
-				TRACEW("[listsproc] [Lists_OnCommand]    couldn't find Spy list in def-lists");
-			}
-
-		} break; // end case IDC_OPENSPY
-
-
-		case IDC_OPENADS:
-		{
-			TRACEI("[listsproc] [Lists_OnCommand]    clicked on IDC_OPENADS");
-
-			vector<DynamicList>::size_type i = FindInDefLists(_T("http://list.iblocklist.com/lists/bluetack/ads-trackers-and-bad-pr0n"));
-			if (i != -1)
-			{
-				TRACEV("[listsproc] [Lists_OnCommand]    found Ads list in def-lists");
-				if(DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LIST), hwnd, List_DlgProc, (LPARAM)&g_deflists[i])==IDOK)
-					g_ret|=LISTS_NEEDRELOAD;
-			}
-			else
-			{
-				TRACEW("[listsproc] [Lists_OnCommand]    couldn't find P2P list in def-lists");
-			}
-
-		} break; // end case IDC_OPENADS
-
-
-		case IDC_OPENEDU:
-		{
-			TRACEI("[listsproc] [Lists_OnCommand]    clicked on IDC_OPENEDU");
-
-			vector<DynamicList>::size_type i = FindInDefLists(_T("http://list.iblocklist.com/lists/bluetack/edu"));
-			if (i != -1)
-			{
-				TRACEV("[listsproc] [Lists_OnCommand]    found Edu list in def-lists");
-				if(DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LIST), hwnd, List_DlgProc, (LPARAM)&g_deflists[i])==IDOK)
-					g_ret|=LISTS_NEEDRELOAD;
-			}
-			else
-			{
-				TRACEW("[listsproc] [Lists_OnCommand]    couldn't find P2P list in def-lists");
-			}
-
-		} break; // end case IDC_OPENEDU
-
-
-		case IDC_ADD:
+    HWND rows = GetDlgItem(hwnd, IDC_LIST);
+    if (ListView_GetItemState(rows, 0, LVIS_SELECTED)) {
+        if (id == IDC_OPEN || id == IDC_EDIT) {
+            if (ListView_GetSelectedCount(rows) == 1) OpenExceptions(hwnd, rows);
+            return;
+        }
+        if (id == IDC_REMOVE || id == ID_CONTEXT_EXPORTTO || id == ID_CONTEXT_MAKESTATIC) return;
+    }
+    if (g_viewer && (id == IDC_CREATE || id == ID_CONTEXT_MAKESTATIC || id == ID_CONTEXT_EXPORTTO)) return;
+	for (const auto &d : defaults) {
+        if (id == d.check) {
+            bool enabled = IsDlgButtonChecked(hwnd, d.check) == BST_CHECKED;
+            auto *item = ConfiguredDefault(d);
+            if (!item && enabled) {
+                g_deflists.emplace_back();
+                item = &g_deflists.back();
+                item->Url = d.url;
+                item->Description = ui::Text(d.name);
+            }
+            if (item) item->Enabled = enabled;
+            DisplayDefault(hwnd, d, enabled);
+            g_ret |= enabled ? LISTS_NEEDUPDATE : LISTS_NEEDRELOAD;
+            return;
+        }
+        if (id == d.view) {
+            auto *item = ConfiguredDefault(d);
+            if (item) OpenList(hwnd, *item);
+            return;
+        }
+    }
+    switch(id) {
+        case IDC_BROWSE_RULES:
+            g_ret |= LISTS_BROWSE;
+            Lists_OnClose(hwnd);
+            break;
+        case IDC_ADD:
 		{
 			List *l = {0};
 			if(DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_ADDLIST), hwnd, AddList_DlgProc, (LPARAM)&l)==IDOK)
@@ -425,66 +326,22 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 					break;
 				}
 
-				// make sure this newly-added list isn't a dupe of one of the Default Lists
-				if (s.compare(_T("http://list.iblocklist.com/lists/bluetack/level-1")) == 0 ||
-					s.compare(_T("http://list.iblocklist.com/lists/bluetack/spyware")) == 0 ||
-					s.compare(_T("http://list.iblocklist.com/lists/bluetack/ads-trackers-and-bad-pr0n")) == 0 ||
-					s.compare(_T("http://list.iblocklist.com/lists/bluetack/edu")) == 0 )
-				{
-					// found dupe
-					tstring strBuf = boost::str(tformat(_T("[listsproc] [Lists_OnCommand]    Newly-added url:[%1%] found in custom lists!")) % s );
-					TRACEBUFI(strBuf);
+				if (const auto *d = dynamic_cast<DynamicList*>(l) ? DefaultFor(s) : nullptr) {
+                    auto *item = ConfiguredDefault(*d);
+                    if (!item) {
+                        g_deflists.push_back(*static_cast<DynamicList*>(l));
+                        item = &g_deflists.back();
+                        if (item->Description.empty()) item->Description = ui::Text(d->name);
+                        SendDlgItemMessageW(hwnd, d->direction, CB_SETCURSEL, item->Direction-1, 0);
+                    }
+                    item->Enabled = true;
+                    DisplayDefault(hwnd, *d, true);
+                    g_ret |= LISTS_NEEDUPDATE;
+                    delete l;
+                    break;
+                }
 
-					vector<DynamicList>::size_type idx = FindUrl(s, g_deflists);
-					if (idx != -1)
-					{
-						// url already present and enabled, ignore
-						TRACEI("[listsproc] [Lists_OnCommand]    found url in selected def-lists");
-					}
-					else
-					{
-						// url not already enabled in def lists, so enable it
-						TRACEI("[listsproc] [Lists_OnCommand]    url NOT found in selected def-lists, enabling it");
-						if (s.compare(_T("http://list.iblocklist.com/lists/bluetack/level-1")) == 0)
-						{
-							AddToDefLists(_T("http://list.iblocklist.com/lists/bluetack/level-1"), _T("Default P2P List"), List::Block);
-							EnableWindow(GetDlgItem(hwnd, IDC_OPENP2P), true);
-							CheckDlgButton(hwnd, IDC_P2PLIST, BST_CHECKED);
-						}
-						else if (s.compare(_T("http://list.iblocklist.com/lists/bluetack/spyware")) == 0)
-						{
-							AddToDefLists(_T("http://list.iblocklist.com/lists/bluetack/spyware"), _T("Default Spy List"), List::Block);
-							EnableWindow(GetDlgItem(hwnd, IDC_OPENSPY), true);
-							CheckDlgButton(hwnd, IDC_SPYLIST, BST_CHECKED);
-						}
-						else if (s.compare(_T("http://list.iblocklist.com/lists/bluetack/ads-trackers-and-bad-pr0n")) == 0)
-						{
-							AddToDefLists(_T("http://list.iblocklist.com/lists/bluetack/ads-trackers-and-bad-pr0n"), _T("Default Ads List"), List::Block);
-							EnableWindow(GetDlgItem(hwnd, IDC_OPENADS), true);
-							CheckDlgButton(hwnd, IDC_ADSLIST, BST_CHECKED);
-						}
-						else if (s.compare(_T("http://list.iblocklist.com/lists/bluetack/edu")) == 0)
-						{
-							AddToDefLists(_T("http://list.iblocklist.com/lists/bluetack/edu"), _T("Default Edu List"), List::Block);
-							EnableWindow(GetDlgItem(hwnd, IDC_OPENEDU), true);
-							CheckDlgButton(hwnd, IDC_EDULIST, BST_CHECKED);
-						}
-						else
-						{
-							TRACEE("[listsproc] [Lists_OnCommand]  * ERROR:  Can't figure out which list to select!!");
-						}
-					}
-
-					delete l;
-					break;
-				}
-				else
-				{
-					tstring strBuf = boost::str(tformat(_T("[listsproc] [Lists_OnCommand]    newly-added url:[%1%] NOT found in custom lists")) % s );
-					TRACEBUFV(strBuf);
-				}
-
-				HWND list=GetDlgItem(hwnd, IDC_LIST);
+                HWND list=GetDlgItem(hwnd, IDC_LIST);
 
 				LVFINDINFO lvfi;
 				lvfi.flags=LVFI_STRING;
@@ -521,7 +378,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 		case IDC_EDIT:
 		{
 			HWND list=GetDlgItem(hwnd, IDC_LIST);
-			int index=ListView_GetSelectionMark(list);
+			int index=ListView_GetNextItem(list, -1, LVNI_SELECTED);
 
 			if(index!=-1)
 			{
@@ -540,7 +397,9 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 					lvi.lParam=(LPARAM)plist;
 					ListView_SetItem(list, &lvi);
 
-					tstring type=LoadString((plist->Type==List::Allow)?IDS_ALLOW:IDS_BLOCK);
+					tstring type=ListTypeText(*plist);
+                    tstring status=UpdateState(*plist);
+                    ListView_SetItemText(list, index, 3, &status[0]);
 
 					ListView_SetItemText(list, index, 1, (LPTSTR)type.c_str());
 					ListView_SetItemText(list, index, 2, (LPTSTR)plist->Description.c_str());
@@ -592,7 +451,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 		case IDC_OPEN:
 		{
 			HWND list=GetDlgItem(hwnd, IDC_LIST);
-			int index=ListView_GetSelectionMark(list);
+			int index=ListView_GetNextItem(list, -1, LVNI_SELECTED);
 
 			if(index!=-1)
 			{
@@ -601,8 +460,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 				lvi.mask=LVIF_PARAM;
 				ListView_GetItem(list, &lvi);
 
-				if(DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LIST), hwnd, List_DlgProc, lvi.lParam)==IDOK)
-					g_ret|=LISTS_NEEDRELOAD;
+				if (lvi.lParam) OpenList(hwnd, *reinterpret_cast<List*>(lvi.lParam));
 			}
 		} break;
 
@@ -637,7 +495,8 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 				ofn.lStructSize=sizeof(ofn);
 				ofn.hwndOwner=hwnd;
 				ofn.lpstrFile=file;
-				ofn.lpstrFilter=_T("PeerBlock Text Lists (*.p2p)\0*.p2p\0PeerBlock Binary Lists (*.p2b)\0*.p2b\0");
+				const auto fileTypes = ui::FileTypes(_T("PeerBlock Text Lists (*.p2p)\0*.p2p\0PeerBlock Binary Lists (*.p2b)\0*.p2b\0"));
+				ofn.lpstrFilter = fileTypes.c_str();
 				ofn.lpstrDefExt=_T("p2p");
 				ofn.nMaxFile=MAX_PATH;
 				ofn.Flags=OFN_HIDEREADONLY|OFN_PATHMUSTEXIST;
@@ -681,7 +540,9 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 				ofn.hwndOwner=hwnd;
 				ofn.lpstrFile=file;
 
-				ofn.lpstrFilter=_T("PeerBlock Text Lists (*.p2p)\0*.p2p\0PeerBlock Binary Lists (*.p2b)\0*.p2b\0");
+				const auto fileTypes = ui::FileTypes(_T("PeerBlock Text Lists (*.p2p)\0*.p2p\0PeerBlock Binary Lists (*.p2b)\0*.p2b\0"));
+
+				ofn.lpstrFilter = fileTypes.c_str();
 				ofn.lpstrDefExt=_T("p2p");
 
 				ofn.nMaxFile=MAX_PATH;
@@ -694,10 +555,11 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 
 					LVITEM lvi={0};
 					lvi.mask=LVIF_PARAM;
-					lvi.iItem=ListView_GetSelectionMark(list);
+					lvi.iItem=ListView_GetNextItem(list, -1, LVNI_SELECTED);
 					ListView_GetItem(list, &lvi);
 
-					DynamicList *dl=(DynamicList*)lvi.lParam;
+					auto *dl=dynamic_cast<DynamicList*>(reinterpret_cast<List*>(lvi.lParam));
+					if (!dl) return;
 
 					p2p::list l;
 					LoadList(dl->File(), l);
@@ -707,7 +569,10 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 
 					StaticList *sl=new StaticList;
 					sl->File=p;
-					sl->Type=dl->Type;
+					sl->Key = dl->Key;
+                    sl->Direction = dl->Direction;
+                    sl->Enabled = dl->Enabled;
+                    sl->Type=dl->Type;
 					sl->Description=dl->Description;
 
 					delete dl;
@@ -716,6 +581,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 					lvi.lParam=(LPARAM)sl;
 					lvi.pszText=(LPTSTR)fs.c_str();
 					ListView_SetItem(list, &lvi);
+                    ListView_SetItemText(list, lvi.iItem, 3, const_cast<wchar_t*>(ui::Text(L"Local file")));
 
 					g_ret|=LISTS_NEEDRELOAD;
 				}
@@ -739,13 +605,25 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 //
 static void Lists_OnDestroy(HWND hwnd)
 {
-	g_config.StaticLists.clear();
+	// A background download may have finished while the manager was open.
+    auto latest = std::move(g_config.DynamicLists);
+    auto copyList = [&](DynamicList item) {
+        auto found = std::find_if(latest.begin(), latest.end(), [&](const DynamicList &l) { return l.Key == item.Key && l.Url == item.Url; });
+        if (found != latest.end()) {
+            item.LastUpdate = found->LastUpdate;
+            item.LastDownload = found->LastDownload;
+            item.FailedUpdate = found->FailedUpdate;
+            item.CacheByKey = found->CacheByKey;
+        }
+        g_config.DynamicLists.push_back(std::move(item));
+    };
+    g_config.StaticLists.clear();
 	g_config.DynamicLists.clear();
 
 	// Check default-lists first
 	for(vector<DynamicList>::size_type i=0; i<g_deflists.size(); i++)
 	{
-		g_config.DynamicLists.push_back(g_deflists[i]);
+		copyList(g_deflists[i]);
 	}
 	g_deflists.clear();
 
@@ -765,7 +643,7 @@ static void Lists_OnDestroy(HWND hwnd)
 		if(StaticList *l=dynamic_cast<StaticList*>(plist))
 			g_config.StaticLists.push_back(*l);
 		else if(DynamicList *l=dynamic_cast<DynamicList*>(plist))
-			g_config.DynamicLists.push_back(*l);
+			copyList(*l);
 
 		delete plist;
 	}
@@ -827,6 +705,11 @@ static BOOL Lists_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	TRACEI("[listsproc] [Lists_OnInitDialog]  > Entering routine.");
 
 	g_hListsDlg = hwnd;
+    g_ret = 0;
+    if (g_viewer) {
+        SetWindowTextW(hwnd, ui::Text(L"List Manager - Viewer session"));
+        EnableWindow(GetDlgItem(hwnd, IDC_CREATE), FALSE);
+    }
 
 	HWND list=GetDlgItem(hwnd, IDC_LIST);
 	ListView_SetExtendedListViewStyle(list, LVS_EX_CHECKBOXES|LVS_EX_FULLROWSELECT|LVS_EX_LABELTIP);
@@ -834,58 +717,32 @@ static BOOL Lists_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	InsertColumn(list, 0, g_config.ListManagerColumns[0], IDS_FILE);
 	InsertColumn(list, 1, g_config.ListManagerColumns[1], IDS_TYPE);
 	InsertColumn(list, 2, g_config.ListManagerColumns[2], IDS_DESCRIPTION);
+    InsertColumn(list, 3, g_config.ListManagerColumns[3], IDS_STATUS);
 
-	int index=0;
+    LVITEM builtin{};
+    builtin.mask = LVIF_TEXT;
+    builtin.pszText = const_cast<wchar_t*>(ui::Text(L"Allow and exclusion list"));
+    ListView_InsertItem(list, &builtin);
+    ListView_SetItemState(list, 0, 0, LVIS_STATEIMAGEMASK);
+    ListView_SetItemText(list, 0, 1, const_cast<wchar_t*>(ui::Text(L"Per-entry rules")));
+    ListView_SetItemText(list, 0, 2, const_cast<wchar_t*>(exception_file::RelativePath));
+    UpdateExceptionRow(list);
+    int index=1;
 
 	for(vector<StaticList>::size_type i=0; i<g_config.StaticLists.size(); i++)
 		InsertItem(list, index++, g_config.StaticLists[i]);
 
-	EnableWindow(GetDlgItem(hwnd, IDC_OPENP2P), false);
-	EnableWindow(GetDlgItem(hwnd, IDC_OPENSPY), false);
-	EnableWindow(GetDlgItem(hwnd, IDC_OPENADS), false);
-	EnableWindow(GetDlgItem(hwnd, IDC_OPENEDU), false);
-
-	std::sort(g_config.DynamicLists.begin(), g_config.DynamicLists.end());
 	g_deflists.clear();
-	for(vector<DynamicList>::size_type i=0; i<g_config.DynamicLists.size(); i++)
-	{
-		if (g_config.DynamicLists[i].Url.compare(_T("http://list.iblocklist.com/lists/bluetack/level-1")) == 0)
-		{
-			TRACED("[listsproc] [Lists_OnInitDialog]    found bt_level1 list");
-			CheckDlgButton(hwnd, IDC_P2PLIST, BST_CHECKED);
-			EnableWindow(GetDlgItem(hwnd, IDC_OPENP2P), true);
-			g_deflists.push_back(g_config.DynamicLists[i]);
-		}
-		else if (g_config.DynamicLists[i].Url.compare(_T("http://list.iblocklist.com/lists/bluetack/spyware")) == 0)
-		{
-			TRACED("[listsproc] [Lists_OnInitDialog]    found spy list");
-			CheckDlgButton(hwnd, IDC_SPYLIST, BST_CHECKED);
-			EnableWindow(GetDlgItem(hwnd, IDC_OPENSPY), true);
-			g_deflists.push_back(g_config.DynamicLists[i]);
-		}
-		else if (g_config.DynamicLists[i].Url.compare(_T("http://list.iblocklist.com/lists/bluetack/ads-trackers-and-bad-pr0n")) == 0)
-		{
-			TRACED("[listsproc] [Lists_OnInitDialog]    found ads list");
-			CheckDlgButton(hwnd, IDC_ADSLIST, BST_CHECKED);
-			EnableWindow(GetDlgItem(hwnd, IDC_OPENADS), true);
-			g_deflists.push_back(g_config.DynamicLists[i]);
-		}
-		else if (g_config.DynamicLists[i].Url.compare(_T("http://list.iblocklist.com/lists/bluetack/edu")) == 0)
-		{
-			TRACED("[listsproc] [Lists_OnInitDialog]    found edu list");
-			CheckDlgButton(hwnd, IDC_EDULIST, BST_CHECKED);
-			EnableWindow(GetDlgItem(hwnd, IDC_OPENEDU), true);
-			g_deflists.push_back(g_config.DynamicLists[i]);
-		}
-		else
-		{
-			InsertItem(list, index++, g_config.DynamicLists[i]);
-		}
-	}
-
-	g_ret=0;
-
-	if(	g_config.ListManagerWindowPos.left!=0 || g_config.ListManagerWindowPos.top!=0 ||
+    for (auto &item : g_config.DynamicLists) {
+        if (DefaultFor(item.Url)) g_deflists.push_back(item);
+        else InsertItem(list, index++, item);
+    }
+    for (const auto &d : defaults) {
+        auto *item = ConfiguredDefault(d);
+        InitListDirection(hwnd, item ? item->Direction : rules::Both, d.direction);
+        DisplayDefault(hwnd, d, item && item->Enabled);
+    }
+    if(	g_config.ListManagerWindowPos.left!=0 || g_config.ListManagerWindowPos.top!=0 ||
 		g_config.ListManagerWindowPos.right!=0 || g_config.ListManagerWindowPos.bottom!=0 )
 	{
 		SetWindowPos(hwnd, NULL,
@@ -924,6 +781,14 @@ static INT_PTR Lists_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 {
 	if(nmh->idFrom==IDC_LIST)
 	{
+        if (nmh->code == LVN_ITEMCHANGING) {
+            const auto *change = reinterpret_cast<NMLISTVIEW*>(nmh);
+            if (change->iItem == 0 && ((change->uOldState ^ change->uNewState) & LVIS_STATEIMAGEMASK) &&
+                (change->uNewState & LVIS_STATEIMAGEMASK)) {
+                SetWindowLongPtr(hwnd, DWLP_MSGRESULT, TRUE);
+                return TRUE;
+            }
+        }
 		if(nmh->code==LVN_ITEMCHANGED)
 		{
 			unsigned int num=ListView_GetSelectedCount(nmh->hwndFrom);
@@ -950,7 +815,7 @@ static INT_PTR Lists_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 
 			EnableWindow(GetDlgItem(hwnd, IDC_OPEN), open);
 			EnableWindow(GetDlgItem(hwnd, IDC_EDIT), edit);
-			EnableWindow(GetDlgItem(hwnd, IDC_REMOVE), remove);
+			EnableWindow(GetDlgItem(hwnd, IDC_REMOVE), remove && !ListView_GetItemState(nmh->hwndFrom, 0, LVIS_SELECTED));
 		}
 		else if(nmh->code==NM_RCLICK)
 		{
@@ -961,7 +826,11 @@ static INT_PTR Lists_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 				NMITEMACTIVATE *nmia=(NMITEMACTIVATE*)nmh;
 
 				HMENU menu=LoadMenu(GetModuleHandle(NULL), MAKEINTRESOURCE(IDR_LISTSCONTEXT));
+				ui::TranslateMenu(menu);
 				HMENU context=GetSubMenu(menu, 0);
+                const bool managed = ListView_GetItemState(nmh->hwndFrom, 0, LVIS_SELECTED) != 0;
+                if (g_viewer || managed) EnableMenuItem(context, ID_CONTEXT_EXPORTTO, MF_BYCOMMAND | MF_GRAYED);
+                if (managed) EnableMenuItem(context, IDC_REMOVE, MF_BYCOMMAND | MF_GRAYED);
 
 				if(count==1)
 				{
@@ -980,7 +849,7 @@ static INT_PTR Lists_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 
 						List *l=(List*)lvi.lParam;
 
-						if(typeid(*l)==typeid(DynamicList))
+						if(!g_viewer && dynamic_cast<DynamicList*>(l))
 						{
 							buf=LoadString(IDS_MAKESTATIC);
 							info.wID=ID_CONTEXT_MAKESTATIC;
@@ -1034,7 +903,7 @@ static void Lists_OnSize(HWND hwnd, UINT state, int cx, int cy)
 	HWND add=GetDlgItem(hwnd, IDC_ADD);
 	HWND edit=GetDlgItem(hwnd, IDC_EDIT);
 	HWND remove=GetDlgItem(hwnd, IDC_REMOVE);
-	HWND morelists=GetDlgItem(hwnd, IDC_MORELISTS);
+	HWND morelists=GetDlgItem(hwnd, IDC_BROWSE_RULES);
 	HWND defgroup=GetDlgItem(hwnd, IDC_DEFGROUP);
 
 	RECT openRect;
@@ -1060,7 +929,7 @@ static void Lists_OnSize(HWND hwnd, UINT state, int cx, int cy)
 	DeferWindowPos(dwp, add, NULL, cx-((buttonWidth+padding)*3), cy-padding-buttonHeight, 0, 0, SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_NOSIZE);
 	DeferWindowPos(dwp, edit, NULL, cx-((buttonWidth+padding)*2), cy-padding-buttonHeight, 0, 0, SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_NOSIZE);
 	DeferWindowPos(dwp, remove, NULL, cx-(buttonWidth+padding), cy-padding-buttonHeight, 0, 0, SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_NOSIZE);
-	DeferWindowPos(dwp, morelists, NULL, cx/2-100, cy-padding-buttonHeight-(3*padding), 0, 0, SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_NOSIZE);
+	DeferWindowPos(dwp, morelists, NULL, (cx-(morelistsRect.right-morelistsRect.left))/2, cy-2*padding-buttonHeight-morelistsHeight, 0, 0, SWP_NOACTIVATE|SWP_NOZORDER|SWP_NOOWNERZORDER|SWP_NOSIZE);
 
 	EndDeferWindowPos(dwp);
 
@@ -1086,6 +955,7 @@ static void Lists_OnSize(HWND hwnd, UINT state, int cx, int cy)
 //
 INT_PTR CALLBACK Lists_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try
 	{
 		switch(msg)

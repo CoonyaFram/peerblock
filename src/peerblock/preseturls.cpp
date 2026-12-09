@@ -37,6 +37,8 @@ LPCTSTR const g_presets[]={
 	_T("http://list.iblocklist.com/lists/bluetack/iana-private"),
 	_T("http://list.iblocklist.com/lists/bluetack/iana-reserved"),
 	_T("http://list.iblocklist.com/lists/bluetack/for-non-lan-computers"),
+    L"https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/blocklist_de.ipset",
+    L"https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset",
 };
 
 const size_t g_presetcount=_countof(g_presets);

@@ -23,7 +23,7 @@
 #ifndef __STDAFX_H__
 #define __STDAFX_H__
 
-#include <hash_map>
+#include <unordered_map>
 #include <list>
 #include <vector>
 #include <string>
@@ -36,6 +36,7 @@
 #include <boost/scoped_array.hpp>
 #include <boost/algorithm/string/trim.hpp>
 #include <climits>
+#include <cstring>
 
 #ifdef _WIN32
 #include <winsock2.h>

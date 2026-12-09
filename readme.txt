@@ -1,3 +1,6 @@
+Windows 11 x64 development builds and instructions are in README.md.
+The following notes describe the historical upstream releases.
+
 Welcome to PeerBlock!
 
 

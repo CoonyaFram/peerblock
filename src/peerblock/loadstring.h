@@ -25,9 +25,6 @@
 #include <windows.h>
 #include "tstring.h"
 
-inline tstring LoadString(UINT id) {
-	TCHAR *str = NULL;
-	int len = ::LoadString(GetModuleHandle(NULL), id, (TCHAR*)&str, 0);
+#include "ui_language.h"
 
-	return tstring(str ? str : _T(""), len);
-}
+inline tstring LoadString(UINT id) { return ui::String(id); }

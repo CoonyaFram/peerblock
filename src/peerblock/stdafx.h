@@ -45,7 +45,7 @@
 #include <iomanip>
 #include <fstream>
 #include <sstream>
-#include <hash_map>
+#include <unordered_map>
 #include <strstream>
 #include <algorithm>
 #include <functional>
@@ -106,6 +106,8 @@ extern "C" {
 
 #include <filter.h>
 #include "win32_error.h"
+#include "tracelog.h"
+extern TraceLog g_tlog;
 #include "driver.h"
 #if _WIN32_WINNT >= 0x0600
 #include "pbfilter_wfp.h"

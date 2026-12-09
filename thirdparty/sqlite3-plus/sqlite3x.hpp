@@ -26,6 +26,7 @@
 #ifndef __SQLITE3X_HPP__
 #define __SQLITE3X_HPP__
 
+#include <stdexcept>
 #include <string>
 #include <boost/utility.hpp>
 
@@ -45,6 +46,7 @@ namespace sqlite3x {
 
 		void open(const char *db);
 		void open(const wchar_t *db);
+		void open_readonly(const std::string &filename);
 		void close();
 
 		long long insertid();

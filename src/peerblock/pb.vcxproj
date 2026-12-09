@@ -158,7 +158,7 @@
     </ClCompile>
     <Link>
       <AdditionalDependencies>comctl32.lib;ws2_32.lib;winmm.lib;dnsapi.lib;iphlpapi.lib;shlwapi.lib;Rpcrt4.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
+      <UACExecutionLevel>AsInvoker</UACExecutionLevel>
       <TargetMachine>MachineX86</TargetMachine>
     </Link>
   </ItemDefinitionGroup>
@@ -177,7 +177,7 @@
     </ClCompile>
     <Link>
       <AdditionalDependencies>comctl32.lib;ws2_32.lib;winmm.lib;dnsapi.lib;iphlpapi.lib;shlwapi.lib;Rpcrt4.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
+      <UACExecutionLevel>AsInvoker</UACExecutionLevel>
       <GenerateDebugInformation>true</GenerateDebugInformation>
       <TargetMachine>MachineX64</TargetMachine>
     </Link>
@@ -195,7 +195,7 @@
     </ClCompile>
     <Link>
       <AdditionalDependencies>comctl32.lib;ws2_32.lib;winmm.lib;dnsapi.lib;iphlpapi.lib;shlwapi.lib;Rpcrt4.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
+      <UACExecutionLevel>AsInvoker</UACExecutionLevel>
       <TargetMachine>MachineX86</TargetMachine>
       <ImageHasSafeExceptionHandlers>true</ImageHasSafeExceptionHandlers>
     </Link>
@@ -214,7 +214,7 @@
     </ClCompile>
     <Link>
       <AdditionalDependencies>comctl32.lib;ws2_32.lib;winmm.lib;dnsapi.lib;iphlpapi.lib;shlwapi.lib;Rpcrt4.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
+      <UACExecutionLevel>AsInvoker</UACExecutionLevel>
       <TargetMachine>MachineX64</TargetMachine>
     </Link>
   </ItemDefinitionGroup>
@@ -231,7 +231,7 @@
     </ClCompile>
     <Link>
       <AdditionalDependencies>comctl32.lib;ws2_32.lib;winmm.lib;dnsapi.lib;iphlpapi.lib;shlwapi.lib;Rpcrt4.lib;fwpuclnt.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
+      <UACExecutionLevel>AsInvoker</UACExecutionLevel>
       <TargetMachine>MachineX86</TargetMachine>
       <ImageHasSafeExceptionHandlers>true</ImageHasSafeExceptionHandlers>
       <MinimumRequiredVersion>6.0</MinimumRequiredVersion>
@@ -243,15 +243,17 @@
       <Command>update_version.bat</Command>
     </PreBuildEvent>
     <ClCompile>
-      <AdditionalIncludeDirectories>..\..\thirdparty\boost;..\..\thirdparty\boost_lockfree;..\..\thirdparty\zlib;..\..\thirdparty\sqlite3;..\..\thirdparty\sqlite3-plus;..\..\thirdparty\miniunzip;..\lib\libp2p\include;..\..\thirdparty\libcurl\include;..\..\thirdparty\lib7z;..\..\thirdparty\tinyxml;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>NDEBUG;_WIN32_WINNT=0x0600;WINVER=0x0600;WIN64;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(PeerBlockDepsInclude)..\..\thirdparty\boost;..\..\thirdparty\boost_lockfree;..\..\thirdparty\zlib;..\..\thirdparty\sqlite3;..\..\thirdparty\sqlite3-plus;..\..\thirdparty\miniunzip;..\lib\libp2p\include;..\..\thirdparty\libcurl\include;..\..\thirdparty\lib7z;..\..\thirdparty\tinyxml;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions Condition="'$(PeerBlockWindows11)'!='true'">NDEBUG;_WIN32_WINNT=0x0600;WINVER=0x0600;WIN64;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions Condition="'$(PeerBlockWindows11)'=='true'">NDEBUG;_WIN32_WINNT=0x0A00;WINVER=0x0A00;WIN64;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <PrecompiledHeader>Use</PrecompiledHeader>
       <TreatWarningAsError>false</TreatWarningAsError>
       <CallingConvention>FastCall</CallingConvention>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>comctl32.lib;ws2_32.lib;winmm.lib;dnsapi.lib;iphlpapi.lib;shlwapi.lib;Rpcrt4.lib;fwpuclnt.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
+      <AdditionalLibraryDirectories Condition="'$(PeerBlockWindows11)'=='true'">$(PeerBlockDeps)\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>$(PeerBlockDepsLibs)comctl32.lib;ws2_32.lib;winmm.lib;dnsapi.lib;iphlpapi.lib;shlwapi.lib;Rpcrt4.lib;fwpuclnt.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <UACExecutionLevel>AsInvoker</UACExecutionLevel>
       <TargetMachine>MachineX64</TargetMachine>
       <MinimumRequiredVersion>6.0</MinimumRequiredVersion>
     </Link>
@@ -269,7 +271,7 @@
     </ClCompile>
     <Link>
       <AdditionalDependencies>comctl32.lib;ws2_32.lib;winmm.lib;dnsapi.lib;iphlpapi.lib;shlwapi.lib;Rpcrt4.lib;fwpuclnt.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
+      <UACExecutionLevel>AsInvoker</UACExecutionLevel>
       <TargetMachine>MachineX86</TargetMachine>
       <MinimumRequiredVersion>6.0</MinimumRequiredVersion>
     </Link>
@@ -288,7 +290,7 @@
     </ClCompile>
     <Link>
       <AdditionalDependencies>comctl32.lib;ws2_32.lib;winmm.lib;dnsapi.lib;iphlpapi.lib;shlwapi.lib;Rpcrt4.lib;fwpuclnt.lib;%(AdditionalDependencies)</AdditionalDependencies>
-      <UACExecutionLevel>RequireAdministrator</UACExecutionLevel>
+      <UACExecutionLevel>AsInvoker</UACExecutionLevel>
       <TargetMachine>MachineX64</TargetMachine>
       <MinimumRequiredVersion>6.0</MinimumRequiredVersion>
     </Link>
@@ -300,7 +302,7 @@
     <ClCompile Include="colorpicker.cpp" />
     <ClCompile Include="configuration.cpp" />
     <ClCompile Include="createlistproc.cpp" />
-    <ClCompile Include="driver.cpp" />
+    <ClCompile Include="driver.cpp" Condition="'$(PeerBlockWindows11)'!='true'"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="editlistproc.cpp" />
     <ClCompile Include="editportsproc.cpp" />
     <ClCompile Include="exceptionfilter.cpp" />
@@ -311,22 +313,35 @@
     <ClCompile Include="historyproc.cpp" />
     <ClCompile Include="listproc.cpp" />
     <ClCompile Include="lists.cpp" />
+    <ClCompile Include="ui_language.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="exception_file.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="exception_editor.cpp" />
+    <ClCompile Include="viewer.cpp" />
+    <ClCompile Include="rule_browser.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="rule_index.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="listsproc.cpp" />
     <ClCompile Include="listupdateerrorwin.cpp" />
     <ClCompile Include="listurls.cpp" />
-    <ClCompile Include="loadingproc.cpp" />
+    <ClCompile Include="loadingproc.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="logproc.cpp" />
     <ClCompile Include="mainproc.cpp" />
     <ClCompile Include="messagebox.cpp" />
     <ClCompile Include="pb.cpp" />
-    <ClCompile Include="pbfilter_base.cpp" />
+    <ClCompile Include="pbfilter_base.cpp" Condition="'$(PeerBlockWindows11)'!='true'" />
+    <ClCompile Include="native_wfp.cpp" Condition="'$(PeerBlockWindows11)'=='true'"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="pbfilter_nt.cpp">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug_(Vista)|Win32'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug_(Vista)|x64'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release_(Vista)|Win32'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release_(Vista)|x64'">true</ExcludedFromBuild>
     </ClCompile>
-    <ClCompile Include="pbfilter_wfp.cpp">
+    <ClCompile Include="wfp_rules.cpp" Condition="'$(PeerBlockWindows11)'!='true' And ('$(Configuration)'=='Release_(Vista)' Or '$(Configuration)'=='Debug_(Vista)')">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="pbfilter_wfp.cpp" Condition="'$(PeerBlockWindows11)'!='true'">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">true</ExcludedFromBuild>
@@ -350,7 +365,7 @@
     </ClCompile>
     <ClCompile Include="tracelog.cpp" />
     <ClCompile Include="updatelists.cpp" />
-    <ClCompile Include="zipfile.cpp" />
+    <ClCompile Include="zipfile.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="aboutproc.h" />
@@ -368,7 +383,11 @@
     <ClInclude Include="getips.h" />
     <ClInclude Include="historycalendarproc.h" />
     <ClInclude Include="historyfindproc.h" />
+    <ClInclude Include="feed_download.h" />
+    <ClInclude Include="history_origins.h" />
     <ClInclude Include="historyproc.h" />
+    <ClInclude Include="rule_browser.h" />
+    <ClInclude Include="rule_index.h" />
     <ClInclude Include="listproc.h" />
     <ClInclude Include="lists.h" />
     <ClInclude Include="listsproc.h" />
@@ -381,11 +400,15 @@
     <ClInclude Include="messagebox.h" />
     <ClInclude Include="pathx.hpp" />
     <ClInclude Include="pbfilter_base.h" />
+    <ClInclude Include="native_wfp.h" />
     <ClInclude Include="pbfilter_nt.h" />
     <ClInclude Include="pbfilter_wfp.h" />
     <ClInclude Include="portprofileproc.h" />
     <ClInclude Include="preseturls.h" />
     <ClInclude Include="prevrel.h" />
+    <ClInclude Include="ui_language.h" />
+    <ClInclude Include="exception_file.h" />
+    <ClInclude Include="viewer.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="settingsproc.h" />
     <ClInclude Include="splashproc.h" />
@@ -416,7 +439,7 @@
       <Project>{acef1c3b-0490-47ce-bd75-f90a19f71c97}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
-    <ProjectReference Include="..\..\thirdparty\libcurl\libcurl.vcxproj">
+    <ProjectReference Include="..\..\thirdparty\libcurl\libcurl.vcxproj" Condition="'$(PeerBlockWindows11)'!='true'">
       <Project>{8adb2b86-8213-41ee-9438-d3f8a7a37c33}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
@@ -428,7 +451,7 @@
       <Project>{9592e668-4d58-4b32-8d5f-79cfb912cc41}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
-    <ProjectReference Include="..\..\thirdparty\sqlite3\sqlite3.vcxproj">
+    <ProjectReference Include="..\..\thirdparty\sqlite3\sqlite3.vcxproj" Condition="'$(PeerBlockWindows11)'!='true'">
       <Project>{ed1837d6-2439-45a1-8554-449647ff770b}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
@@ -436,7 +459,7 @@
       <Project>{287feb14-72bd-4cd0-99d9-7d7d2d307ede}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
-    <ProjectReference Include="..\..\thirdparty\zlib\zlib.vcxproj">
+    <ProjectReference Include="..\..\thirdparty\zlib\zlib.vcxproj" Condition="'$(PeerBlockWindows11)'!='true'">
       <Project>{e0597d8e-b4dc-4b46-a4ba-d9c11473fa1b}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>

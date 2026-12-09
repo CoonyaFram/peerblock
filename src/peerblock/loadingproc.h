@@ -21,16 +21,17 @@
 
 #pragma once
 
-#include <boost/function.hpp>
+#include <exception>
+#include <functional>
 #include <windows.h>
 
+// Return false when the owner has gone away. Each worker owns its resources until Run returns.
+using LoadingProgress = std::function<bool(size_t completed, size_t total)>;
 struct LoadingData {
-	LPCTSTR Title;
-	boost::function<int()> InitFunc;
-	boost::function<bool()> ProcessFunc;
-	boost::function<bool()> AbortFunc;
-
-	LoadingData() : Title(NULL) {}
+    LPCTSTR Title = nullptr;
+    std::function<void(const LoadingProgress&)> Run;
+    std::exception_ptr Error;
+    bool Completed = false;
 };
 
 INT_PTR CALLBACK Loading_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);

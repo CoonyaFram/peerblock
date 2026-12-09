@@ -23,8 +23,11 @@
 #include "stdafx.h"
 #include "resource.h"
 #include "p2p/exception.hpp"
+#include "rule_browser.h"
+#include "viewer.h"
 
 #include <mutex>
+#include <unordered_map>
 using namespace std;
 
 #include "tracelog.h"
@@ -32,241 +35,12 @@ extern TraceLog g_tlog;
 
 p2p::list g_tempallow, g_tempblock;
 
-enum FileType { File_Unknown, File_Zip, File_Gzip, File_7zip };
-
-static FileType GetType(const path &file) {
-	FILE *fp=_tfopen(file.file_str().c_str(), _T("rb"));
-	if(!fp) throw runtime_error("file does not exist");
-
-	unsigned char buf[6];
-	size_t read=fread(buf, sizeof(unsigned char), 6, fp);
-	fclose(fp);
-
-	if(read>=2) {
-		if(buf[0]==0x1F && buf[1]==0x8B) return File_Gzip;
-		if(read>=4) {
-			if(!memcmp(buf, "PK\x03\x04", 4)) return File_Zip;
-			if(read==6 && !memcmp(buf, "7z\xBC\xAF\x27\x1C", 6)) return File_7zip;
-		}
-	}
-
-	return File_Unknown;
+bool LoadList(path file, p2p::list &list) {
+    if (!file.has_root()) file = path::base_dir()/file;
+    if (!path::exists(file)) return false;
+    feeds::Read(file.file_str(), list);
+    return true;
 }
-
-static pair<boost::shared_array<char>,size_t> UngzipFile(const path &file) {
-	int fd=_topen(file.file_str().c_str(), _O_RDONLY|_O_BINARY);
-	if(fd==-1) throw zip_error("unable to open file");
-
-	gzFile fp=gzdopen(fd, "rb");
-	if(fp==NULL) {
-		_close(fd);
-		throw zip_error("gzopen");
-	}
-
-	vector<char> buf;
-
-	char tmp[4096];
-	int read;
-
-	while((read=gzread(fp, tmp, sizeof(tmp)))) {
-		if(read<0) {
-			int e;
-			zip_error err("gzread", gzerror(fp, &e));
-			gzclose(fp);
-
-			throw err;
-		}
-		copy(tmp, tmp+read, back_inserter(buf));
-	}
-
-	gzclose(fp);
-
-	boost::shared_array<char> ret(new char[buf.size()]);
-	copy(buf.begin(), buf.end(), ret.get());
-
-	return make_pair(ret, buf.size());
-}
-
-bool LoadList(path file, p2p::list &list)
-{
-	TRACEV("[LoadList]  > Entering routine.");
-	if(!file.has_root()) file=path::base_dir()/file;
-	if(!path::exists(file))
-	{
-		TRACEE("[LoadList]    ERROR: specified path doesn't exist!!");
-		TRACEV("[LoadList]  < Leaving routine.");
-		return false;
-	}
-
-	switch(GetType(file))
-	{
-		case File_Zip:
-		{
-			TRACEV("[LoadList]    found zip file");
-			ZipFile zip(file);
-
-			if(zip.GoToFirstFile()) {
-				do {
-					zip.OpenCurrentFile();
-
-					pair<boost::shared_array<char>,size_t> buf=zip.ReadCurrentFile();
-
-					zip.CloseCurrentFile();
-
-					list.load(istrstream((const char*)buf.first.get(), (streamsize)buf.second));
-				} while(zip.GoToNextFile());
-			}
-			TRACEV("[LoadList]    done with zip file");
-		} break;
-
-		case File_Gzip:
-		{
-			TRACEV("[LoadList]    found gzip file");
-			pair<boost::shared_array<char>,size_t> buf=UngzipFile(file);
-
-			list.load(istrstream((const char*)buf.first.get(), (streamsize)buf.second));
-			TRACEV("[LoadList]    done with gzip file");
-		} break;
-
-		case File_7zip:
-		{
-			TRACEV("[LoadList]    found 7z file");
-			CFileInStream is;
-			CLookToRead lookStream;
-
-			if(InFile_OpenW(&is.file, file.c_str()))
-			{
-				errno_t err = 0;
-			    _get_errno(&err);
-	   			tstring strBuf = boost::str(tformat(_T("[LoadList]  * ERROR:  [%1%] on _tfopen 7z file [%2%]"))
-					% err % file.c_str());
-				TRACEBUFE(strBuf);
-				throw zip_error("unable to open file");
-			}
-
-			FileInStream_CreateVTable(&is);
-			LookToRead_CreateVTable(&lookStream, False);
-
-			lookStream.realStream = &is.s;
-			LookToRead_Init(&lookStream);
-
-			ISzAlloc ai;
-			ai.Alloc=SzAlloc;
-			ai.Free=SzFree;
-
-			ISzAlloc aitemp;
-			aitemp.Alloc=SzAllocTemp;
-			aitemp.Free=SzFreeTemp;
-
-			CSzArEx db;
-
-			CrcGenerateTable();
-			SzArEx_Init(&db);
-
-			SRes res=SzArEx_Open(&db, &lookStream.s, &ai, &aitemp);
-			if(res!=SZ_OK) {
-				File_Close(&is.file);
-	   			tstring strBuf = boost::str(tformat(_T("[LoadList]  * ERROR:  [%1%] on SzArchiveOpen 7z file [%2%]"))
-					% res % file.c_str());
-				TRACEBUFE(strBuf);
-				throw zip_error("SzArchiveOpen");
-			}
-
-			UInt16 *filename = NULL;
-
-			for(unsigned int i=0; i<db.db.NumFiles; i++) {
-				char *outbuf = NULL;
-				size_t bufsize = 0;
-				size_t offset = 0, processed = 0;
-				unsigned int index = 0xFFFFFFFF;
-
-				const CSzFileItem *f = db.db.Files + i;
-				if(f->IsDir) continue;
-
-				size_t len = SzArEx_GetFileNameUtf16(&db, i, NULL);
-				SzFree(NULL, filename);
-				filename = (UInt16 *)SzAlloc(NULL, len * sizeof(filename[0]));
-				SzArEx_GetFileNameUtf16(&db, i, filename);
-
-				res=SzArEx_Extract(&db, &lookStream.s, i, &index, (unsigned char**)&outbuf, &bufsize, &offset, &processed, &ai, &aitemp);
-				if(res!=SZ_OK) {
-					SzArEx_Free(&db, &ai);
-					SzFree(NULL, filename);
-					File_Close(&is.file);
-	   				tstring strBuf = boost::str(tformat(_T("[LoadList]  * ERROR:  [%1%] on SzExtract 7z file [%2%]"))
-						% res % file.c_str());
-					TRACEBUFE(strBuf);
-					throw zip_error("SzExtract");
-				}
-
-				try {
-					list.load(istrstream((const char*)outbuf + offset, (streamsize)processed));
-				}
-				catch(...) {
-					IAlloc_Free(&ai, outbuf);
-					TRACEV("[LoadList]  * ERROR:  Exception caught while performing 7z list.load()");
-					throw;
-				}
-
-				IAlloc_Free(&ai,outbuf);
-			}
-
-			SzArEx_Free(&db, &ai);
-			SzFree(NULL, filename);
-
-			File_Close(&is.file);
-			TRACEV("[LoadList]    done with 7z file");
-		} break;
-
-		case File_Unknown:
-		{
-			TRACEV("[LoadList]    found p2p/p2b file");
-			HANDLE h=CreateFile(file.file_str().c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-			if(h==INVALID_HANDLE_VALUE) throw win32_error("CreateFile");
-
-			DWORD size=GetFileSize(h, NULL);
-			if(size>0) {
-				HANDLE m=CreateFileMapping(h, NULL, PAGE_READONLY, 0, 0, NULL);
-				if(m==NULL) {
-					win32_error ex("CreateFileMapping");
-
-					CloseHandle(h);
-					throw ex;
-				}
-
-				void *v=MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0);
-				if(v==NULL) {
-					win32_error ex("MapViewOfFile");
-
-					CloseHandle(m);
-					CloseHandle(h);
-					throw ex;
-				}
-
-				try {
-					list.load(istrstream((const char*)v, (streamsize)size));
-				}
-				catch(...) {
-					UnmapViewOfFile(v);
-					CloseHandle(m);
-					CloseHandle(h);
-					throw;
-				}
-
-				UnmapViewOfFile(v);
-				CloseHandle(m);
-			}
-			CloseHandle(h);
-			TRACEV("[LoadList]    done with found p2p/p2b file");
-		} break;
-		default: __assume(0);
-	}
-
-	TRACEV("[LoadList]  < Leaving routine.");
-	return true;
-}
-
-
 
 //================================================================================================
 //
@@ -301,289 +75,265 @@ vector<DynamicList>::size_type FindUrl(tstring _url, vector<DynamicList> &_list)
 
 
 
-class GenCacheFuncs {
-private:
-	HWND hwnd;
-	vector<StaticList>::size_type i;
-	bool stat, dyn, opt, save, needupdate;
-	p2p::list allow;
-	p2p::list &block;
-
-	static void ListProblem(HWND hwnd, const path &p, const exception &ex) {
-		const tstring text=boost::str(tformat(LoadString(IDS_LISTERRTEXT))%p.c_str()%typeid(ex).name()%ex.what());
-		MessageBox(hwnd, text, IDS_LISTERR, MB_ICONERROR|MB_OK);
-	}
-
-public:
-	GenCacheFuncs(HWND hwnd, p2p::list &work)
-		: hwnd(hwnd),block(work),stat(false),dyn(false),opt(true),save(true),needupdate(false),i(0) {}
-
-	int Init() {
-		TRACEI("[GenCacheFuncs] [Init]  > Entering routine.");
-		int len=2;
-
-		TCHAR chBuf[128];
-		_stprintf_s(chBuf, _countof(chBuf), _T("[GenCacheFuncs] [Init]    num static lists: [%Iu]"), g_config.StaticLists.size());
-		g_tlog.LogMessage(chBuf, TRACELOG_LEVEL_CRITICAL);
-		_stprintf_s(chBuf, _countof(chBuf), _T("[GenCacheFuncs] [Init]    num dynamic lists: [%Iu]"), g_config.DynamicLists.size());
-		g_tlog.LogMessage(chBuf, TRACELOG_LEVEL_CRITICAL);
-
-		if(g_config.StaticLists.size()>0) {
-			stat=true;
-			for(vector<StaticList>::size_type i=0; i<g_config.StaticLists.size(); i++)
-				if(g_config.StaticLists[i].Enabled) len++;
-		}
-
-		if(g_config.DynamicLists.size()>0) {
-			dyn=true;
-			for(vector<DynamicList>::size_type i=0; i<g_config.DynamicLists.size(); i++)
-				if(g_config.DynamicLists[i].Enabled) len++;
-		}
-
-		TRACEI("[GenCacheFuncs] [Init]  < Leaving routine.");
-		return len;
-	}
-
-
-
-	//============================================================================================
-	//
-	//  Process()
-	//
-	//    - Called by ???
-	//
-	/// <summary>
-	///   Handles the (re)generation of the cache.
-	/// </summary>
-	//
-	bool Process() {
-
-		TRACEI("[GenCacheFuncs] [Process]  > Entering routine.");
-		if(stat) {
-			TRACEI("[GenCacheFuncs] [Process]    static list");
-			if(g_config.StaticLists[i].Enabled) {
-				TRACEI("[GenCacheFuncs] [Process]    list is enabled");
-				p2p::list &l=(g_config.StaticLists[i].Type==List::Allow)?allow:block;
-
-				try {
-					TRACEI("[GenCacheFuncs] [Process]    loading list");
-					if(!LoadList(g_config.StaticLists[i].File, l)) {
-						TRACEE("[GenCacheFuncs] [Process]  ERROR loading list!");
-						tstring str=boost::str(tformat(LoadString(IDS_FILENOTFOUNDTEXT))%g_config.StaticLists[i].File.file_str());
-						MessageBox(hwnd, str, IDS_FILENOTFOUND, MB_ICONWARNING|MB_OK);
-					}
-					TRACEI("[GenCacheFuncs] [Process]    list loaded");
-				}
-				catch(exception &ex) {
-					TRACEE("[GenCacheFuncs] [Process]    EXCEPTION caught while loading list!");
-					ListProblem(hwnd, g_config.StaticLists[i].File, ex);
-
-					if(!(stat=(++i < g_config.StaticLists.size()))) i=0;
-					return true;
-				}
-			}
-			if(!(stat=(++i < g_config.StaticLists.size())))
-			{
-				TRACEI("[GenCacheFuncs] [Process]    stat funkiness");
-				i=0;
-			}
-		}
-		else if(dyn) {
-			TRACEI("[GenCacheFuncs] [Process]    dynamic list");
-			if(g_config.DynamicLists[i].Enabled) {
-				TRACEI("[GenCacheFuncs] [Process]    list is enabled");
-				p2p::list &l=(g_config.DynamicLists[i].Type==List::Allow)?allow:block;
-
-				try {
-					TRACEI("[GenCacheFuncs] [Process]    loading list");
-					if(!LoadList(g_config.DynamicLists[i].File(), l))
-					{
-						TRACEI("[GenCacheFuncs] [Process]    failure to load list; needs update");
-						needupdate=true;
-					}
-					TRACEI("[GenCacheFuncs] [Process]    list loaded");
-				}
-				catch(exception &ex) {
-					TRACEE("[GenCacheFuncs] [Process]    EXCEPTION caught while loading list!");
-					ListProblem(hwnd, g_config.DynamicLists[i].Url, ex);
-
-					if(!(dyn=(++i < g_config.DynamicLists.size()))) i=0;
-					return true;
-				}
-			}
-			if(!(dyn=(++i < g_config.DynamicLists.size()))) i=0;
-		}
-		else if(opt) {
-			TRACEI("[GenCacheFuncs] [Process]    opt");
-			if(block.size()>0) {
-				if(allow.size()>0) block.erase(allow);
-				if(block.size()>0) block.optimize();
-			}
-			opt=false;
-		}
-		else if(save) {
-			TRACEI("[GenCacheFuncs] [Process]    save");
-			block.save(TSTRING_MBS((path::base_dir()/_T("cache.p2b")).c_str()), p2p::list::file_p2b);
-			save=false;
-		}
-		else {
-			TRACEI("[GenCacheFuncs] [Process]    default");
-			if(needupdate && hwnd)
-			{
-				TRACEI("[GenCacheFuncs] [Process]    displaying needs-update window");
-				MessageBox(hwnd, IDS_NEEDUPDATETEXT, IDS_NEEDUPDATE, MB_ICONWARNING|MB_OK);
-			}
-			TRACEI("[GenCacheFuncs] [Process]  < Leaving routine.");
-			return false;
-		}
-
-		TRACEI("[GenCacheFuncs] [Process]  < Leaving routine.");
-		return true;
-	}
+namespace {
+struct Input {
+    rules::Source source;
+    path file;
+    bool remote;
 };
 
-static bool IsCacheValid() {
-	boost::crc_32_type crc;
-
-	for(vector<StaticList>::size_type i=0; i<g_config.StaticLists.size(); i++) {
-		if(g_config.StaticLists[i].Enabled) {
-			path file=g_config.StaticLists[i].File;
-			if(!file.has_root()) file=path::base_dir()/file;
-
-			HANDLE fp=CreateFile(file.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-			if(fp!=INVALID_HANDLE_VALUE) {
-				tstring str=file.c_str();
-				crc.process_bytes(str.data(), str.size()*sizeof(TCHAR));
-				crc.process_bytes(&g_config.StaticLists[i].Type, sizeof(List::ListType));
-
-				FILETIME ft;
-				if(GetFileTime(fp, NULL, NULL, &ft))
-					crc.process_bytes(&ft, sizeof(ft));
-
-				CloseHandle(fp);
-			}
-		}
-	}
-
-	for(vector<DynamicList>::size_type i=0; i<g_config.DynamicLists.size(); i++) {
-		if(g_config.DynamicLists[i].Enabled) {
-			HANDLE fp=CreateFile(g_config.DynamicLists[i].File().c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-			if(fp!=INVALID_HANDLE_VALUE) {
-				crc.process_bytes(g_config.DynamicLists[i].Url.c_str(), g_config.DynamicLists[i].Url.size()*sizeof(TCHAR));
-				crc.process_bytes(&g_config.DynamicLists[i].Type, sizeof(List::ListType));
-
-				FILETIME ft;
-				if(GetFileTime(fp, NULL, NULL, &ft))
-					crc.process_bytes(&ft, sizeof(ft));
-
-				CloseHandle(fp);
-			}
-		}
-	}
-
-	unsigned int res=(unsigned int)crc.checksum();
-
-	if(res!=g_config.CacheCrc) {
-		g_config.CacheCrc=res;
-		return false;
-	}
-
-	return path::exists(path::base_dir()/_T("cache.p2b"));
-}
-
-static bool GenCache(HWND hwnd, p2p::list &work) {
-
-	TRACEI("[GenCache]  > Entering routine.");
-
-	if(!IsCacheValid()) {
-
-		TRACEI("[GenCache]    cache not valid");
-
-		GenCacheFuncs funcs(hwnd, work);
-
-		if(hwnd) {
-
-			TRACEI("[GenCache]    no window, creating dialog box");
-
-			tstring title=LoadString(IDS_GENCACHE);
-
-			// setting up data to be used by Loading Thread
-			LoadingData data;
-			data.Title=title.c_str();
-			data.InitFunc=boost::bind(&GenCacheFuncs::Init, &funcs);
-			data.ProcessFunc=boost::bind(&GenCacheFuncs::Process, &funcs);
-
-			DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LOADING), hwnd, Loading_DlgProc, (LPARAM)&data);
-		}
-		else {
-			TRACEI("[GenCache]    window found, spawning thread");
-			funcs.Init();
-			while(funcs.Process());
-		}
-
-		TRACEI("[GenCache]  < Leaving routine (true).");
-		return true;
-	}
-	else
-	{
-		TRACEI("[GenCache]  < Leaving routine (false).");
-		return false;
-	}
-}
-
-void LoadLists(HWND parent) {
-
-	TRACEI("[LoadLists]  > Entering routine.");
-
-	p2p::list block;
-    static std::mutex cacheLock;
-
-	TRACEI("[LoadLists]    generating cache");
-    {
-        std::lock_guard<std::mutex> lock(cacheLock);
-	    if(!GenCache(parent, block))
-	    {
-		    TRACEI("[LoadLists]    loading lists");
-            try {
-    		    LoadList(_T("cache.p2b"), block);
-            } catch (p2p::p2p_error &ex) {
-        	    tstring str=boost::str(tformat(_T("[LoadLists]    error detected while parsing list-cache, will blow away cache.p2b and try again; ex:%1%")) 
-                    % ex.what());
-                TRACEBUFW(str.c_str());
-                path::remove(path::base_dir()/_T("cache.p2b"));
-    		    LoadList(_T("cache.p2b"), block);
-            }
-	    }
+static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited) {
+    const auto previous = ActiveRules();
+    auto next = std::make_shared<rules::Index>();
+    auto external = g_config.SavedExceptions;
+    bool diskChanged = false;
+    if (!g_viewer && !edited) {
+        external = exception_file::Read(path::base_dir().file_str());
+        if (!external && g_config.SavedExceptions) throw std::runtime_error("Cannot read the allow and exclusion list.");
+        diskChanged = external && (!g_config.SavedExceptions || *external != *g_config.SavedExceptions);
     }
-
-	TRACEI("[LoadLists]    performing random setup");
-	if(block.size()>0) {
-		p2p::list allow;
-
-		if(g_config.AllowLocal) {
-			set<unsigned int> locals;
-			GetLocalIps(locals, LOCALIP_ADAPTER|LOCALIP_GATEWAY|LOCALIP_DHCP|LOCALIP_DNS);
-
-			for(set<unsigned int>::const_iterator iter=locals.begin(); iter!=locals.end(); ++iter)
-				allow.insert(p2p::range(L"", *iter, *iter));
-		}
-
-		if(g_tempallow.size()>0) allow.insert(g_tempallow);
-
-		if(allow.size()>0) block.erase(allow);
-		if(block.size()>0) block.optimize();
-	}
-
-	TRACEI("[LoadLists]    setting up filter-driver ranges");
-	g_filter->setranges(block, true);
-	TRACEI("[LoadLists]    driver ranges set");
-
-	SendMessage(g_tabs[0].Tab, WM_LOG_RANGES, 0, (UINT)g_filter->blockcount());
-
-	TRACEI("[LoadLists]  < Exiting routine.");
+    next->exceptions = edited ? *edited : diskChanged ? *external : g_config.Exceptions;
+    exception_file::Rows fromDisk;
+    if (diskChanged) fromDisk = *external;
+    std::vector<Input> inputs;
+    auto addInput = [&](const List &list, const path &file, const tstring &fallback, bool remote) {
+        const auto kind = list.Type == List::Allow ? rules::Kind::Allow : rules::Kind::Block;
+        rules::Source source{list.Key, list.Description.empty() ? fallback : list.Description,
+                             kind, list.Direction, list.Enabled};
+        path absolute = file.has_root() ? file : path::base_dir()/file;
+        source.file = absolute.file_str();
+        inputs.push_back({std::move(source), absolute, remote});
+    };
+    for (const auto &list : g_config.StaticLists) addInput(list, list.File, list.File.file_str(), false);
+    for (const auto &list : g_config.DynamicLists) addInput(list, list.File(), list.DisplayUrl(), true);
+    auto addRanges = [&](const rules::Source &source, const p2p::list &list) {
+        unsigned id = next->AddSource(source);
+        for (const auto &r : list) next->Add(id, {r.start.ipl, r.end.ipl}, r.name);
+    };
+    p2p::list allowed = g_tempallow;
+    if (!g_viewer && g_config.AllowLocal) {
+        std::set<unsigned> ips;
+        GetLocalIps(ips, LOCALIP_ADAPTER|LOCALIP_GATEWAY|LOCALIP_DHCP|LOCALIP_DNS);
+        for (unsigned ip : ips) allowed.insert(p2p::range(L"", ip, ip));
+    }
+    addRanges({L"@allow", L"Local / temporary permits", rules::Kind::OverrideAllow, rules::Both, true}, allowed);
+    addRanges({L"@block", L"Temporary blocks", rules::Kind::TemporaryBlock, rules::Both, true}, g_tempblock);
+    std::unordered_map<tstring, unsigned> oldSources;
+    std::vector<int> reuse;
+    if (previous) {
+        reuse.resize(previous->sources.size(), -1);
+        for (unsigned i = 0; i < previous->sources.size(); ++i)
+            oldSources.emplace(previous->sources[i].key, i);
+    }
+    size_t unavailable = 0;
+    tstring unavailableSource, firstError;
+    auto recordUnavailable = [&](const rules::Source &source, const tstring &error) {
+        if (++unavailable == 1) {
+            unavailableSource = source.name;
+            firstError = error;
+        }
+    };
+    bool missing = false;
+    size_t step = 0;
+    auto process = [&]() -> bool {
+        if (step < inputs.size()) {
+            Input &input = inputs[step++];
+            auto &source = input.source;
+            WIN32_FILE_ATTRIBUTE_DATA attr{};
+            const auto old = oldSources.find(source.key);
+            const bool exists = GetFileAttributesExW(input.file.c_str(), GetFileExInfoStandard, &attr) != FALSE;
+            if (exists) {
+                source.modified = (static_cast<uint64_t>(attr.ftLastWriteTime.dwHighDateTime) << 32) | attr.ftLastWriteTime.dwLowDateTime;
+                source.bytes = (static_cast<uint64_t>(attr.nFileSizeHigh) << 32) | attr.nFileSizeLow;
+            }
+            const unsigned id = next->AddSource(source);
+            if (old != oldSources.end()) {
+                const auto &cached = previous->sources[old->second];
+                if (cached.file == source.file && cached.modified &&
+                    ((!exists && input.remote) || (cached.modified == source.modified && cached.bytes == source.bytes))) {
+                    if (!exists && source.enabled) missing = true;
+                    if (!exists && g_viewer) recordUnavailable(source, L"using earlier session copy");
+                    next->sources[id].modified = cached.modified;
+                    next->sources[id].bytes = cached.bytes;
+                    reuse[old->second] = static_cast<int>(id);
+                    return true;
+                }
+            }
+            if (!exists && (g_viewer || input.remote || !source.enabled)) {
+                if (source.enabled) missing = true;
+                if (g_viewer) recordUnavailable(source, input.remote ? L"no cached download" : L"file missing");
+                return true;
+            }
+            try {
+                p2p::list rows;
+                if (!LoadList(input.file, rows)) throw std::runtime_error("List file is missing");
+                for (const auto &r : rows) next->Add(id, {r.start.ipl, r.end.ipl}, r.name);
+            } catch (const std::bad_alloc &) {
+                throw;
+            } catch (const std::exception &ex) {
+                if (g_viewer) recordUnavailable(source, UTF8_TSTRING(ex.what()));
+                else if (source.enabled) throw std::runtime_error(TSTRING_UTF8(source.name) + ": " + ex.what());
+                next->sources[id].modified = 0; // Retry the disabled file when it is enabled.
+            }
+            return true;
+        }
+        if (step++ == inputs.size()) {
+            if (previous) for (const auto &e : previous->entries) {
+                int id = reuse[e.source];
+                if (id >= 0) next->Add(static_cast<unsigned>(id), e.range, previous->labels[e.label]);
+            }
+            std::unordered_map<tstring, tstring> sourceNames;
+            for (const auto &input : inputs) sourceNames.emplace(input.source.key, input.source.name);
+            sourceNames.emplace(L"@block", L"Temporary blocks");
+            std::map<std::pair<tstring, unsigned>, unsigned> exceptionSources;
+            for (const auto &ex : next->exceptions) {
+                const bool global = ex.target.empty();
+                auto group = exceptionSources.emplace(std::make_pair(ex.target, ex.direction), 0);
+                if (group.second) {
+                    auto found = sourceNames.find(ex.target);
+                    tstring name = global ? L"All lists" : found != sourceNames.end() ? found->second : L"";
+                    group.first->second = next->AddSource({ex.target, name, global ? rules::Kind::OverrideAllow : rules::Kind::Exception,
+                                                           ex.direction, true});
+                }
+                next->Add(group.first->second, ex.range, global ? L"Global exception" : L"Source exception");
+            }
+            next->Build();
+            return true;
+        }
+        return false;
+    };
+    const auto filter = g_filter;
+    bool published = false;
+    auto run = [&](const LoadingProgress &progress) {
+        while (progress(step, inputs.size()+2) && process()) {}
+        if (step < inputs.size()+2 || !progress(step, inputs.size()+2)) return;
+        if (!g_viewer) {
+            if (!filter) throw std::runtime_error("The filter has stopped");
+            filter->setpolicy(next);
+        }
+        published = true;
+    };
+    HWND progressOwner = parent ? parent : GetLastActivePopup(g_main);
+    if (parent || (progressOwner && IsWindowVisible(progressOwner))) {
+        LoadingData data;
+        tstring title = LoadString(IDS_GENCACHE);
+        data.Title = title.c_str();
+        data.Run = run;
+        auto result = DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LOADING), progressOwner,
+                                     Loading_DlgProc, reinterpret_cast<LPARAM>(&data));
+        if (data.Error) std::rethrow_exception(data.Error);
+        if (!published || result == -1)
+            throw std::runtime_error("Unable to finish loading IP lists; previous policy retained");
+    } else run([](size_t, size_t) { return true; });
+    if (g_viewer) {
+        g_viewer->index = std::move(next);
+        g_viewer->unavailable = unavailable;
+        g_viewer->firstError = std::move(firstError);
+        g_viewer->unavailableSource = std::move(unavailableSource);
+        return;
+    }
+    if (diskChanged) {
+        g_config.Exceptions.swap(fromDisk);
+        g_config.SavedExceptions = std::move(external);
+    }
+    SendMessage(g_tabs[0].Tab, WM_LOG_RANGES, 0, 0);
+    if (missing && parent) MessageBox(parent, IDS_NEEDUPDATETEXT, IDS_NEEDUPDATE, MB_ICONWARNING|MB_OK);
+}
 }
 
-path DynamicList::File() const {
+// A modal progress dialog can dispatch another list change while the cache is being built.
+static void ReloadLists(HWND parent, bool requireSuccess, const exception_file::Rows *edited) {
+    static std::mutex state;
+    static bool loading = false, requested = false;
+    std::unique_lock<std::mutex> lock(state);
+    if (loading) {
+        if (requireSuccess) throw std::runtime_error("A list reload is already in progress. Retry after it finishes.");
+        requested = true;
+        return;
+    }
+    loading = true;
+    do {
+        requested = false;
+        lock.unlock();
+        try { ApplyCurrentLists(parent, edited); }
+        catch (const std::exception &ex) {
+            lock.lock();
+            loading = false;
+            lock.unlock();
+            if (requireSuccess || !g_filter || !g_filter->currentPolicy()) throw;
+            ExceptionBox(parent, ex, __FILE__, __LINE__);
+            return;
+        } catch (...) {
+            lock.lock();
+            loading = false;
+            throw;
+        }
+        lock.lock();
+    } while (requested);
+    loading = false;
+}
+
+void LoadLists(HWND parent, bool requireSuccess) {
+    ReloadLists(parent, requireSuccess, nullptr);
+}
+
+std::shared_ptr<const rules::Index> ActiveRules() {
+    if (g_viewer) return g_viewer->index;
+    return g_filter ? g_filter->currentPolicy() : nullptr;
+}
+
+void ReplaceRuleExceptions(HWND owner, exception_file::Rows rows, bool saveToDisk) {
+    static std::mutex writer;
+    std::unique_lock<std::mutex> guard(writer, std::try_to_lock);
+    if (!guard.owns_lock()) throw std::runtime_error("Another change to the allow and exclusion list is in progress.");
+    const auto previous = ActiveRules();
+    const bool changed = rows != g_config.Exceptions;
+    const auto apply = [&] {
+        if (changed && previous) ReloadLists(owner, true, &rows);
+    };
+    try {
+        if (saveToDisk) {
+            auto snapshot = std::make_shared<const exception_file::Rows>(rows);
+            exception_file::Write(path::base_dir().file_str(), g_config.SavedExceptions, rows, apply);
+            g_config.SavedExceptions = std::move(snapshot);
+        } else apply();
+    } catch (...) {
+        // A failure after publication (including a failed file replacement) must restore the previous policy.
+        if (previous && ActiveRules() != previous) {
+            if (g_viewer) g_viewer->index = previous;
+            else {
+                g_filter->setpolicy(previous);
+                SendMessage(g_tabs[0].Tab, WM_LOG_RANGES, 0, 0);
+            }
+        }
+        throw;
+    }
+    g_config.Exceptions.swap(rows);
+}
+
+void SaveRuleException(HWND owner, const rules::Exception &ex, bool remove) {
+    auto rows = g_config.Exceptions;
+    auto found = std::find(rows.begin(), rows.end(), ex);
+    if (remove && found != rows.end()) rows.erase(std::remove(found, rows.end(), ex), rows.end());
+    else if (!remove && found == rows.end()) rows.push_back(ex);
+    else return;
+    ReplaceRuleExceptions(owner, std::move(rows), !IsViewerMode());
+}
+
+tstring DynamicList::DisplayUrl() const {
+    // Credentials and query strings have no place in the editor or persistent connection history.
+    tstring name = Url.substr(0, Url.find_first_of(L"?#"));
+    const size_t scheme = name.find(L"://");
+    if (scheme != tstring::npos) {
+        const size_t authority = scheme + 3;
+        const size_t end = name.find(L'/', authority);
+        const size_t at = name.rfind(L'@', end);
+        if (at != tstring::npos && at >= authority) name.erase(authority, at - authority + 1);
+    }
+    return name;
+}
+
+path DynamicList::LegacyFile() const {
 	boost::crc_32_type crc;
 	crc.process_bytes(this->Url.c_str(), this->Url.length()*sizeof(TCHAR));
 
@@ -591,10 +341,13 @@ path DynamicList::File() const {
 	return path::base_dir()/_T("lists")/(_ultot((unsigned long)crc.checksum(), buf, 10)+tstring(_T(".list")));
 }
 
+path DynamicList::DownloadFile() const {
+    return path::base_dir()/L"lists"/(Key + L".list");
+}
+path DynamicList::File() const {
+    const path own = DownloadFile();
+    return CacheByKey || path::exists(own) ? own : LegacyFile();
+}
 path DynamicList::TempFile() const {
-	boost::crc_32_type crc;
-	crc.process_bytes(this->Url.c_str(), this->Url.length()*sizeof(TCHAR));
-
-	TCHAR buf[32];
-	return path::base_dir()/_T("lists")/(_ultot((unsigned long)crc.checksum(), buf, 10)+tstring(_T(".list.tmp")));
+    return path::base_dir()/L"lists"/(Key + L".list.tmp");
 }

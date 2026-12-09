@@ -1,0 +1,79 @@
+#include "../src/peerblock/list_policy.h"
+#include <iostream>
+#include <sstream>
+#include <stdexcept>
+
+#define CHECK(test) do { if (!(test)) { std::cerr << "Failed at line " << __LINE__ << ": " #test "\n"; return 1; } } while (0)
+
+int main(int argc, char **argv)
+{
+    if (argc == 2) {
+        p2p::list feed(argv[1], p2p::list::file_auto);
+        std::cout << feed.size() << " parsed entries\n";
+        return feed.size() ? 0 : 1;
+    }
+    std::istringstream mixed("\xef\xbb\xbf# source\r\n\n192.0.2.9\n192.0.2.19/28 # subnet\n"
+                             "192.0.2.33 - 192.0.2.41\n192.000.002.042 - 192.000.002.044 , 000 , DAT label\n"
+                             "192.0.2.1 - 192.0.2.9,127,skip\ncreate\texample hash:net family inet maxelem 100 # source\n"
+                             "add\texample 198.51.100.7/31 packets 1 bytes 90 comment \"two addresses\" # update\n"
+                             "legacy:with:colon:203.0.113.1-203.0.113.1\n0.0.0.1/0\n255.255.255.255/32\n");
+    p2p::list parsed(mixed);
+    CHECK(parsed.size() == 8);
+    auto row = ++parsed.begin();
+    CHECK(row->start.ipl == 0xc0000210 && row->end.ipl == 0xc000021f && row->name == L"subnet");
+    ++row; ++row;
+    CHECK(row->name == L"DAT label" && row->start.ipl == 0xc000022a);
+    ++row;
+    CHECK(row->name == L"two addresses" && row->start.ipl == 0xc6336406 && row->end.ipl == 0xc6336407);
+    ++row; ++row;
+    CHECK(row->start.ipl == 0 && row->end.ipl == 0xffffffffu);
+    for (const char *bad : {"1.2.3.256", "1.2.3.4/33", "1.2.3", "::1", "example.invalid",
+                            "add sample 192.0.2.1 nomatch", "create sample hash:ip family inet6",
+                            "1.2.3.4 trailing", "<html>", "1.2.3.4, junk", "0.0.0.0/0x"}) {
+        std::istringstream invalid(std::string("192.0.2.1\n") + bad);
+        try { parsed.load(invalid); return 1; } catch (const std::runtime_error &) {}
+        CHECK(parsed.size() == 8);
+    }
+    std::istringstream text("A:192.0.2.1-192.0.2.4\nA:192.0.2.3-192.0.2.5\nB:192.0.2.9-192.0.2.9\n");
+    p2p::list list(text);
+    CHECK(list.size() == 3);
+    list.optimize();
+    p2p::compact_list index(list);
+    CHECK(index.size() == 2 && index.ip_count() == 6);
+    CHECK(index(0xc0000201) && index(0xc0000205) && !index(0xc0000206));
+    list.begin()->name = L"\u65e5\u672c\U0001f30f";
+    std::stringstream binary;
+    list.save(binary, p2p::list::file_p2b);
+    p2p::list restored(binary);
+    CHECK(restored.size() == 2 && restored.begin()->name == list.begin()->name);
+    CHECK(restored.begin()->start == list.begin()->start && restored.begin()->end == list.begin()->end);
+    std::string incomplete = binary.str();
+    incomplete.pop_back();
+    std::istringstream truncated(incomplete);
+    try { restored.load(truncated); return 1; } catch (const std::runtime_error &) {}
+    CHECK(restored.size() == 2);
+    p2p::list all;
+    all.insert(p2p::range(L"all", 0u, 0xffffffffu));
+    CHECK(p2p::compact_list(all).ip_count() == 4294967296ull);
+    all.erase(p2p::range(L"", 1, 0xfffffffeu));
+    CHECK(p2p::compact_list(all).ip_count() == 2);
+    p2p::list active, temporary, allowed;
+    temporary.insert(p2p::range(L"temporary", 10, 20));
+    allowed.insert(p2p::range(L"exception", 13, 15));
+    ApplyListOverrides(active, temporary, allowed);
+    p2p::compact_list effective(active);
+    CHECK(effective(10) && effective(20) && !effective(13) && !effective(15) && !effective(21));
+    p2p::list disjoint;
+    disjoint.insert(p2p::range(L"", 2, 3));
+    disjoint.insert(p2p::range(L"", 5, 5));
+    disjoint.insert(p2p::range(L"", 8, 10));
+    p2p::list covered;
+    covered.insert(p2p::range(L"covered", 0, 12));
+    covered.erase(disjoint);
+    p2p::compact_list remaining(covered);
+    for (unsigned ip = 0; ip <= 12; ++ip)
+        CHECK((remaining(ip) != NULL) == (ip <= 1 || ip == 4 || ip == 6 || ip == 7 || ip >= 11));
+    std::istringstream latin("Caf\xe9:192.0.2.1-192.0.2.1\n");
+    CHECK(p2p::list(latin).begin()->name == L"Caf\u00e9");
+    std::cout << "PASS lists: formats, Unicode, lookup, removal, atomic loads and 64-bit counts\n";
+}

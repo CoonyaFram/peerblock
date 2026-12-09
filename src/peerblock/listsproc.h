@@ -26,6 +26,7 @@
 
 #define LISTS_NEEDRELOAD 1
 #define LISTS_NEEDUPDATE 2
+#define LISTS_BROWSE 4
 
 INT_PTR CALLBACK Lists_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 

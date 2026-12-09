@@ -20,46 +20,16 @@
 */
 
 #pragma once
-
 #include <string>
-#include <utility>
-#include <stdexcept>
-#include <cstddef>
-#include <boost/utility.hpp>
-#include <boost/shared_array.hpp>
-#include <unzip.h>
-#include "pathx.hpp"
+#include <p2p/list.hpp>
 
-class ZipFile : boost::noncopyable {
-private:
-	unzFile fp;
-
-public:
-	ZipFile();
-	ZipFile(const path &file);
-	~ZipFile();
-
-	void Open(const path &file);
-	void Close();
-
-	bool IsOpen() const;
-
-	bool GoToFirstFile();
-	bool GoToNextFile();
-
-	void OpenCurrentFile();
-	void CloseCurrentFile();
-
-	std::string GetCurrentFileName();
-	std::pair<boost::shared_array<char>,size_t> ReadCurrentFile();
-};
-
-class zip_error : public std::runtime_error {
-private:
-	static std::string errmsg(int e);
-
-public:
-	zip_error(const std::string &func) : runtime_error(func) {}
-	zip_error(const std::string &func, int msg) : runtime_error(func+": "+errmsg(msg)) {}
-	zip_error(const std::string &func, const std::string &msg) : runtime_error(func+": "+msg) {}
-};
+namespace feeds {
+#ifdef _WIN32
+using Path = std::wstring;
+#else
+using Path = std::string;
+#endif
+constexpr size_t MaxBytes = 128u * 1024 * 1024;
+void Read(const Path &file, p2p::list &destination);
+bool Install(const Path &staged, const Path &destination, bool httpGzip);
+}

@@ -21,6 +21,10 @@
 */
 
 #include "stdafx.h"
+#include "viewer.h"
+#include "rule_browser.h"
+#include "history_origins.h"
+#include <boost/shared_array.hpp>
 #include "resource.h"
 using namespace std;
 using namespace sqlite3x;
@@ -42,6 +46,8 @@ static const int MAX_SIZE_IP = 32;
 
 struct HistoryRow {
 	long long id;
+    long long originId = 0;
+    unsigned sourceIp = 0, destIp = 0;
 	bool full;
 
 	tstring time, name, source, dest;
@@ -62,6 +68,7 @@ static tstring g_allowed, g_blocked;
 
 static boost::shared_array<HistoryRow> g_rows;
 static size_t g_rowcount;
+static std::string g_rowQuery;
 
 HWND g_hHistoryDlg = NULL;
 
@@ -72,6 +79,12 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia);
 
 static void History_OnClose(HWND hwnd) {
 	EndDialog(hwnd, 0);
+}
+
+static rules::Trace HistoryTrace(const HistoryRow &row) {
+    if (!row.originId) return {};
+    sqlite3_lock lock(g_con);
+    return history::ReadOrigin(g_con, row.originId, row.sourceIp, row.destIp);
 }
 
 static tstring FormatIp(unsigned int ip, unsigned short port) {
@@ -98,7 +111,7 @@ static LRESULT CALLBACK Tabs_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 				if(!r.full) {
 					sqlite3_lock lock(g_con);
 
-					sqlite3_command cmd(g_con, "select time(time, 'localtime'),name,source,sourceport,destination,destport,protocol,action from t_history,t_names where t_history.ROWID=? and id=nameid order by t_history.ROWID desc;");
+					sqlite3_command cmd(g_con, g_rowQuery);
 					cmd.bind(1, r.id);
 
 					sqlite3_reader reader=cmd.executereader();
@@ -108,6 +121,9 @@ static LRESULT CALLBACK Tabs_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 
 						r.time=reader.getstring16(0);
 						r.name=reader.getstring16(1);
+                        r.originId=reader.getint64(8);
+                        r.sourceIp=static_cast<unsigned>(reader.getint(2));
+                        r.destIp=static_cast<unsigned>(reader.getint(4));
 
 						r.source=FormatIp((unsigned int)reader.getint(2), srcport);
 						r.dest=FormatIp((unsigned int)reader.getint(4), destport);
@@ -132,7 +148,7 @@ static LRESULT CALLBACK Tabs_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 							case IPPROTO_UDP: r.protocol=_T("UDP"); break;
 							case IPPROTO_IDP: r.protocol=_T("XNS IDP"); break;
 							case IPPROTO_ND: r.protocol=_T("NetDisk"); break;
-							default: r.protocol=_T("Unknown"); break;
+							default: r.protocol=ui::Text(L"Unknown"); break;
 						}
 
 						r.full=true;
@@ -156,7 +172,7 @@ static LRESULT CALLBACK Tabs_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 
 				sqlite3_lock lock(g_con);
 
-				sqlite3_command cmd(g_con, "select time(time, 'localtime'),name,source,sourceport,destination,destport,protocol,action from t_history,t_names where t_history.ROWID=? and id=nameid order by t_history.ROWID desc;");
+				sqlite3_command cmd(g_con, g_rowQuery);
 
 				for(int i=ch.iFrom; i<=ch.iTo; i++) {
 					HistoryRow &r=g_rows[i];
@@ -172,6 +188,9 @@ static LRESULT CALLBACK Tabs_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 
 						r.time=reader.getstring16(0);
 						r.name=reader.getstring16(1);
+                        r.originId=reader.getint64(8);
+                        r.sourceIp=static_cast<unsigned>(reader.getint(2));
+                        r.destIp=static_cast<unsigned>(reader.getint(4));
 
 						r.source=FormatIp((unsigned int)reader.getint(2), srcport);
 						r.dest=FormatIp((unsigned int)reader.getint(4), destport);
@@ -196,7 +215,7 @@ static LRESULT CALLBACK Tabs_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 							case IPPROTO_UDP: r.protocol=_T("UDP"); break;
 							case IPPROTO_IDP: r.protocol=_T("XNS IDP"); break;
 							case IPPROTO_ND: r.protocol=_T("NetDisk"); break;
-							default: r.protocol=_T("Unknown"); break;
+							default: r.protocol=ui::Text(L"Unknown"); break;
 						}
 
 						r.full=true;
@@ -277,27 +296,23 @@ static void History_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify) 
 			EndDialog(hwnd, 0);
 			break;
 		case ID_FILE_EXPORTTO:
+            if (IsViewerMode()) break;
 			DialogBox(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_HISTORY_EXPORT), hwnd, ExportHistory_DlgProc);
 			break;
 		case ID_FILE_CLEARDATABASE:
+            if (IsViewerMode()) break;
 			if(MessageBox(hwnd, IDS_CLEARDBTEXT, IDS_CLEARDB, MB_ICONWARNING|MB_YESNO|MB_DEFBUTTON2)==IDYES) {
 				ListView_DeleteAllItems(g_list);
 				g_rows=boost::shared_array<HistoryRow>();
+                g_rowcount = 0;
 
 				try {
 					sqlite3_lock lock(g_con, true);
 
-					g_con.executenonquery("drop index i_actiontime;");
-					g_con.executenonquery("drop index i_time;");
-					g_con.executenonquery("drop table t_history;");
-					g_con.executenonquery("drop table t_names;");
-
-					g_con.executenonquery("create table t_names(id integer primary key, name text unique);");
-					g_con.executenonquery("create table t_history(time real, nameid integer, source integer, sourceport integer, destination integer, destport integer, protocol integer, action integer);");
-					g_con.executenonquery("create index i_time on t_history(time);");
-					g_con.executenonquery("create index i_actiontime on t_history(action,time);");
-
-					lock.commit();
+					g_con.executenonquery("delete from t_history;");
+                    g_con.executenonquery("delete from t_names;");
+                    g_con.executenonquery("delete from t_origins;");
+                    lock.commit();
 
 					g_con.executenonquery("vacuum;");
 				}
@@ -346,6 +361,18 @@ static void InsertColumn(HWND hList, INT iSubItem, INT iWidth, UINT idText) {
 }
 
 static BOOL History_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam) {
+    // Older history files have no attribution column. Viewing one must not migrate it.
+    const bool hasOrigins = !IsViewerMode() ||
+        g_con.executeint("select count(*) from pragma_table_info('t_history') where name='originid'") != 0;
+    g_rowQuery = "select time(time, 'localtime'),name,source,sourceport,destination,destport,protocol,action,";
+    g_rowQuery += hasOrigins ? "originid" : "null";
+    g_rowQuery += " from t_history,t_names where t_history.ROWID=? and id=nameid";
+    if (IsViewerMode()) {
+        SetWindowTextW(hwnd, ui::Text(L"Saved history - Viewer session"));
+        HMENU file = GetSubMenu(GetMenu(hwnd), 0);
+        EnableMenuItem(file, ID_FILE_CLEARDATABASE, MF_BYCOMMAND | MF_GRAYED);
+        EnableMenuItem(file, ID_FILE_EXPORTTO, MF_BYCOMMAND | MF_GRAYED);
+    }
 	g_hHistoryDlg = hwnd;
 
 	HWND tabs=GetDlgItem(hwnd, IDC_TABS);
@@ -704,7 +731,11 @@ static INT_PTR History_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh) {
 						allowip=ParseIp(text);
 					}
 
-					ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 1, name, 256);
+					if (static_cast<size_t>(nListViewItemPosition) < g_rowcount) {
+                        auto trace = HistoryTrace(g_rows[nListViewItemPosition]);
+                        if (!trace.hits.empty()) allowip = trace.ip;
+                    }
+                    ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 1, name, 256);
 
 					wstring name_wchar=TSTRING_WCHAR(name);
 					p2p::range r(name_wchar, allowip, allowip);
@@ -938,33 +969,45 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia)
 		else
 		{
 			TCHAR *pText = text;
-			_tcscpy_s(pText, MAX_SIZE_IP, _T("multiple IPs\0"));
+			_tcscpy_s(pText, MAX_SIZE_IP, ui::Text(L"multiple IPs"));
 		}
 
 		// Create Menu
 		HMENU menu=CreatePopupMenu();
+        rules::Trace event;
+        if (ListView_GetSelectedCount(nmh->hwndFrom) == 1 && nmia->iItem >= 0 && size_t(nmia->iItem) < g_rowcount) {
+            event = HistoryTrace(g_rows[nmia->iItem]);
+        }
+        if (!event.hits.empty()) {
+            AppendRuleMenu(menu, event);
+            lstrcpynW(text, rules::FormatIP(event.ip).c_str(), MAX_SIZE_IP);
+        }
 
-		tstring str=boost::str(tformat(LoadString(IDS_ALLOWXFOR15MIN))%text);
-		AppendMenu(menu, MF_STRING, ID_LIST_ALLOWFOR15MIN, str.c_str());
 
-		str=boost::str(tformat(LoadString(IDS_ALLOWXFORONEHOUR))%text);
-		AppendMenu(menu, MF_STRING, ID_LIST_ALLOWFORONEHOUR, str.c_str());
+		tstring str;
+        if (!IsViewerMode()) {
+			str=boost::str(tformat(LoadString(IDS_ALLOWXFOR15MIN))%text);
+			AppendMenu(menu, MF_STRING, ID_LIST_ALLOWFOR15MIN, str.c_str());
 
-		str=boost::str(tformat(LoadString(IDS_ALLOWXPERM))%text);
-		AppendMenu(menu, MF_STRING, ID_LIST_ALLOWPERM, str.c_str());
+			str=boost::str(tformat(LoadString(IDS_ALLOWXFORONEHOUR))%text);
+			AppendMenu(menu, MF_STRING, ID_LIST_ALLOWFORONEHOUR, str.c_str());
 
-		AppendMenu(menu, MF_SEPARATOR, 0, NULL);
+			str=boost::str(tformat(LoadString(IDS_ALLOWXPERM))%text);
+			AppendMenu(menu, MF_STRING, ID_LIST_ALLOWPERM, str.c_str());
 
-		str=boost::str(tformat(LoadString(IDS_BLOCKXFOR15MIN))%text);
-		AppendMenu(menu, MF_STRING, ID_LIST_BLOCKFOR15MIN, str.c_str());
+			AppendMenu(menu, MF_SEPARATOR, 0, NULL);
 
-		str=boost::str(tformat(LoadString(IDS_BLOCKXFORONEHOUR))%text);
-		AppendMenu(menu, MF_STRING, ID_LIST_BLOCKFORONEHOUR, str.c_str());
+			str=boost::str(tformat(LoadString(IDS_BLOCKXFOR15MIN))%text);
+			AppendMenu(menu, MF_STRING, ID_LIST_BLOCKFOR15MIN, str.c_str());
 
-		str=boost::str(tformat(LoadString(IDS_BLOCKXPERM))%text);
-		AppendMenu(menu, MF_STRING, ID_LIST_BLOCKPERM, str.c_str());
+			str=boost::str(tformat(LoadString(IDS_BLOCKXFORONEHOUR))%text);
+			AppendMenu(menu, MF_STRING, ID_LIST_BLOCKFORONEHOUR, str.c_str());
 
-		AppendMenu(menu, MF_SEPARATOR, 0, NULL);
+			str=boost::str(tformat(LoadString(IDS_BLOCKXPERM))%text);
+			AppendMenu(menu, MF_STRING, ID_LIST_BLOCKPERM, str.c_str());
+
+			AppendMenu(menu, MF_SEPARATOR, 0, NULL);
+        }
 
 		str=boost::str(tformat(LoadString(IDS_COPYXTOCLIPBOARD))%text);
 		AppendMenu(menu, MF_STRING, ID_LIST_COPYIP, str.c_str());
@@ -978,12 +1021,14 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia)
 		ret=TrackPopupMenuEx(menu, TPM_TOPALIGN|TPM_RETURNCMD, rect.left+nmia->ptAction.x, rect.top+nmia->ptAction.y, hwnd, NULL);
 
 		DestroyMenu(menu);
+        if (RunRuleMenu(hwnd, ret, event)) return 0;
 	}
 
 	return ret;
 }
 
 INT_PTR CALLBACK History_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		switch(msg) {
 			HANDLE_MSG(hwnd, WM_CLOSE, History_OnClose);

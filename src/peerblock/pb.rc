@@ -56,6 +56,7 @@ IDD_MAIN DIALOGEX 0, 0, 358, 225
 STYLE DS_SETFONT | DS_FIXEDSYS | DS_CENTER | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_POPUP | WS_CLIPCHILDREN | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME
 EXSTYLE WS_EX_APPWINDOW
 CAPTION "PeerBlock"
+MENU IDR_LANGUAGE_MENU
 FONT 8, "MS Shell Dlg", 400, 0, 0x1
 BEGIN
     CONTROL         "",IDC_TABS,"SysTabControl32",0x0,7,7,344,211
@@ -98,11 +99,15 @@ BEGIN
     PUSHBUTTON      "View",IDC_OPENSPY,80,30,30,10,WS_DISABLED
     PUSHBUTTON      "View",IDC_OPENADS,80,45,30,10,WS_DISABLED
     PUSHBUTTON      "View",IDC_OPENEDU,80,60,30,10,WS_DISABLED
-    LTEXT           "Anti-P2P organizations",IDC_STATIC,138,16,150,8
-    LTEXT           "Malicious spyware and adware servers",IDC_STATIC,138,31,150,8
-    LTEXT           "Advertising and data tracker servers",IDC_STATIC,138,46,150,8
-    LTEXT           "Educational institutions and universities",IDC_STATIC,138,61,150,8
-    LTEXT           "(More lists available at iblocklist.com...)",IDC_MORELISTS,108,182,200,8
+    LTEXT           "Anti-P2P organizations",IDC_STATIC,117,16,134,8
+    LTEXT           "Malicious spyware and adware servers",IDC_STATIC,117,31,134,8
+    LTEXT           "Advertising and data tracker servers",IDC_STATIC,117,46,134,8
+    LTEXT           "Educational institutions and universities",IDC_STATIC,117,61,134,8
+    COMBOBOX        IDC_DIR_P2P,255,13,75,55,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    COMBOBOX        IDC_DIR_SPY,255,28,75,55,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    COMBOBOX        IDC_DIR_ADS,255,43,75,55,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    COMBOBOX        IDC_DIR_EDU,255,58,75,55,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    PUSHBUTTON      "Browse all entries...",IDC_BROWSE_RULES,112,181,104,12
 END
 
 IDD_CREATELIST DIALOGEX 0, 0, 295, 121
@@ -120,6 +125,8 @@ BEGIN
     GROUPBOX        "Description",IDC_STATIC,7,7,281,32
     EDITTEXT        IDC_DESCRIPTION,14,17,267,14,ES_AUTOHSCROLL
     GROUPBOX        "File",IDC_STATIC,7,45,281,30
+    LTEXT           "Direction",IDC_STATIC,104,84,73,9
+    COMBOBOX        IDC_RULE_DIRECTION,104,94,75,55,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 END
 
 IDD_UPDATELISTS DIALOGEX 0, 0, 268, 185
@@ -233,6 +240,8 @@ BEGIN
     EDITTEXT        IDC_DESCRIPTION,14,17,267,14,ES_AUTOHSCROLL
     GROUPBOX        "Location",IDC_STATIC,7,45,281,50
     COMBOBOX        IDC_URL,51,74,230,87,CBS_DROPDOWN | CBS_AUTOHSCROLL | CBS_SORT | WS_DISABLED | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Direction",IDC_STATIC,104,104,73,9
+    COMBOBOX        IDC_RULE_DIRECTION,104,114,75,55,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 END
 
 IDD_LIST DIALOGEX 0, 0, 372, 206
@@ -248,6 +257,69 @@ BEGIN
     EDITTEXT        IDC_SEARCH,37,7,122,14,ES_AUTOHSCROLL
     LTEXT           "Search:",IDC_SEARCHTEXT,7,7,26,14,SS_CENTERIMAGE
     DEFPUSHBUTTON   "Find &Next",IDC_NEXT,163,7,50,14
+END
+
+IDD_VIEWER DIALOGEX 0, 0, 318, 162
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "PeerBlock Viewer - Filtering inactive"
+MENU IDR_LANGUAGE_MENU
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT           "Filtering is inactive in this viewer. No live traffic is monitored or blocked here.",IDC_VIEWER_NOTICE,10,9,298,22
+    LTEXT           "Explore lists and history. Changes apply only to this session unless you save the allow and exclusion list.",IDC_STATIC,10,34,298,20
+    PUSHBUTTON      "&List manager...",IDC_VIEWER_LISTS,10,61,142,17
+    DEFPUSHBUTTON   "&Browse all entries...",IDC_BROWSE_RULES,158,61,149,17
+    PUSHBUTTON      "Try an &example block...",IDC_VIEWER_EXAMPLE,10,83,142,17
+    PUSHBUTTON      "View saved &history...",IDC_HISTORY,158,83,149,17
+    LTEXT           "",IDC_VIEWER_STATUS,10,109,297,27
+    PUSHBUTTON      "Close",IDCANCEL,251,139,56,15
+END
+
+IDD_RULE_BROWSER DIALOGEX 0, 0, 540, 290
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MAXIMIZEBOX
+CAPTION "Browse filter lists"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT           "Search",IDC_STATIC,5,8,28,10
+    EDITTEXT        IDC_RULE_SEARCH,36,5,230,15,ES_AUTOHSCROLL
+    COMBOBOX        IDC_RULE_STATE,271,5,111,90,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    COMBOBOX        IDC_RULE_DIRECTION,387,5,95,70,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    CONTROL         "",IDC_LIST,"SysListView32",LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,5,25,530,239
+    LTEXT           "",IDC_RULE_COUNT,5,270,130,14
+    PUSHBUTTON      "Entry actions...",IDC_RULE_ACTION,137,269,85,15
+    PUSHBUTTON      "Find in current lists",IDC_BROWSE_RULES,227,269,100,15
+    PUSHBUTTON      "Close",IDCANCEL,485,269,50,15
+END
+
+IDD_EXCEPTION_LIST DIALOGEX 0, 0, 436, 220
+STYLE DS_SETFONT | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Allow and exclusion list"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT           "",IDC_EXCEPTION_NOTICE,8,6,420,26
+    CONTROL         "",IDC_LIST,"SysListView32",LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP,8,33,420,151
+    PUSHBUTTON      "&Add...",IDC_ADD,8,193,53,18
+    PUSHBUTTON      "&Edit...",IDC_EDIT,65,193,53,18,WS_DISABLED
+    PUSHBUTTON      "Remove",IDC_REMOVE,122,193,53,18,WS_DISABLED
+    DEFPUSHBUTTON   "Save list",IDOK,284,193,78,18
+    PUSHBUTTON      "Cancel",IDCANCEL,367,193,61,18
+END
+
+IDD_EXCEPTION_ENTRY DIALOGEX 0, 0, 280, 143
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Allow or exclude an IP range"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT           "Apply to",IDC_STATIC,8,8,253,10
+    COMBOBOX        IDC_EXCEPTION_TARGET,8,20,263,92,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Starting IPv4",IDC_STATIC,8,45,120,10
+    EDITTEXT        IDC_EXCEPTION_FIRST,8,58,122,16,ES_AUTOHSCROLL
+    LTEXT           "Ending IPv4 (optional)",IDC_STATIC,140,45,131,10
+    EDITTEXT        IDC_EXCEPTION_LAST,140,58,131,16,ES_AUTOHSCROLL
+    LTEXT           "Direction",IDC_STATIC,8,83,70,12
+    COMBOBOX        IDC_RULE_DIRECTION,84,81,103,55,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON   "OK",IDOK,146,113,59,18
+    PUSHBUTTON      "Cancel",IDCANCEL,211,113,60,18
 END
 
 IDD_LOADING DIALOGEX 0, 0, 186, 28
@@ -276,6 +348,8 @@ BEGIN
     EDITTEXT        IDC_DESCRIPTION,14,17,267,14,ES_AUTOHSCROLL
     GROUPBOX        "Location",IDC_STATIC,7,45,281,50
     COMBOBOX        IDC_URL,63,74,218,87,CBS_DROPDOWN | CBS_AUTOHSCROLL | CBS_SORT | WS_DISABLED | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Direction",IDC_STATIC,104,104,73,9
+    COMBOBOX        IDC_RULE_DIRECTION,104,114,75,55,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 END
 
 IDD_HISTORY DIALOGEX 0, 0, 474, 251
@@ -1010,7 +1084,8 @@ STRINGTABLE
 BEGIN
     IDS_UNCAUGHTWIN32TEXT   "An uncaught exception occurred:\r\n\r\nBuild Number: %1%\r\nFile: %2%\r\nLine: %3%\r\nType: class win32_error\r\nFunction: %4%\r\nError Code: %5%\r\nMessage: %6%\r\nPlease visit http://www.peerblock.com/error for more information and to see what can be done to fix this problem."
     IDS_DRIVERERRWIN32TEXT  "PeerBlock is unable to load the packet filtering driver.\r\nThis is likely the result of some strange bug.  Please report this error, including all information that follows, to the PeerBlock team at http://forums.peerblock.com.  Thank you for helping us improve PeerBlock!\r\n\r\nclass win32_error\r\n%1%\r\n%2%\r\n%3%"
-    IDS_UNSIGNEDDRIVERTEXT  "PeerBlock is unable to load the packet filtering driver, due to Windows driver-signing checking.\r\n\r\nException details:\r\n%1%\r\n%2%\r\n%3%\r\nPlease visit http://www.peerblock.com/error for more information and to see what can be done to fix this problem."
+    IDS_MISSINGDRIVER11     "The Windows 11 PeerBlock driver is not installed. Filtering is inactive. Install the Microsoft-signed driver package as described in README.md, then reopen PeerBlock."
+    IDS_UNSIGNEDDRIVERTEXT  "Windows blocked the PeerBlock driver. Filtering is inactive. Install the matching Microsoft-signed driver from a verified PeerBlock package. Keep Secure Boot and Memory Integrity enabled.\r\n\r\n%1%\r\n%2%\r\n%3%"
     IDS_EXITWHILEBLOCKING   "Are you sure you want to exit PeerBlock?"
     IDS_EXITWHILEBLOCKINGTEXT "PeerBlock has blocked one or more connection attempts in the past %1% seconds.  Exiting PeerBlock would have allowed those connections.\r\n\r\nExit PeerBlock anyway?"
 END
@@ -1074,6 +1149,9 @@ will help fund continued development of PeerBlock itself, additional lists, and 
 END
 
 #endif    // English (United States) resources
+
+#pragma code_page(65001)
+#include "lang/ja.rc2"
 /////////////////////////////////////////////////////////////////////////////
 
 

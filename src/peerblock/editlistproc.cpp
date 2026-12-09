@@ -22,6 +22,8 @@
 
 #include "stdafx.h"
 #include "resource.h"
+#include <boost/algorithm/string/predicate.hpp>
+#include <boost/algorithm/string/trim.hpp>
 using namespace std;
 
 static INT_PTR g_ret;
@@ -60,7 +62,8 @@ static void EditList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 			OPENFILENAME ofn={0};
 			ofn.lStructSize=sizeof(ofn);
 			ofn.hwndOwner=hwnd;
-			ofn.lpstrFilter=_T("PeerBlock Lists (*.p2p; *.p2b; *.txt)\0*.p2p;*.p2p;*.p2b;*.txt\0")_T("All Files (*.*)\0*.*\0");
+			const auto fileTypes = ui::FileTypes(_T("IPv4 lists and archives\0*.p2p;*.p2b;*.txt;*.dat;*.ipset;*.netset;*.cidr;*.gz;*.zip;*.7z\0")_T("All Files (*.*)\0*.*\0"));
+			ofn.lpstrFilter = fileTypes.c_str();
 			ofn.lpstrFile=file;
 			ofn.nMaxFile=MAX_PATH;
 			ofn.Flags=OFN_PATHMUSTEXIST|OFN_FILEMUSTEXIST;
@@ -86,6 +89,7 @@ static void EditList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 				if(l=dynamic_cast<StaticList*>(*list)) {
 					if(l->File!=file) {
 						l->File=file;
+                        l->Key = NewListKey();
 						g_ret|=LISTS_NEEDRELOAD;
 					}
 				}
@@ -100,7 +104,9 @@ static void EditList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 			else {
 				tstring url=GetDlgItemText(hwnd, IDC_URL);
 
-				if(!(path(url).is_url())) {
+				boost::trim(url);
+                if (!(boost::istarts_with(url, L"https://") || boost::istarts_with(url, L"http://")) ||
+                    url.find_first_of(L" \t\r\n") != tstring::npos) {
 					MessageBox(hwnd, IDS_INVALIDURLTEXT, IDS_INVALIDURL, MB_ICONERROR|MB_OK);
 					break;
 				}
@@ -110,7 +116,11 @@ static void EditList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 				if(l=dynamic_cast<DynamicList*>(*list)) {
 					if(l->Url!=url) {
 						l->Url=url;
-						g_ret|=LISTS_NEEDRELOAD;
+                        l->Key = NewListKey();
+                        l->CacheByKey = true;
+                        l->LastUpdate = l->LastDownload = 0;
+                        l->FailedUpdate = false;
+                        g_ret |= LISTS_NEEDRELOAD | LISTS_NEEDUPDATE;
 					}
 				}
 				else {
@@ -118,7 +128,7 @@ static void EditList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 					*list=l=new DynamicList;
 					l->Url=url;
 
-					g_ret|=LISTS_NEEDRELOAD;
+					g_ret |= LISTS_NEEDRELOAD | LISTS_NEEDUPDATE;
 				}
 
 			}
@@ -130,7 +140,11 @@ static void EditList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 				g_ret|=LISTS_NEEDRELOAD;
 			}
 
-			(*list)->Description=GetDlgItemText(hwnd, IDC_DESCRIPTION);
+			const auto name = GetDlgItemText(hwnd, IDC_DESCRIPTION);
+            const auto direction = ReadListDirection(hwnd);
+            if (direction != (*list)->Direction || name != (*list)->Description) g_ret |= LISTS_NEEDRELOAD;
+            (*list)->Description = name;
+            (*list)->Direction = direction;
 
 			EndDialog(hwnd, g_ret);
 		} break;
@@ -153,6 +167,7 @@ static BOOL EditList_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam) {
 		ComboBox_AddString(url, g_presets[i]);
 	ComboBox_SetCurSel(url, 3);
 
+	InitListDirection(hwnd, (*list)->Direction);
 	CheckDlgButton(hwnd, ((*list)->Type==List::Allow)?IDC_ALLOW:IDC_BLOCK, BST_CHECKED);
 	SetDlgItemText(hwnd, IDC_DESCRIPTION, (*list)->Description.c_str());
 
@@ -184,6 +199,7 @@ static BOOL EditList_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam) {
 }
 
 INT_PTR CALLBACK EditList_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		switch(msg) {
 			HANDLE_MSG(hwnd, WM_COMMAND, EditList_OnCommand);

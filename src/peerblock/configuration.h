@@ -30,14 +30,19 @@
 #include "tstring.h"
 #include "pathx.hpp"
 
+#include "exception_file.h"
+
+tstring NewListKey();
+
 struct List {
 	enum ListType { Block, Allow };
 
-	tstring Description;
+	tstring Description, Key;
+    unsigned Direction = rules::Both;
 	ListType Type;
 	bool Enabled;
 
-	List() : Enabled(true) {}
+	List() : Key(NewListKey()), Type(Block), Enabled(true) {}
 	virtual ~List() {}
 
 	virtual path Path() const=0;
@@ -54,11 +59,15 @@ struct DynamicList : List {
 	time_t LastUpdate;
 	time_t LastDownload;
 	bool FailedUpdate;
+    bool CacheByKey = true;
 
 	DynamicList() : LastUpdate(0),LastDownload(0),FailedUpdate(false) {}
 
 	path File() const;
 	path TempFile() const;
+    path DownloadFile() const;
+    path LegacyFile() const;
+    tstring DisplayUrl() const;
 
 	path Path() const { return File(); }
 
@@ -149,19 +158,11 @@ struct PortSet
 				for (vector<PortRange>::const_iterator iter2 = pp.Ports.begin(); iter2 != pp.Ports.end(); ++iter2) {
 					PortRange pr =(PortRange) *iter2;
 
-					if (pr.Start <= pr.End)
-					{
-						if (pp.Type == Destination || pp.Type == Both) {
-							for (USHORT i = pr.Start; i <= pr.End; i++) {
-								DestinationPorts.insert(i);
-							}
-						}
-
-						if (pp.Type == Source || pp.Type == Both) {
-							for (USHORT i = pr.Start; i <= pr.End; i++) {
-								SourcePorts.insert(i);
-							}
-						}
+					// The counter must be able to advance past TCP port 65535.
+					for (unsigned int port = pr.Start; port <= pr.End; ++port) {
+						auto value = static_cast<USHORT>(port);
+						if (pp.Type == Destination || pp.Type == Both) DestinationPorts.insert(value);
+						if (pp.Type == Source || pp.Type == Both) SourcePorts.insert(value);
 					}
 				}
 			}
@@ -176,8 +177,10 @@ struct Configuration {
 	int HistoryColumns[6];
 	int LogColumns[6];
 	int ListEditorColumns[3];
-	int ListManagerColumns[3];
+	int ListManagerColumns[4];
 	int UpdateColumns[3];
+	exception_file::Rows Exceptions;
+    exception_file::Snapshot SavedExceptions;
 	std::vector<StaticList> StaticLists;
 	std::vector<DynamicList> DynamicLists;
 	PortSet PortSet;
@@ -220,7 +223,6 @@ struct Configuration {
 
 	bool Load();
 	void Save(const TCHAR *filename = _T("peerblock.conf"));
-	bool LoadFile(const TCHAR *file, HANDLE *fp, HANDLE *map, const void **view);
     bool EnsureUniqueId();
 };
 

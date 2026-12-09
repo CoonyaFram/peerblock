@@ -21,13 +21,30 @@
 
 #pragma once
 
+#include "resource.h"
 #include <p2p/list.hpp>
 #include <windows.h>
 #include "pathx.hpp"
+#include "ui_language.h"
+#include "exception_file.h"
 
-void LoadLists(HWND parent);
+void LoadLists(HWND parent, bool requireSuccess = false);
 bool LoadList(path file, p2p::list &list);
+void ReplaceRuleExceptions(HWND owner, exception_file::Rows rows, bool saveToDisk);
+void ShowExceptionList(HWND owner, const std::vector<const List*> &lists);
 vector<DynamicList>::size_type FindUrl(tstring _url, vector<DynamicList> &_list);
 
 extern p2p::list g_tempallow;
 extern p2p::list g_tempblock;
+
+inline void InitListDirection(HWND hwnd, unsigned direction, int id = IDC_RULE_DIRECTION) {
+    HWND combo = GetDlgItem(hwnd, id);
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(ui::Text(L"Inbound")));
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(ui::Text(L"Outbound")));
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(ui::Text(L"Both")));
+    SendMessageW(combo, CB_SETCURSEL, direction - 1, 0);
+}
+inline unsigned ReadListDirection(HWND hwnd, int id = IDC_RULE_DIRECTION) {
+    LRESULT row = SendDlgItemMessageW(hwnd, id, CB_GETCURSEL, 0, 0);
+    return row >= 0 && row <= 2 ? static_cast<unsigned>(row+1) : rules::Both;
+}

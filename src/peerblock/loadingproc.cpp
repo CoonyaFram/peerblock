@@ -20,124 +20,82 @@
 
 */
 
-#include "stdafx.h"
+#include "loadingproc.h"
 #include "resource.h"
-using namespace std;
+#include "ui_language.h"
+#include <commctrl.h>
+#include <atomic>
+#include <cstdint>
+#include <thread>
 
-#include "tracelog.h"
-extern TraceLog g_tlog;
+namespace {
+constexpr UINT LoadingDone = WM_APP + 1;
+struct LoadingJob {
+    HWND window, bar;
+    LoadingData &data;
+    std::atomic<bool> stopping{false};
+    std::thread worker;
 
-static boost::shared_ptr<thread> g_thread;
+    LoadingJob(HWND hwnd, LoadingData &d)
+        : window(hwnd), bar(GetDlgItem(hwnd, IDC_PROGRESS)), data(d), worker([this] { Run(); }) {}
 
-class LoadingThread {
-private:
-	HWND hwnd, progress;
-	LoadingData &data;
-	bool aborted;
-
-public:
-	LoadingThread(HWND hwnd, HWND progress, LoadingData &data)
-		: hwnd(hwnd), progress(progress), data(data),aborted(false) {}
-
-	void operator()() {
-		TRACEI("[LoadingThread] [operator()]  > Entering routine.");
-		SendMessage(progress, PBM_SETRANGE32, 0, 1000);
-
-		INT_PTR ret=0;
-
-		try {
-			double total=(double)data.InitFunc();
-
-			for(unsigned int i=0; data.ProcessFunc(); i++) {
-				if(aborted) {
-					ret=1;
-					break;
-				}
-				TRACEI("[LoadingThread] [operator()]    updating progress");
-				SendMessage(progress, PBM_SETPOS, (WPARAM)(int)(i/total*1000.0), 0);
-			}
-		}
-		catch(exception &ex) {
-			UncaughtExceptionBox(hwnd, ex, __FILE__, __LINE__);
-			EndDialog(hwnd, -1);
-		}
-		catch(...) {
-			UncaughtExceptionBox(hwnd, __FILE__, __LINE__);
-			EndDialog(hwnd, -1);
-		}
-
-		SendMessage(progress, PBM_SETPOS, 1000, 0);
-		AnimateWindow(hwnd, 200, AW_BLEND|AW_HIDE);
-
-		TRACEI("[LoadingThread] [operator()]  < Leaving routine.");
-		EndDialog(hwnd, ret);
-	}
-
-	bool Abort() {
-		TRACEW("[LoadingThread] [Abort]  Processing Abort!");
-		if(!aborted) aborted=(data.AbortFunc && data.AbortFunc());
-		return aborted;
-	}
+    void Run() {
+        unsigned last = 0;
+        try {
+            PostMessageW(bar, PBM_SETRANGE32, 0, 1000);
+            data.Run([&](size_t done, size_t total) {
+                if (stopping) return false;
+                unsigned value = total && done < total ? static_cast<unsigned>(std::uint64_t(done) * 1000 / total) : 1000;
+                if (value != last) {
+                    PostMessageW(bar, PBM_SETPOS, value, 0);
+                    last = value;
+                }
+                return true;
+            });
+            data.Completed = !stopping;
+        } catch (...) { data.Error = std::current_exception(); }
+        PostMessageW(window, LoadingDone, data.Error ? 1 : 0, 0);
+    }
+    ~LoadingJob() {
+        stopping = true;
+        // Export reads dialog controls on the worker. Dispatch outstanding synchronous control messages.
+        HANDLE handle = worker.native_handle();
+        while (MsgWaitForMultipleObjects(1, &handle, FALSE, INFINITE, QS_SENDMESSAGE) == WAIT_OBJECT_0 + 1) {
+            MSG message;
+            PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        }
+        worker.join();
+    }
 };
-
-static boost::shared_ptr<LoadingThread> g_funcs;
-
-static void Loading_OnClose(HWND hwnd) {
-	g_funcs->Abort();
-}
-
-static void Loading_OnDestroy(HWND hwnd) {
-	g_thread=boost::shared_ptr<thread>();
-	g_funcs=boost::shared_ptr<LoadingThread>();
-}
-
-static BOOL Loading_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam) {
-
-	TRACEI("[Loading_OnInitDialog]  > Entering routine.");
-
-	LoadingData &data=*(LoadingData*)lParam;
-
-	if(data.Title) SetWindowText(hwnd, data.Title);
-
-	TRACEI("[Loading_OnInitDialog]    spawning thread to handle loading");
-	g_funcs=boost::shared_ptr<LoadingThread>(new LoadingThread(hwnd, GetDlgItem(hwnd, IDC_PROGRESS), data));
-	g_thread=boost::shared_ptr<thread>(new thread(boost::ref(*g_funcs)));
-
-	TRACEI("[Loading_OnInitDialog]  < Leaving routine.");
-	return TRUE;
 }
 
 INT_PTR CALLBACK Loading_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-
-//	TRACEI("[Loading_DlgProc]  Entering routine.");
-
-	if (msg == WM_CLOSE)
-	{
-		TRACEI("[Loading_DlgProc]    msg: WM_CLOSE.");
-	}
-	else if (msg == WM_DESTROY)
-	{
-		TRACEI("[Loading_DlgProc]    msg: WM_DESTROY.");
-	}
-	else if (msg == WM_INITDIALOG)
-	{
-		TRACEI("[Loading_DlgProc]    msg: WM_INITDIALOG.");
-	}
-
-	try {
-		switch(msg) {
-			HANDLE_MSG(hwnd, WM_CLOSE, Loading_OnClose);
-			HANDLE_MSG(hwnd, WM_DESTROY, Loading_OnDestroy);
-			HANDLE_MSG(hwnd, WM_INITDIALOG, Loading_OnInitDialog);
-			default: return 0;
-		}
-	}
-	catch(exception &ex) {
-		UncaughtExceptionBox(hwnd, ex, __FILE__, __LINE__);
-		return 0;
-	}
-	catch(...) {
-		UncaughtExceptionBox(hwnd, __FILE__, __LINE__);
-		return 0;
-	}
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
+    switch (msg) {
+    case WM_INITDIALOG: {
+        auto &data = *reinterpret_cast<LoadingData*>(lParam);
+        if (data.Title) SetWindowText(hwnd, data.Title);
+        try {
+            auto *job = new LoadingJob(hwnd, data);
+            SetWindowLongPtr(hwnd, DWLP_USER, reinterpret_cast<LONG_PTR>(job));
+        } catch (...) {
+            data.Error = std::current_exception();
+            EndDialog(hwnd, -1);
+        }
+        return TRUE;
+    }
+    case WM_CLOSE:
+        return TRUE;
+    case LoadingDone:
+        EndDialog(hwnd, wParam ? -1 : 0);
+        return TRUE;
+    case WM_DESTROY: {
+        auto *job = reinterpret_cast<LoadingJob*>(GetWindowLongPtr(hwnd, DWLP_USER));
+        SetWindowLongPtr(hwnd, DWLP_USER, 0);
+        delete job;
+        return TRUE;
+    }
+    default:
+        return FALSE;
+    }
 }

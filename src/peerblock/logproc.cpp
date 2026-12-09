@@ -21,6 +21,8 @@
 */
 
 #include "stdafx.h"
+#include "rule_browser.h"
+#include "history_origins.h"
 #include "resource.h"
 using namespace std;
 using namespace sqlite3x;
@@ -50,17 +52,38 @@ mutex g_lastupdatelock;	// lock to protect against checking g_config.LastUpdate 
 
 HWND g_hLogDlg = NULL;
 
+// Status-only rows retain the original 0/1/2 color values.
+struct LiveOrigin { LPARAM color; std::shared_ptr<const rules::Trace> trace; };
+static LiveOrigin *Origin(LPARAM value) {
+    return static_cast<UINT_PTR>(value) > 2 ? reinterpret_cast<LiveOrigin*>(value) : nullptr;
+}
+static LPARAM RowColor(LPARAM value) {
+    const auto *origin = Origin(value);
+    return origin ? origin->color : value;
+}
 class LogFilterAction {
 private:
 	struct Action {
 		time_t Time;
 		std::string Name;
+        std::shared_ptr<const rules::Trace> trace;
 		unsigned int SourceIp, DestIp;
 		unsigned short SourcePort, DestPort;
 		int Protocol;
 		bool Blocked;
 	};
 
+    struct Pending {
+        pbfilter::action packet;
+        time_t time;
+        DWORD tick;
+    };
+    typedef std::unique_ptr<void, decltype(&CloseHandle)> handle;
+    static const LONG capacity = 128;
+    ::mutex pendingLock;
+    std::queue<Pending> pending;
+    handle stopping, space;
+    HANDLE filterStop;
 	tstring allowed, blocked;
 
 	HWND hwnd,log;
@@ -69,7 +92,7 @@ private:
 
 	static tstring format_ipport(const sockaddr &addr) {
 		TRACEV("[LogFilterAction] [format_ipport]  > Entering routine.");
-		TCHAR buf[256];
+		TCHAR buf[256] = {};
 		DWORD buflen = 256;
 
 		WSAAddressToString((sockaddr*)&addr, (addr.sa_family == AF_INET) ? sizeof(sockaddr_in) : sizeof(sockaddr_in6), 0, buf, &buflen);
@@ -87,9 +110,8 @@ private:
 		return buf;
 	}
 
-	static tstring current_time() {
+	static tstring current_time(time_t t) {
 		TRACEV("[LogFilterAction] [current_time]  > Entering routine.");
-		time_t t=time(NULL);
 		TCHAR buf[9];
 
 		_tcsftime(buf, 9, _T("%H:%M:%S"), localtime(&t));
@@ -100,12 +122,30 @@ private:
 	std::queue<Action> dbqueue;
 
 public:
+    void RefreshLanguage() {
+        const auto newAllowed = LoadString(IDS_ALLOWED), newBlocked = LoadString(IDS_BLOCKED);
+        HWND list = log;
+        for (int row = 0, count = ListView_GetItemCount(list); row < count; ++row) {
+            wchar_t previous[64]{};
+            ListView_GetItemText(list, row, 5, previous, 64);
+            if (previous == allowed || previous == blocked) {
+                const auto &action = previous == allowed ? newAllowed : newBlocked;
+                ListView_SetItemText(list, row, 5, const_cast<wchar_t*>(action.c_str()));
+            }
+        }
+        allowed = newAllowed;
+        blocked = newBlocked;
+    }
+
 	LogFilterAction(HWND hwnd, HWND l, bool db=true)
-		: hwnd(hwnd)
+        : stopping(CreateEventW(NULL, TRUE, FALSE, NULL), &CloseHandle)
+        , space(CreateSemaphoreW(NULL, capacity, capacity, NULL), &CloseHandle)
+        , filterStop(g_filter->stop_event())
+        , hwnd(hwnd)
 		, log(l)
 		, usedb(db)
 	{
-		TRACEV("[LogFilterAction] [LogFilterAction]  > Entering routine.");
+        if (!stopping || !space) throw win32_error("Create log delivery events");
 
 		TCHAR chBuf[256];
 		_stprintf_s(chBuf, _countof(chBuf), _T("[LogFilterAction] [LogFilterAction]    hwnd:[%p] log:[%p] usedb:[%d]"), hwnd, log, usedb);
@@ -126,7 +166,42 @@ public:
 
 
 
-	void operator()(const pbfilter::action &action)
+    // The filter serializes producer callbacks. Window and database work
+    // stays on the dialog thread. Both shutdown paths interrupt a full queue.
+    void operator()(const pbfilter::action &action)
+    {
+        const time_t arrival = time(NULL);
+        const DWORD tick = GetTickCount();
+        HANDLE events[] = {stopping.get(), filterStop, space.get()};
+        if (WaitForMultipleObjects(3, events, FALSE, INFINITE) != WAIT_OBJECT_0 + 2) return;
+        ::mutex::scoped_lock guard(pendingLock);
+        const bool wake = pending.empty();
+        try { pending.push(Pending{action, arrival, tick}); }
+        catch (const std::bad_alloc &) {
+            ReleaseSemaphore(space.get(), 1, NULL);
+            return;
+        }
+        if (wake) PostMessageW(hwnd, WM_LOG_DELIVER, 0, 0);
+    }
+
+    void StopDelivery() { SetEvent(stopping.get()); }
+
+    void Drain()
+    {
+        std::queue<Pending> batch;
+        {
+            ::mutex::scoped_lock guard(pendingLock);
+            pending.swap(batch);
+        }
+        if (!batch.empty()) ReleaseSemaphore(space.get(), static_cast<LONG>(batch.size()), NULL);
+        while (!batch.empty()) {
+            const Pending &item = batch.front();
+            Record(item.packet, item.time, item.tick);
+            batch.pop();
+        }
+    }
+
+    void Record(const pbfilter::action &action, time_t arrival, DWORD tick)
 	{
 		TRACEV("[LogFilterAction] [operator()]  > Entering routine.");
 		unsigned int sourceip, destip;
@@ -158,7 +233,7 @@ public:
 			if(action.type == pbfilter::action::blocked && g_config.BlinkOnBlock!=Never && (g_config.BlinkOnBlock==OnBlock || ((destport==80 || destport==443) && action.protocol==IPPROTO_TCP)))
 			{
 				TRACEV("[LogFilterAction] [operator()]    start blinking");
-				g_blinkstart=GetTickCount();
+				g_blinkstart=tick;
 			}
 
 			if(g_config.ShowAllowed || action.type == pbfilter::action::blocked || g_numlogged < 10)
@@ -172,14 +247,14 @@ public:
 				_stprintf_s(chBuf, _countof(chBuf), _T("[LogFilterAction] [operator()]    log:[%p], cnt:[%d], lsz:[%d]"), log, count, g_config.LogSize);
 				g_tlog.LogMessage(chBuf, TRACELOG_LEVEL_VERBOSE);
 
-				while(count-- >= (int)g_config.LogSize) ListView_DeleteItem(log, g_config.LogSize-1);
+				while(g_config.LogSize && count-- >= (int)g_config.LogSize) ListView_DeleteItem(log, g_config.LogSize-1);
 
 				if(g_config.LogSize>0) {
 					TRACEV("[LogFilterAction] [operator()]    logsize > 0");
 					const tstring name=(action.label!=_T("n/a"))?action.label:_T("");
 					const tstring source=format_ipport(action.src.addr);
 					const tstring dest=format_ipport(action.dest.addr);
-					const tstring time=current_time();
+					const tstring time=current_time(arrival);
 					const tstring &actionstr=(action.type == pbfilter::action::blocked) ? blocked : allowed;
 
 					LVITEM lvi={0};
@@ -203,7 +278,7 @@ public:
 
 							// Update "last block time", so we can warn the user when exiting.
 							mutex::scoped_lock lock(g_lastblocklock);
-							g_lastblocktime = GetTickCount();
+							g_lastblocktime = tick;
 						}
 					}
 					else
@@ -213,7 +288,12 @@ public:
 						lvi.lParam=(LPARAM)0;
 					}
 
-					ListView_InsertItem(log, &lvi);
+					std::unique_ptr<LiveOrigin> origin;
+                    if (action.trace) {
+                        origin.reset(new LiveOrigin{lvi.lParam, action.trace});
+                        lvi.lParam = reinterpret_cast<LPARAM>(origin.get());
+                    }
+                    if (ListView_InsertItem(log, &lvi) != -1) origin.release();
 
 					lvi.mask=LVIF_TEXT;
 					lvi.iSubItem=1;
@@ -238,7 +318,7 @@ public:
 						case IPPROTO_UDP: lvi.pszText=_T("UDP"); break;
 						case IPPROTO_IDP: lvi.pszText=_T("XNS IDP"); break;
 						case IPPROTO_ND: lvi.pszText=_T("NetDisk"); break;
-						default: lvi.pszText=_T("Unknown"); break;
+						default: lvi.pszText=const_cast<TCHAR*>(ui::Text(L"Unknown")); break;
 					}
 					ListView_SetItem(log, &lvi);
 
@@ -262,7 +342,7 @@ public:
 
 						lvi2.mask=LVIF_TEXT;
 						lvi2.iSubItem=1;
-						lvi2.pszText=_T("Stopped displaying allowed packets, for performance reasons.  Re-enable by selecting 'Show allowed connections' option to override.");
+						lvi2.pszText=const_cast<TCHAR*>(ui::Text(L"Stopped displaying allowed packets, for performance reasons.  Re-enable by selecting 'Show allowed connections' option to override."));
 						ListView_SetItem(log, &lvi2);
 					}
 				}
@@ -275,8 +355,9 @@ public:
 				{
 					TRACEV("[LogFilterAction] [operator()]    logging to dbqueue");
 					LogFilterAction::Action a;
-					::time(&a.Time);
+					a.Time = arrival;
 					a.Name=TSTRING_UTF8(action.label);
+                    a.trace=action.trace;
 					a.SourceIp=htonl(action.src.addr4.sin_addr.s_addr);
 					a.SourcePort=htons(action.src.addr4.sin_port);
 					a.DestIp=htonl(action.dest.addr4.sin_addr.s_addr);
@@ -307,7 +388,8 @@ private:
 			if(lock.is_locked()) {
 				sqlite3_command cmd_getnameid(g_con, "select id from t_names where name=?;");
 				sqlite3_command cmd_setnameid(g_con, "insert into t_names(name) values(?);");
-				sqlite3_command cmd_history(g_con, "insert into t_history values(julianday(?, 'unixepoch'),?,?,?,?,?,?,?);");
+				sqlite3_command addOrigins(g_con, history::AddOrigin);
+				sqlite3_command cmd_history(g_con, history::AddEvent);
 
 				for(; !this->dbqueue.empty(); this->dbqueue.pop()) {
 					const Action &a=this->dbqueue.front();
@@ -331,7 +413,7 @@ private:
 							nameid=g_con.insertid();
 						}
 
-						cmd_history.bind(1, (int)a.Time);
+						cmd_history.bind(1, static_cast<long long>(a.Time));
 						cmd_history.bind(2, nameid);
 						cmd_history.bind(3, (int)a.SourceIp);
 						cmd_history.bind(4, (int)a.SourcePort);
@@ -339,6 +421,12 @@ private:
 						cmd_history.bind(6, (int)a.DestPort);
 						cmd_history.bind(7, a.Protocol);
 						cmd_history.bind(8, a.Blocked?1:0);
+                        if (a.trace) {
+                            const auto details = rules::EncodeHits(*a.trace);
+                            addOrigins.bind(1, details);
+                            addOrigins.executenonquery();
+                            cmd_history.bind(9, details);
+                        } else cmd_history.bind(9);
 						cmd_history.executenonquery();
 
 						currentinserted++;
@@ -460,7 +548,8 @@ private:
 										ss << "delete from t_history where ROWID < " << midrowid << ";";
 										g_con.executenonquery(ss.str());
 
-										TRACEI("removed from history");
+										g_con.executenonquery(history::PruneOrigins);
+                                        TRACEI("removed from history");
 
 										// stop it growing over computing size
 										// normal is 1000 = 1k
@@ -665,7 +754,11 @@ static void Log_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 				SendMessage(hwnd, WM_TIMER, TIMER_UPDATE, 0);
 				g_config.Save();
 			}
-			if(g_filter.get()) LoadLists(hwnd);
+			if (ret >= 0 && g_filter) {
+                if ((ret & (LISTS_NEEDUPDATE | LISTS_NEEDRELOAD)) || !ActiveRules()) LoadLists(hwnd);
+                g_config.Save();
+                if (ret & LISTS_BROWSE) ShowRuleBrowser(hwnd);
+            }
 		} break;
 
 		case IDC_UPDATE:
@@ -710,7 +803,10 @@ static void Log_OnDestroy(HWND hwnd)
 	g_config.Save();
 
 	TRACEI("[LogProc] [Log_OnDestroy]    setting filter action-function to nothing");
-	g_filter->setactionfunc();
+	if (g_log) g_log->StopDelivery();
+	if (g_filter) g_filter->setactionfunc();
+	if (g_log) g_log->Drain();
+    ListView_DeleteAllItems(list);
 	TRACEI("[LogProc] [Log_OnInitDialog]    setting g_log to empty LogFilterAction");
 	g_log=boost::shared_ptr<LogFilterAction>();
 	
@@ -773,6 +869,8 @@ static BOOL Log_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 				if(g_con.executeint("select count(*) from sqlite_master where name='t_history';")==0)
 					g_con.executenonquery("create table t_history(time real, nameid integer, source integer, sourceport integer, destination integer, destport integer, protocol integer, action integer);");
 
+				history::EnsureOrigins(g_con);
+
 				if(g_con.executeint("select count(*) from sqlite_master where name='i_time';")==0)
 					g_con.executenonquery("create index i_time on t_history(time);");
 
@@ -795,7 +893,7 @@ static BOOL Log_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 		}
 	}
 
-	g_filter->setactionfunc(boost::ref(*g_log.get()));
+	g_filter->setactionfunc(std::ref(*g_log));
 
 	TRACEI("[LogProc] [Log_OnInitDialog]    updating status");
 	UpdateStatus(hwnd);
@@ -835,7 +933,11 @@ static unsigned int ParseIp(LPCTSTR str) {
 static INT_PTR Log_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 {
 	TRACED("[LogProc] [Log_OnNotify]  > Entering routine.");
-	if(nmh->code==NM_CUSTOMDRAW && nmh->idFrom==IDC_LIST && g_config.ColorCode)
+	if (nmh->code == LVN_DELETEITEM && nmh->idFrom == IDC_LIST) {
+        delete Origin(reinterpret_cast<NMLISTVIEW*>(nmh)->lParam);
+        return FALSE;
+    }
+    if(nmh->code==NM_CUSTOMDRAW && nmh->idFrom==IDC_LIST && g_config.ColorCode)
 	{
 		TRACED("[LogProc] [Log_OnNotify]    custom draw list colorcode");
 		NMLVCUSTOMDRAW *cd=(NMLVCUSTOMDRAW*)nmh;
@@ -846,7 +948,7 @@ static INT_PTR Log_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 			case CDDS_ITEMPREPAINT: {
 				Color c;
 
-				switch((int)cd->nmcd.lItemlParam) {
+				switch(static_cast<int>(RowColor(cd->nmcd.lItemlParam))) {
 					case 0:
 						c=g_config.AllowedColor;
 						break;
@@ -908,7 +1010,12 @@ static INT_PTR Log_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 						allowip=ParseIp(text);
 					}
 
-					ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 1, name, 256);
+					LVITEM selected{};
+                    selected.mask = LVIF_PARAM;
+                    selected.iItem = nListViewItemPosition;
+                    if (ListView_GetItem(nmh->hwndFrom, &selected) && Origin(selected.lParam))
+                        allowip = Origin(selected.lParam)->trace->ip;
+                    ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 1, name, 256);
 
 					wstring name_wchar=TSTRING_WCHAR(name);
 					p2p::range r(name_wchar, allowip, allowip);
@@ -1097,33 +1204,19 @@ static void Log_OnSize(HWND hwnd, UINT state, int cx, int cy)
 	EndDeferWindowPos(dwp);
 }
 
-class TempAllowRemovePred {
-private:
-	p2p::list &l;
-	time_t current;
-	bool changed;
-
-public:
-	TempAllowRemovePred(p2p::list &list) : l(list),current(time(NULL)),changed(false) {}
-
-	~TempAllowRemovePred() {
-		if(changed) LoadLists(NULL);
-	}
-
-	bool operator()(const allowlist_t::value_type &v) {
-		if((v.first-current)<0) {
-			changed=true;
-			l.erase(v.second);
-			return true;
-		}
-		else return false;
-	}
-};
-
-
+static bool ExpireTimedRanges(allowlist_t &timers, p2p::list &active, time_t now)
+{
+    const auto count = timers.size();
+    timers.remove_if([now](const allowlist_t::value_type &entry) { return entry.first <= now; });
+    if (timers.size() == count) return false;
+    active.clear();
+    for (const auto &entry : timers) active.insert(entry.second);
+    return true;
+}
 
 static void Log_OnTimer(HWND hwnd, UINT id)
 {
+	if (g_log) g_log->Drain();
 	TRACEV("[LogProc] [Log_OnTimer]  > Entering routine.");
 	switch(id)
 	{
@@ -1148,11 +1241,13 @@ static void Log_OnTimer(HWND hwnd, UINT id)
 				UpdateStatus(hwnd);
 		} break;
 
-		case TIMER_TEMPALLOW:
-			TRACEV("[LogProc] [Log_OnTimer]    TIMER_TEMPALLOW");
-			g_allowlist.remove_if(TempAllowRemovePred(g_tempallow));
-			g_blocklist.remove_if(TempAllowRemovePred(g_tempblock));
-			break;
+        case TIMER_TEMPALLOW: {
+            const time_t now = time(NULL);
+            bool allowsChanged = ExpireTimedRanges(g_allowlist, g_tempallow, now);
+            bool blocksChanged = ExpireTimedRanges(g_blocklist, g_tempblock, now);
+            if (allowsChanged || blocksChanged) LoadLists(NULL);
+            break;
+        }
 
 		case TIMER_COMMITLOG:
 			TRACEV("[LogProc] [Log_OnTimer]    TIMER_COMMITLOG");
@@ -1213,14 +1308,21 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia, LVITEM
 		else
 		{
 			TCHAR *pText = text;
-			_tcscpy_s(pText, MAX_SIZE_IP, _T("multiple IPs\0"));
+			_tcscpy_s(pText, MAX_SIZE_IP, ui::Text(L"multiple IPs"));
 		}
 
 		// Create Menu
 		HMENU menu=CreatePopupMenu();
+        std::shared_ptr<const rules::Trace> event;
+        if (ListView_GetSelectedCount(nmh->hwndFrom) == 1 && Origin(lvi.lParam)) {
+            event = Origin(lvi.lParam)->trace;
+            AppendRuleMenu(menu, *event);
+            lstrcpynW(text, rules::FormatIP(event->ip).c_str(), MAX_SIZE_IP);
+        }
+
 
 		tstring str;
-		if(lvi.lParam) {
+		if(RowColor(lvi.lParam)) {
 			str=boost::str(tformat(LoadString(IDS_ALLOWXFOR15MIN))%text);
 			AppendMenu(menu, MF_STRING, ID_LIST_ALLOWFOR15MIN, str.c_str());
 
@@ -1253,12 +1355,14 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia, LVITEM
 		ret=TrackPopupMenuEx(menu, TPM_TOPALIGN|TPM_RETURNCMD, rect.left+nmia->ptAction.x, rect.top+nmia->ptAction.y, hwnd, NULL);
 
 		DestroyMenu(menu);
+        if (event && RunRuleMenu(hwnd, ret, *event)) return 0;
 	}
 
 	return ret;
 }
 
 INT_PTR CALLBACK Log_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		TCHAR chBuf[256];
 		_stprintf_s(chBuf, _countof(chBuf), _T("[LogProc] [Log_DlgProc]    processing hwnd:[%p] msg:[%u]"), hwnd, msg);
@@ -1271,6 +1375,15 @@ INT_PTR CALLBACK Log_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
 			HANDLE_MSG(hwnd, WM_NOTIFY, Log_OnNotify);
 			HANDLE_MSG(hwnd, WM_SIZE, Log_OnSize);
 			HANDLE_MSG(hwnd, WM_TIMER, Log_OnTimer);
+            case ui::LanguageChanged:
+                ui::SetColumns(GetDlgItem(hwnd, IDC_LIST), {LoadString(IDS_TIME), LoadString(IDS_RANGE), LoadString(IDS_SOURCE),
+                    LoadString(IDS_DESTINATION), LoadString(IDS_PROTOCOL), LoadString(IDS_ACTION)});
+                if (g_log) g_log->RefreshLanguage();
+                UpdateStatus(hwnd);
+                return TRUE;
+			case WM_LOG_DELIVER:
+				if (g_log) g_log->Drain();
+				return 1;
 			case WM_LOG_HOOK:
 			case WM_LOG_RANGES:
 				TRACEV("[LogProc] [Log_DlgProc]    WM_LOG_HOOK or WM_LOG_RANGES");
