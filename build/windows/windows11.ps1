@@ -1,5 +1,5 @@
 [CmdletBinding()]
-param([ValidateSet('all', 'app', 'driver')][string]$Target = 'all')
+param([ValidateSet('all', 'app', 'driver')][string]$Target = 'app')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $output = Join-Path $root 'artifacts/windows11-x64'
@@ -29,7 +29,7 @@ if ($Target -in 'all', 'app') {
     Build-Target 'build/windows/PeerBlock.sln'  @("/p:PeerBlockDeps=$deps", '/t:peerblock', '/p:Configuration=Release_(Vista)', '/p:PlatformToolset=v143', '/p:PeerBlockWindows11=true', '/p:WindowsTargetPlatformVersion=10.0.26100.0')
     Copy-Item "$PSScriptRoot/examples" -Destination $output -Recurse -Force
 }
-if ($Target -in 'all', 'driver') {
+if ($Target -eq 'driver') {
     Build-Target 'src/pbfilter/pbfilter-win11.vcxproj' @('/p:Configuration=Release')
     $kit = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows Kits\Installed Roots').KitsRoot10
     $package = Join-Path $output 'driver'
@@ -47,6 +47,6 @@ if ($Target -in 'all', 'driver') {
     & "$kit/bin/10.0.26100.0/x86/Inf2Cat.exe" "/driver:$package" /os:10_CO_X64,10_NI_X64,10_GE_X64
     if ($LASTEXITCODE -ne 0) { throw "Inf2Cat failed ($LASTEXITCODE)" }
 }
-if ($Target -eq 'all') {
-    Copy-Item "$PSScriptRoot/Manage-Driver.ps1", "$root/README.md", "$root/license.txt" -Destination $output
+if ($Target -ne 'driver') {
+    Copy-Item "$root/README.md", "$root/license.txt" -Destination $output
 }

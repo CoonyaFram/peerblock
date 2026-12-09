@@ -3,6 +3,7 @@ import ctypes
 from ctypes import wintypes
 from pathlib import Path
 import hashlib
+import socket
 import sqlite3
 from contextlib import closing, contextmanager
 import traceback
@@ -262,11 +263,11 @@ def language_test(exe, key, choose):
                 assert proc.wait(timeout=15) == 0
 
         choose("en")
-        with running(app) as proc:
+        with running(app, "--view") as proc:
             main = wait_dialog(proc, VIEWER, "1 lists, 1 entries")
             language_menu(main, 40101)
             command(main, 40102)
-            assert wait_dialog(proc, ja_title, "ドライバーは未登録") == main
+            assert wait_dialog(proc, ja_title, "通信の遮断は無効") == main
             language_menu(main, 40102)
             assert "リスト 1 件、項目 1 件" in dialog_text(main) and "すべての項目を表示" in dialog_text(main)
             command(main, 1082)
@@ -322,14 +323,6 @@ def language_test(exe, key, choose):
             assert proc.wait(timeout=15) == 0
         assert snapshot(root) == before, "Switching language modified a list or viewer configuration"
 
-    with package_directory("japanese-filter") as root:
-        app = root / "peerblock.exe"
-        shutil.copy2(exe, app)
-        with running(app, "--filter") as proc:
-            dismiss(proc, "ドライバーエラー", "通信の遮断は無効")
-            assert proc.wait(timeout=15) == 1060
-
-
 def view_package(exe, state):
     with package_directory(state) as root:
         app = root / "peerblock.exe"
@@ -359,14 +352,14 @@ def view_package(exe, state):
         trial_file = root / "trial-only.ipset"
         trial_file.write_text("203.0.113.17\n")
         before = snapshot(root)
-        args = [] if state == "fresh" else ["--view"]
+        args = ["--view"]
         proc = subprocess.Popen([str(app), *args], cwd=root)
         try:
             main = wait_dialog(proc, VIEWER, "No lists yet" if state == "fresh" else "3 lists, 2 entries")
             notice = dialog_text(main)
             assert "Filtering is inactive" in notice and "session" in notice
             if state == "fresh":
-                assert "driver is not registered" in notice
+                assert "No live traffic" in notice
                 command(main, 1082)  # history without a database
                 wait_dialog(proc, VIEWER, "No saved history")
                 command(main, 4933)  # open simulated block
@@ -562,17 +555,108 @@ def exception_list_test(exe):
             assert proc.wait(timeout=15) == 0
 
 
+def wait_filter(proc):
+    end = time.monotonic() + 35
+    while time.monotonic() < end and proc.poll() is None:
+        for name, hwnd in process_windows(proc.pid).items():
+            if name.startswith("PeerBlock ") and name[10:11].isdigit():
+                return hwnd
+        time.sleep(0.05)
+    windows = {name: dialog_text(w)[:300] for name,w in process_windows(proc.pid).items()}
+    raise RuntimeError(f"Filtering did not finish starting: {windows}, exit {proc.poll()}")
+
+
+def close_filter(proc, main):
+    command(main, 40006)
+    assert proc.wait(timeout=20) == 0
+
+
+def connects(source, destination):
+    with socket.socket() as server, socket.socket() as client:
+        server.bind((destination, 0))
+        server.listen(1)
+        server.settimeout(1.5)
+        client.bind((source, 0))
+        client.settimeout(1.5)
+        try:
+            client.connect(server.getsockname())
+            client.sendall(b"PB")
+            peer, _ = server.accept()
+            with peer:
+                peer.settimeout(1.5)
+                return peer.recv(2) == b"PB"
+        except (TimeoutError, PermissionError, ConnectionRefusedError, ConnectionResetError):
+            return False
+
+
+def live_traffic(exe):
+    out = "22581cb6-6aa0-41a8-b529-a1de1ef7dc2b"
+    incoming = "1b980a0c-bafb-4bee-8cc4-1768bdab25ef"
+    def tcp(src, dst):
+        return connects("127.77.0." + str(src), "127.77.0." + str(dst))
+    with package_directory("live-traffic") as root:
+        app = root / "peerblock.exe"
+        shutil.copy2(exe, app)
+        (root / "lists").mkdir()
+        (root / "out.netset").write_text("127.77.0.2-127.77.0.6\n")
+        (root / "in.netset").write_text("127.77.0.8/30\n")
+        (root / "overlap.ipset").write_text("127.77.0.10\n")
+        (root / "lists/exceptions.tsv").write_text("First IPv4\tLast IPv4\tDirection\tTarget\n"
+            "127.77.0.4\t127.77.0.4\toutbound\tall\n"
+            f"127.77.0.9\t127.77.0.10\tinbound\tlist:{incoming}\n# End of PeerBlock exceptions\n")
+        (root / "peerblock.conf").write_text(f"""<PeerBlock>
+            <Settings><LastVersionRun>65535</LastVersionRun><AllowLocal>no</AllowLocal><RecentBlockWarntime>0</RecentBlockWarntime></Settings>
+            <Updates><UpdateAtStartup>no</UpdateAtStartup><UpdateLists>no</UpdateLists><UpdatePeerBlock>no</UpdatePeerBlock></Updates>
+            <Logging><LogAllowed>no</LogAllowed><LogBlocked>yes</LogBlocked></Logging>
+            <Lists><List><Key>{out}</Key><File>out.netset</File><Description>Outgoing feed</Description><Direction>2</Direction></List>
+            <List><Key>{incoming}</Key><File>in.netset</File><Description>Incoming feed</Description><Direction>1</Direction></List>
+            <List><File>overlap.ipset</File><Description>Overlap feed</Description><Direction>1</Direction></List></Lists></PeerBlock>""")
+        assert tcp(1,3) and tcp(8,15), "Baseline local TCP did not connect"
+        with running(app) as proc:
+            main = wait_filter(proc)
+            assert not tcp(1,3) and not tcp(8,15), "WFP did not enforce outbound and inbound lists"
+            assert tcp(3,15) and tcp(1,8), "Reverse connections or their replies were blocked"
+            assert tcp(1,4) and tcp(9,15) and not tcp(10,15), "Global/source exceptions or overlapping feeds failed"
+            button = next(h for h, _, _, cid in controls(main) if cid == 1105)
+            message(button, 0x00F5)  # BM_CLICK on the Log tab
+            assert tcp(1,3) and tcp(8,15), "Main window Disable left filters behind"
+            message(button, 0x00F5)
+            assert not tcp(1,3) and not tcp(8,15), "Main window Enable did not restore filters"
+            message(main, 0x0111, 40003)  # Tray > Disable
+            assert tcp(1,3) and tcp(8,15), "Tray Disable left filters behind"
+            message(main, 0x0111, 40002)
+            assert not tcp(1,3) and not tcp(8,15), "Tray Enable did not restore filters"
+            message(main, 0x0111, 40003)
+            close_filter(proc, main)
+        with closing(sqlite3.connect(root / "history.db")) as db:
+            names = dict(db.execute("select n.name,count(*) from t_history h join t_names n on n.id=h.nameid "
+                                    "where h.action=1 and h.originid is not null group by n.name"))
+            assert all(any(feed in name for name in names) for feed in ("Outgoing feed","Incoming feed","Overlap feed")), names
+        with running(app, "--filter") as proc:
+            main = wait_filter(proc)
+            assert tcp(1,3) and tcp(8,15), "Disabled state was lost on restart"
+            message(main, 0x0111, 40002)
+            assert not tcp(1,3) and not tcp(8,15), "Re-enable after restart failed"
+            proc.kill()
+            proc.wait(timeout=8)
+        end = time.monotonic()+8
+        while not tcp(1,3) and time.monotonic()<end:
+            time.sleep(0.1)
+        assert tcp(1,3) and tcp(8,15), "Windows did not remove the terminated process's dynamic filters"
+
+
 def startup(exe, state):
     config = b"<PeerBlock><Settings><LastVersionRun>65535</LastVersionRun></Settings><Logging><LogSize>173</LogSize></Logging></PeerBlock>"
     key = "f60b92cf-f566-4ff8-a5b7-1d60cfc087c5"
     if state == "list-settings":
         lists = f"""<Lists><List><File>legacy.p2b</File><Type>block</Type></List>
             <List><Key>{key}</Key><Url>https://example.invalid/feed</Url><Description>受信リスト</Description>
-            <Type>block</Type><Direction>1</Direction><LastDownload>2300000000</LastDownload></List>
+            <CacheByKey>yes</CacheByKey><Type>block</Type><Direction>1</Direction><LastDownload>2300000000</LastDownload></List>
             <Exception><Target>{key}</Target><First>3221225985</First><Last>3221225985</Last><Direction>1</Direction></Exception>
             <Exception><Target/><First>3221226000</First><Last>3221226015</Last><Direction>2</Direction></Exception></Lists>"""
         config = config.replace(b"</PeerBlock>", lists.encode() + b"</PeerBlock>")
-    config = config.ljust(4096, b" ")
+    config = config.replace(b"</PeerBlock>", b"<Updates><UpdateAtStartup>no</UpdateAtStartup><UpdateLists>no</UpdateLists>"
+                            b"<UpdatePeerBlock>no</UpdatePeerBlock></Updates></PeerBlock>").ljust(4096, b" ")
     with package_directory(state) as root:
         app = root / "peerblock.exe"
         shutil.copy2(exe, app)
@@ -581,32 +665,24 @@ def startup(exe, state):
         if state != "fresh":
             primary.write_bytes(b"<WrongRoot/>" if state == "recovery" else config)
             backup.write_bytes(config)
-        proc = subprocess.Popen([str(app), "--filter"], cwd=root)
-        try:
+        if state == "list-settings":
+            (root/"lists").mkdir()
+            (root/"legacy.p2b").write_text("192.0.2.9\\n")
+            (root/"another.p2b").write_text("192.0.2.11\\n")
+            (root/"lists"/(key+".list")).write_text("192.0.2.10\\n")
+        with running(app, "--filter") as proc:
+            if state == "fresh":
+                wait_dialog(proc, "PeerBlock Startup Wizard")
+                return
             if state == "recovery":
                 dismiss(proc, "Configuration File Error", "last known good configuration")
-            def check_running_app():
-                context = user.GetDpiAwarenessContextForProcess(int(proc._handle))
-                assert user.AreDpiAwarenessContextsEqual(context, -4), "GUI did not start with Per-Monitor V2 DPI awareness"
-                second = subprocess.run([str(app), "--filter"], cwd=root, timeout=8)
-                assert second.returncode == 0, f"Second instance returned {second.returncode}"
-
-            dismiss(proc, "Driver Error", "Filtering is inactive", check_running_app)
-            try:
-                code = proc.wait(timeout=20)
-            except subprocess.TimeoutExpired as error:
-                remaining = [f"{title}: {dialog_text(hwnd)[:240]}" for title, hwnd in process_windows(proc.pid).items()]
-                raise RuntimeError(f"Application remained open after the driver warning: {remaining}") from error
-            assert code == 1060, f"Missing driver exit code {code}"
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
-            proc._handle.Close()
-        if state == "fresh":
-            assert not primary.exists() and not backup.exists(), "Unavailable driver changed first-run settings"
-            return
-        assert backup.read_bytes() == config, "Failed startup overwrote the last good configuration"
+            main = wait_filter(proc)
+            context = user.GetDpiAwarenessContextForProcess(int(proc._handle))
+            assert user.AreDpiAwarenessContextsEqual(context, -4), "Per-monitor DPI awareness missing"
+            second = subprocess.run([str(app), "--filter"], cwd=root, timeout=8)
+            assert second.returncode == 0
+            close_filter(proc, main)
+        assert backup.exists()
         if state == "list-settings":
             def verify():
                 lists = ET.parse(primary).find("Lists")
@@ -627,22 +703,15 @@ def startup(exe, state):
             # An interrupted migration can leave a stale XML entry alongside the committed list.
             doc.find("Lists").append(ET.fromstring("<Exception><Target/><First>0</First><Last>4294967295</Last><Direction>3</Direction></Exception>"))
             doc.write(primary, encoding="utf-8", xml_declaration=True)
-            again = subprocess.Popen([str(app), "--filter"], cwd=root)
-            try:
-                dismiss(again, "Driver Error", "Filtering is inactive")
-                assert again.wait(timeout=20) == 1060
-            finally:
-                if again.poll() is None:
-                    again.kill()
-                    again.wait()
-                again._handle.Close()
+            with running(app, "--filter") as again:
+                close_filter(again, wait_filter(again))
             assert verify() == generated
             return
         if state == "recovery":
             assert primary.with_suffix(".conf.failed").read_bytes() == b"<WrongRoot/>"
             assert ET.parse(primary).findtext("./Logging/LogSize") == "173"
         else:
-            assert primary.read_bytes() == config, "Failed startup changed the configuration"
+            assert ET.parse(primary).findtext("./Logging/LogSize") == "173"
 
 
 if __name__ == "__main__":
@@ -650,23 +719,25 @@ if __name__ == "__main__":
         package = Path(sys.argv[1]).resolve()
         exe = package / "peerblock.exe"
         check_image(exe, 2)
-        check_image(package / "driver/pbfilter.sys", 1)
-        print("PASS x64 PE headers, NX, ASLR, section permissions and driver integrity")
+        assert not list(package.rglob("*.sys")) and not (package/"Manage-Driver.ps1").exists()
+        print("PASS x64 PE headers, NX, ASLR and driver-free package")
         with display_preference() as (key, choose):
             language_test(exe, key, choose)
             if len(sys.argv) > 2:
                 # The app just selected Japanese for this test account.
                 subprocess.run([sys.argv[2], str(exe), "--japanese"], check=True, timeout=60)
-            print("PASS English/Japanese menus, live switching, untouched user data, persistence and Japanese startup errors")
+            print("PASS English/Japanese menus, live switching, untouched user data, and persistence")
             choose("en")
             for viewer_state in ("fresh", "legacy", "current"):
                 view_package(exe, viewer_state)
             print("PASS offline viewer, overlap, local/cached lists, directions, session changes, locked and legacy history, unchanged files")
             exception_list_test(exe)
             print("PASS managed exception list editing, scoped ranges, explicit save, restarts, deleted entries and stale writers")
+            live_traffic(exe)
+            print("PASS live IPv4 TCP, both GUI toggles, exceptions, provenance, restart and crash cleanup")
             for state in ("fresh", "existing", "recovery", "list-settings"):
                 startup(exe, state)
-            print("PASS Per-Monitor V2, single instance, missing driver, intact configuration and backup recovery")
+            print("PASS Per-Monitor V2, single instance, driver-free filtering, preserved configuration and backup recovery")
 
     except Exception as error:
         for line in traceback.format_exception(type(error), error, error.__traceback__):

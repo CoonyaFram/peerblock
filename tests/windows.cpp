@@ -1,88 +1,129 @@
 #define WIN32_LEAN_AND_MEAN
-#define INITGUID
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <windows.h>
-#include <fwpmu.h>
-#include "../src/pbfilter/filter.h"
-#include "../src/peerblock/driver.h"
-#include "../src/peerblock/wfp_rules.h"
+#define NOMINMAX
+#include "../src/peerblock/native_wfp.h"
 #include "../src/peerblock/win32_error.h"
+#include <chrono>
 #include <iostream>
+#include <stdexcept>
 
-static DWORD CheckWfp(HANDLE engine)
-{
-    DWORD error = FwpmTransactionBegin0(engine, 0);
-    if (error) return error;
-    error = AddPeerBlockRules(engine);
-    const GUID *keys[] = {&PBWFP_CONNECT_FILTER_V4, &PBWFP_ACCEPT_FILTER_V4, &PBWFP_CONNECT_FILTER_V6, &PBWFP_ACCEPT_FILTER_V6};
-    const GUID *layers[] = {&FWPM_LAYER_ALE_AUTH_CONNECT_V4, &FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V4,
-                            &FWPM_LAYER_ALE_AUTH_CONNECT_V6, &FWPM_LAYER_ALE_AUTH_RECV_ACCEPT_V6};
-    for (unsigned i = 0; !error && i < 4; ++i) {
-        FWPM_FILTER0 *filter = NULL;
-        error = FwpmFilterGetByKey0(engine, keys[i], &filter);
-        if (!error) {
-            if (!IsEqualGUID(filter->layerKey, *layers[i]) || filter->action.type != FWP_ACTION_CALLOUT_UNKNOWN ||
-                !IsEqualGUID(filter->subLayerKey, PB_MONITOR_SUBLAYER)) error = ERROR_INVALID_DATA;
-            FwpmFreeMemory0(reinterpret_cast<void**>(&filter));
-        }
-    }
-    DWORD abortError = FwpmTransactionAbort0(engine);
-    if (error || abortError) return error ? error : abortError;
-    for (const GUID *key : keys) {
-        FWPM_FILTER0 *filter = NULL;
-        error = FwpmFilterGetByKey0(engine, key, &filter);
-        if (filter) FwpmFreeMemory0(reinterpret_cast<void**>(&filter));
-        if (error != FWP_E_FILTER_NOT_FOUND) return error ? error : ERROR_INVALID_DATA;
-    }
-    return ERROR_SUCCESS;
+namespace {
+constexpr unsigned Base = 0x7f4d0000;
+struct Socket {
+    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    Socket() { if (s == INVALID_SOCKET) throw std::runtime_error("socket"); }
+    ~Socket() { closesocket(s); }
+};
+sockaddr_in Address(unsigned ip, USHORT port = 0) {
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(ip);
+    addr.sin_port = htons(port);
+    return addr;
 }
-
-static int ServiceTest()
-{
-    FILETIME now;
-    GetSystemTimeAsFileTime(&now);
-    const auto name = L"PeerBlockCi-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(now.dwLowDateTime);
-    wchar_t windows[MAX_PATH + 1];
-    if (!GetWindowsDirectoryW(windows, MAX_PATH + 1)) return 1;
-    const auto path = std::wstring(L"\\??\\") + windows + L"\\System32\\drivers\\" + name + L".sys";
-    for (int attempt = 0; attempt < 2; ++attempt) {
-        driver device;
-        device.removable = true;
-        device.load(name, path);
-        try { device.start(); return 1; }
-        catch (const win32_error &e) {
-            if (e.error() != ERROR_FILE_NOT_FOUND && e.error() != ERROR_PATH_NOT_FOUND) throw;
-        }
-        device.close();
-        SC_HANDLE manager = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
-        if (!manager) throw win32_error("OpenSCManagerW");
-        SC_HANDLE remaining = OpenServiceW(manager, name.c_str(), SERVICE_QUERY_STATUS);
-        DWORD error = remaining ? ERROR_SUCCESS : GetLastError();
-        if (remaining) CloseServiceHandle(remaining);
-        CloseServiceHandle(manager);
-        if (error != ERROR_SERVICE_DOES_NOT_EXIST) return 1;
+struct Listener {
+    Socket server;
+    sockaddr_in addr;
+    explicit Listener(unsigned ip) : addr(Address(ip)) {
+        int len = sizeof(addr);
+        if (bind(server.s, reinterpret_cast<sockaddr*>(&addr), len) || listen(server.s, 16) ||
+            getsockname(server.s, reinterpret_cast<sockaddr*>(&addr), &len))
+            throw std::runtime_error("listen " + std::to_string(WSAGetLastError()));
     }
-    std::cout << "PASS SCM: two failed starts left no temporary service\n";
-    return 0;
+    bool connectFrom(unsigned ip, USHORT port = 0) {
+        Socket client;
+        auto local = Address(ip, port);
+        if (bind(client.s, reinterpret_cast<sockaddr*>(&local), sizeof(local)))
+            throw std::runtime_error("bind client " + std::to_string(WSAGetLastError()));
+        u_long nonblock = 1;
+        if (ioctlsocket(client.s, FIONBIO, &nonblock)) throw std::runtime_error("ioctlsocket");
+        if (connect(client.s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr))) {
+            const int error = WSAGetLastError();
+            if (error != WSAEWOULDBLOCK) {
+                if (error == WSAEACCES || error == WSAECONNREFUSED) return false;
+                throw std::runtime_error("unexpected connect result " + std::to_string(error));
+            }
+        }
+        fd_set ready;
+        FD_ZERO(&ready);
+        FD_SET(server.s, &ready);
+        timeval timeout{1,0};
+        int n = select(0, &ready, nullptr, nullptr, &timeout);
+        if (n < 0) throw std::runtime_error("select");
+        if (!n) return false;
+        SOCKET accepted = accept(server.s, nullptr, nullptr);
+        if (accepted == INVALID_SOCKET) throw std::runtime_error("accept");
+        closesocket(accepted);
+        return true;
+    }
+};
+void Require(bool pass, const char *message) { if (!pass) throw std::runtime_error(message); }
+std::shared_ptr<rules::Index> Policy() {
+    using namespace rules;
+    auto index = std::make_shared<Index>();
+    auto out = index->AddSource({L"out", L"Server", Kind::Block, Outbound, true});
+    auto in = index->AddSource({L"in", L"Scanner", Kind::Block, Inbound, true});
+    index->Add(out, {Base+2,Base+6}, L"Server range");
+    index->Add(in, {Base+8,Base+12}, L"Scanner range");
+    index->exceptions.push_back({L"in", {Base+9,Base+9}, Inbound});
+    index->Build();
+    return index;
 }
-
-int main(int argc, char **argv)
-{
+void Run() {
+    Listener server(Base+3), neutral(Base+15), sourceException(Base+9);
+    Require(server.connectFrom(Base+1) && neutral.connectFrom(Base+8), "Baseline local TCP failed");
+    {
+        NativeWfp filter;
+        auto index = Policy();
+        filter.setpolicy(index);
+        filter.setblock(true);
+        Require(!server.connectFrom(Base+1), "Outbound block missing");
+        Require(!neutral.connectFrom(Base+8), "Inbound block missing");
+        Require(neutral.connectFrom(Base+3) && sourceException.connectFrom(Base+1), "Direction was broadened");
+        Require(neutral.connectFrom(Base+9), "Source exception ignored");
+        filter.setblock(false);
+        Require(server.connectFrom(Base+1) && neutral.connectFrom(Base+8), "Disabling did not release both directions");
+        filter.setpolicy(Policy());
+        filter.setblock(true);
+        Require(!server.connectFrom(Base+1) && !neutral.connectFrom(Base+8), "Re-enable did not reinstate both directions");
+        filter.setdestinationports({ntohs(server.addr.sin_port)});
+        Require(server.connectFrom(Base+1), "TCP remote port exception ignored");
+        filter.setdestinationports({});
+        Require(!server.connectFrom(Base+1), "Removed TCP exception still permits");
+        p2p::list updater;
+        updater.insert(p2p::range(L"test",Base+3,Base+3));
+        filter.setUpdateAddresses(updater);
+        Require(server.connectFrom(Base+1) && !neutral.connectFrom(Base+8), "Scoped updater exception failed");
+        filter.setUpdateAddresses({});
+        Require(!server.connectFrom(Base+1), "Expired updater exception still permits");
+        auto previous = filter.currentPolicy();
+        auto malformed = Policy();
+        malformed->policy.push_back({rules::Outbound, 0xffee1250, 0xffee1100});
+        bool failed = false;
+        try { filter.setpolicy(malformed); } catch (const std::exception &) { failed = true; }
+        Require(failed && filter.currentPolicy() == previous && !server.connectFrom(Base+1), "Failed update lost installed rules");
+        auto scale = Policy();
+        auto feed = scale->AddSource({L"scale", L"Fixture", rules::Kind::Block, rules::Outbound, true});
+        for (unsigned n = 0; n < 1024; ++n) scale->Add(feed, {0xc6120000 + n*4, 0xc6120000 + n*4}, L"fixture");
+        scale->Build();
+        auto start = std::chrono::steady_clock::now();
+        filter.setpolicy(scale);
+        std::cout << "Applied 1024 disjoint feed addresses in "
+                  << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-start).count() << " ms\n";
+        Require(!server.connectFrom(Base+1), "Larger update lost block");
+    }
+    Require(server.connectFrom(Base+1) && neutral.connectFrom(Base+8), "Session close leaked filters");
+}
+}
+int main() {
+    WSADATA wsa{};
+    if (WSAStartup(MAKEWORD(2,2), &wsa)) return 1;
     try {
-        if (argc == 2 && std::string(argv[1]) == "scm") return ServiceTest();
-        FWPM_SESSION0 session = {};
-        session.flags = FWPM_SESSION_FLAG_DYNAMIC;
-        HANDLE engine = NULL;
-        DWORD error = FwpmEngineOpen0(NULL, RPC_C_AUTHN_WINNT, NULL, &session, &engine);
-        if (error) throw win32_error("FwpmEngineOpen0", error);
-        error = CheckWfp(engine);
-        FwpmEngineClose0(engine);
-        if (error) throw win32_error("WFP registration and rollback", error);
-        std::cout << "PASS WFP: all four ALE filters registered and rolled back\n";
-        return 0;
+        Run();
+        std::cout << "PASS actual TCP direction, toggles, exceptions, WFP transaction rollback, session cleanup\n";
     } catch (const win32_error &e) {
-        std::cerr << e.func() << " failed with " << e.error() << ": " << e.what() << '\n';
-        return 1;
+        std::cerr << e.func() << " " << e.error() << ": " << e.what() << '\n'; return 1;
+    } catch (const std::exception &e) {
+        std::cerr << e.what() << '\n'; return 1;
     }
+    WSACleanup();
 }

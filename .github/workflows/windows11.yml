@@ -10,8 +10,6 @@ jobs:
         with:
           fetch-depth: 0
       - uses: microsoft/setup-msbuild@v2
-      - name: Build WFP driver with the Windows 11 WDK
-        run: ./build/windows/windows11.ps1 driver
       - uses: actions/cache@v5
         with:
           path: ~/AppData/Local/vcpkg/archives
@@ -27,22 +25,16 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Path package
-          Copy-Item artifacts/windows11-x64/peerblock.exe, license.txt, README.md, build/windows/Manage-Driver.ps1 -Destination package
-          Copy-Item artifacts/windows11-x64/driver, artifacts/windows11-x64/examples -Destination package -Recurse
+          Copy-Item artifacts/windows11-x64/peerblock.exe, license.txt, README.md -Destination package
+          Copy-Item artifacts/windows11-x64/examples -Destination package -Recurse
           foreach ($port in 'curl','sqlite3','zlib') {
             Copy-Item "artifacts/dependencies/x64-windows-static/share/$port/copyright" "package/LICENSE-$port.txt"
           }
-      - name: Check package security and application startup without a driver
+      - name: Test packaged WFP filtering, settings and offline viewer
         shell: pwsh
         run: |
           python tests/windows_package.py package artifacts/tests/Release/browser-test.exe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          try {
-            ./package/Manage-Driver.ps1 Install
-            throw 'Installation accepted an unsigned development package'
-          } catch {
-            if ($_.Exception.Message -notlike 'A signed driver catalog is required*') { throw }
-          }
       - uses: actions/upload-artifact@v4
         with:
           name: PeerBlock-Windows11-x64-development
@@ -68,6 +60,6 @@ jobs:
           Write-Output "$($os.Caption) build $($os.BuildNumber), $env:PROCESSOR_ARCHITECTURE"
           python tests/windows_package.py package
           exit $LASTEXITCODE
-      - name: Run native WFP, service, list and policy tests on Windows 11
+      - name: Run native WFP traffic, list and policy tests on Windows 11
         if: success() || failure()
         run: ./build/windows/test-windows.ps1 -Architecture ARM64
