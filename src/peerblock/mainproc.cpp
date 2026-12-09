@@ -120,8 +120,7 @@ HICON DetermineIcon()
 //    - Called by Log_OnCommand() if user clicked Enable/Disable button on main UI
 //
 /// <summary>
-///   Updates our internal state to Block/Allow HTTP (temporarily, if requested), and notifies
-///   the driver.
+///   Applies the filtering change before updating the configuration and controls.
 /// </summary>
 /// <param name="block">
 ///   True if we are being set to Enabled, meaning we will start filtering network traffic.
@@ -134,8 +133,22 @@ void SetBlock(bool block)
 	tstring strBuf = boost::str(tformat(_T("[mainproc] [SetBlock]   setting PeerBlock blocking from [%1%] to [%2%]"))
 		% g_config.Block % block);
 	TRACEBUFI(strBuf);
-	g_filter->setblock(block);
-	g_config.Block=block;
+    try {
+        g_filter->setblock(block);
+    } catch (const std::exception &ex) {
+        if (!mainInitialized) throw;
+#if _WIN32_WINNT >= 0x0A00
+        if (g_filter->health() != ERROR_SUCCESS) {
+            SendMessage(g_main, WM_TIMER, TIMER_WFP_HEALTH, 0);
+            return;
+        }
+#endif
+        const auto message = ui::Format(L"Could not change filtering. The previous setting is still in effect. %1%",
+                                        {ui::Diagnostic(ex.what())});
+        MessageBoxW(g_main, message.c_str(), L"PeerBlock", MB_OK | MB_ICONERROR);
+        return;
+    }
+    g_config.Block = block;
 
 	g_nid.hIcon = DetermineIcon();
 	if(g_trayactive) Shell_NotifyIcon(NIM_MODIFY, &g_nid);
@@ -146,6 +159,14 @@ void SetBlock(bool block)
 	SendDialogIconRefreshMessage();
 
 	SendMessage(g_tabs[0].Tab, WM_LOG_HOOK, 0, 0);
+    if (mainInitialized) {
+        try { g_config.Save(); }
+        catch (const std::exception &ex) {
+            const auto message = ui::Format(L"The filtering change is active, but the setting could not be saved. %1%",
+                                            {ui::Diagnostic(ex.what())});
+            MessageBoxW(g_main, message.c_str(), L"PeerBlock", MB_OK | MB_ICONWARNING);
+        }
+    }
 	TRACEV("[mainproc] [SetBlock]  < Leaving routine.");
 
 } // End of SetBlock()

@@ -302,7 +302,7 @@
     <ClCompile Include="colorpicker.cpp" />
     <ClCompile Include="configuration.cpp" />
     <ClCompile Include="createlistproc.cpp" />
-    <ClCompile Include="driver.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="driver.cpp" Condition="'$(PeerBlockWindows11)'!='true'"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClCompile Include="editlistproc.cpp" />
     <ClCompile Include="editportsproc.cpp" />
     <ClCompile Include="exceptionfilter.cpp" />
@@ -338,10 +338,10 @@
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release_(Vista)|Win32'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release_(Vista)|x64'">true</ExcludedFromBuild>
     </ClCompile>
-    <ClCompile Include="wfp_rules.cpp" Condition="'$(Configuration)'=='Release_(Vista)' Or '$(Configuration)'=='Debug_(Vista)'">
+    <ClCompile Include="wfp_rules.cpp" Condition="'$(PeerBlockWindows11)'!='true' And ('$(Configuration)'=='Release_(Vista)' Or '$(Configuration)'=='Debug_(Vista)')">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="pbfilter_wfp.cpp">
+    <ClCompile Include="pbfilter_wfp.cpp" Condition="'$(PeerBlockWindows11)'!='true'">
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">true</ExcludedFromBuild>
       <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|Win32'">true</ExcludedFromBuild>

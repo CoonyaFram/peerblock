@@ -33,6 +33,7 @@ void Remove(HANDLE engine, const Ids &ids) {
 void Add(HANDLE engine, const Layer &layer, bool permit, FWPM_FILTER_CONDITION0 *conditions, UINT32 count, Ids &ids) {
     FWPM_FILTER0 filter{};
     filter.displayData.name = const_cast<wchar_t*>(permit ? L"PeerBlock exception" : L"PeerBlock IP block");
+    if (!permit) filter.flags = FWPM_FILTER_FLAG_INDEXED;
     filter.layerKey = *layer.key;
     filter.subLayerKey = Sublayer;
     filter.weight.type = FWP_UINT64;
@@ -183,7 +184,8 @@ struct NativeWfp::Impl {
     Generation active, retired;
     std::set<USHORT> localPorts, remotePorts;
     std::vector<rules::Span> updateAddresses;
-    Ids localIds, remoteIds, updateIds;
+    Ids localIds, remoteIds, updateIds, pauseIds;
+    bool hasInstalledPolicy() const { return enabled || !pauseIds.empty(); }
 
     void open() {
         stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -297,7 +299,7 @@ struct NativeWfp::Impl {
         std::lock_guard<std::mutex> guard(state);
         auto &current = local ? localPorts : remotePorts;
         if (ports == current) return;
-        if (enabled) {
+        if (hasInstalledPolicy()) {
             auto &ids = local ? localIds : remoteIds;
             Transaction tx(engine);
             Remove(engine, ids);
@@ -314,6 +316,9 @@ NativeWfp::~NativeWfp() = default;
 HANDLE NativeWfp::stop_event() const { return impl->stop; }
 bool NativeWfp::collectsEvents() const { return impl->eventLogging; }
 DWORD NativeWfp::health() const {
+    // A list transaction is already using the BFE session. Probe on the next timer tick.
+    std::unique_lock<std::mutex> lock(impl->state, std::try_to_lock);
+    if (!lock.owns_lock()) return ERROR_SUCCESS;
     FWPM_SUBLAYER0 *layer = nullptr;
     DWORD result = FwpmSubLayerGetByKey0(impl->engine, &Sublayer, &layer);
     if (layer) FwpmFreeMemory0(reinterpret_cast<void**>(&layer));
@@ -329,7 +334,7 @@ std::uint64_t NativeWfp::blockcount() const {
 }
 void NativeWfp::setpolicy(std::shared_ptr<const rules::Index> index) {
     std::lock_guard<std::mutex> guard(impl->state);
-    if (impl->enabled) {
+    if (impl->hasInstalledPolicy()) {
         Transaction tx(impl->engine);
         Remove(impl->engine, impl->active.ids);
         auto ids = Blocks(impl->engine, index.get());
@@ -343,27 +348,28 @@ void NativeWfp::setblock(bool enable) {
     std::lock_guard<std::mutex> guard(impl->state);
     if (impl->enabled == enable) return;
     Transaction tx(impl->engine);
-    Ids blocks, local, remote, update;
-    if (enable) {
-        local = Ports(impl->engine, impl->localPorts, FWPM_CONDITION_IP_LOCAL_PORT);
-        remote = Ports(impl->engine, impl->remotePorts, FWPM_CONDITION_IP_REMOTE_PORT);
-        update = UpdatePermits(impl->engine, impl->appId, impl->updateAddresses);
-        blocks = Blocks(impl->engine, impl->active.index.get());
-    } else {
-        Remove(impl->engine, impl->active.ids);
-        Remove(impl->engine, impl->localIds);
-        Remove(impl->engine, impl->remoteIds);
-        Remove(impl->engine, impl->updateIds);
-    }
-    tx.commit();
     if (!enable) {
-        impl->retired.index = impl->active.index;
-        impl->retired.ids = std::move(impl->active.ids);
+        // A soft permit ends classification only in our private sublayer. Four filters
+        // can pause a large policy atomically without granting access past another firewall.
+        Ids pause;
+        for (const auto &layer : Layers) Add(impl->engine, layer, true, nullptr, 0, pause);
+        tx.commit();
+        impl->pauseIds.swap(pause);
+    } else if (!impl->pauseIds.empty()) {
+        Remove(impl->engine, impl->pauseIds);
+        tx.commit();
+        impl->pauseIds.clear();
+    } else {
+        auto local = Ports(impl->engine, impl->localPorts, FWPM_CONDITION_IP_LOCAL_PORT);
+        auto remote = Ports(impl->engine, impl->remotePorts, FWPM_CONDITION_IP_REMOTE_PORT);
+        auto update = UpdatePermits(impl->engine, impl->appId, impl->updateAddresses);
+        auto blocks = Blocks(impl->engine, impl->active.index.get());
+        tx.commit();
+        impl->active.ids.swap(blocks);
+        impl->localIds.swap(local);
+        impl->remoteIds.swap(remote);
+        impl->updateIds.swap(update);
     }
-    impl->active.ids.swap(blocks);
-    impl->localIds.swap(local);
-    impl->remoteIds.swap(remote);
-    impl->updateIds.swap(update);
     impl->enabled = enable;
 }
 void NativeWfp::setsourceports(const std::set<USHORT> &ports) { impl->setPorts(true, ports); }
@@ -372,7 +378,7 @@ void NativeWfp::setUpdateAddresses(const p2p::list &list) {
     std::vector<rules::Span> ranges;
     for (const auto &r : list) ranges.push_back({r.start.ipl, r.end.ipl});
     std::lock_guard<std::mutex> guard(impl->state);
-    if (impl->enabled) {
+    if (impl->hasInstalledPolicy()) {
         Transaction tx(impl->engine);
         Remove(impl->engine, impl->updateIds);
         auto next = UpdatePermits(impl->engine, impl->appId, ranges);

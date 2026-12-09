@@ -22,18 +22,13 @@
 */
 
 #include "stdafx.h"
-#if _WIN32_WINNT < 0x0A00
 #include "../pbfilter/filter.h"
 #include "wfp.hpp"
 
 
 pbfilter::pbfilter() {
-#if _WIN32_WINNT >= 0x0A00
-    m_filter.openInstalled(PeerBlockFilterService, L"\\\\.\\pbfilter");
-#else
     m_filter.removable = true;
     m_filter.load(L"pbfilter");
-#endif
     m_filter.start();
     install_callout();
     start_thread();
@@ -58,5 +53,3 @@ void pbfilter::install_callout() {
 void pbfilter::remove_callout() {
     m_session.close();
 }
-
-#endif
