@@ -20,6 +20,12 @@ add_test(NAME lists COMMAND list-test)
 
 add_executable(rule-test rules.cpp "${root}/src/peerblock/rule_index.cpp")
 add_test(NAME directional-rules COMMAND rule-test)
+add_executable(exception-list-test exceptions.cpp "${root}/src/peerblock/exception_file.cpp" "${root}/src/peerblock/rule_index.cpp")
+target_include_directories(exception-list-test PRIVATE "${lib}/include")
+if(WIN32)
+    target_link_libraries(exception-list-test PRIVATE ole32)
+endif()
+add_test(NAME exception-list COMMAND exception-list-test)
 
 if(WIN32)
     add_library(test-language STATIC "${root}/src/peerblock/ui_language.cpp")

@@ -416,6 +416,139 @@ def view_package(exe, state):
         assert after == before, f"Viewer changed files: {[str(p) for p in after.keys() | before.keys() if after.get(p) != before.get(p)]}"
 
 
+def exception_rows(root):
+    lines = (root / "lists" / "exceptions.tsv").read_text(encoding="utf-8").splitlines()
+    assert lines[0] == "First IPv4\tLast IPv4\tDirection\tTarget" and lines[-1] == "# End of PeerBlock exceptions"
+    return [tuple(line.split("\t")) for line in lines[1:-1]]
+
+
+def wait_closed(hwnd):
+    until = time.monotonic() + 10
+    while user.IsWindow(hwnd) and time.monotonic() < until:
+        time.sleep(0.05)
+    assert not user.IsWindow(hwnd), f"Dialog is still open: {dialog_text(hwnd)[:200]}"
+
+
+def select_list_row(dialog, index):
+    rows = user.GetDlgItem(dialog, 1002)
+    assert index < message(rows, 0x1004)  # LVM_GETITEMCOUNT
+    message(rows, 0x0100, 0x24)  # WM_KEYDOWN, VK_HOME
+    for _ in range(index):
+        message(rows, 0x0100, 0x28)  # VK_DOWN
+    assert message(rows, 0x100C, -1, 2) == index, ("Selected row", index)  # LVM_GETNEXTITEM, LVNI_SELECTED
+
+
+def exception_editor(proc, main):
+    command(main, 4934)
+    manager = wait_dialog(proc, "List Manager - Viewer session")
+    select_list_row(manager, 0)
+    command(manager, 1064)
+    return manager, wait_dialog(proc, "Allow and exclusion list", "Save list writes")
+
+
+def exception_list_test(exe):
+    key = "f60b92cf-f566-4ff8-a5b7-1d60cfc087c5"
+    with package_directory("exception-list") as root:
+        app = root / "peerblock.exe"
+        shutil.copy2(exe, app)
+        shutil.copytree(exe.parent / "examples", root / "examples")
+        (root / "feed.ipset").write_text("198.51.100.0/24\n")
+        (root / "peerblock.conf").write_text(f"""<PeerBlock><Lists>
+            <List><Key>{key}</Key><File>feed.ipset</File><Description>Scanner</Description><Type>block</Type></List>
+            <Exception><Target/><First>3221225991</First><Last>3221225991</Last><Direction>1</Direction></Exception>
+            </Lists></PeerBlock>""", encoding="utf-8")
+        before = snapshot(root)
+        filename = Path("lists/exceptions.tsv")
+        with running(app, "--view") as proc:
+            main = wait_dialog(proc, VIEWER, "2 lists, 2 entries")
+            manager, editor = exception_editor(proc, main)
+            select_list_row(editor, 0)
+            command(editor, 1027)
+            entry = wait_dialog(proc, "Allow or exclude an IP range", "192.0.2.7")
+            assert message(user.GetDlgItem(entry, 4910), 0x0147) == 0  # inbound
+            command(entry, 2)
+            wait_closed(entry)
+            command(editor, 1026)
+            entry = wait_dialog(proc, "Allow or exclude an IP range")
+            target = user.GetDlgItem(entry, 4942)
+            scanner = ctypes.create_unicode_buffer("Scanner")
+            source = message(target, 0x0158, -1, ctypes.addressof(scanner))  # CB_FINDSTRINGEXACT
+            assert source < message(target, 0x0146)  # CB_GETCOUNT
+            message(target, 0x014E, source)
+            direction = user.GetDlgItem(entry, 4910)
+            message(direction, 0x014E, 1)  # outbound
+            set_text(entry, 4943, "198.51.100.12")
+            set_text(entry, 4944, "198.51.100.1")
+            command(entry, 1)
+            dismiss(proc, "Invalid list entry", "ending address")
+            set_text(entry, 4943, "198.51.100.1")
+            set_text(entry, 4944, "198.51.100.12")
+            command(entry, 1)
+            prompt = wait_dialog(proc, "Confirm exception", "12 addresses")
+            assert "Scanner" in dialog_text(prompt) and "Outbound" in dialog_text(prompt)
+            command(prompt, 6)  # IDYES
+            wait_closed(entry)
+            assert snapshot(root) == before, "The viewer wrote before Save list"
+            command(editor, 1)
+            wait_closed(editor)
+            assert user.PostMessageW(manager, 0x0010, 0, 0)
+            wait_closed(manager)
+            assert exception_rows(root) == [("192.0.2.7", "192.0.2.7", "inbound", "all"),
+                                            ("198.51.100.1", "198.51.100.12", "outbound", "list:" + key)]
+            command(main, 4933)
+            wait_dialog(proc, VIEWER, "current session allows the example inbound IP 192.0.2.7")
+            command(main, 2)
+            assert proc.wait(timeout=15) == 0
+        after = snapshot(root)
+        assert set(after) == set(before) | {filename} and all(after[path] == value for path, value in before.items())
+
+        with running(app, "--view") as proc:
+            main = wait_dialog(proc, VIEWER, "2 lists, 3 entries")
+            manager, editor = exception_editor(proc, main)
+            select_list_row(editor, 1)
+            command(editor, 1027)
+            entry = wait_dialog(proc, "Allow or exclude an IP range", "198.51.100.12")
+            assert "Scanner" in dialog_text(entry) and message(user.GetDlgItem(entry, 4910), 0x0147) == 1
+            command(entry, 2)
+            wait_closed(entry)
+            for count in (2, 1):
+                assert message(user.GetDlgItem(editor, 1002), 0x1004) == count
+                select_list_row(editor, 0)
+                command(editor, 1025)
+                prompt = wait_dialog(proc, "Remove exception", "selected entry")
+                command(prompt, 6)
+                wait_closed(prompt)
+            command(editor, 1)
+            wait_closed(editor)
+            assert exception_rows(root) == []
+            assert user.PostMessageW(manager, 0x0010, 0, 0)
+            wait_closed(manager)
+            command(main, 4933)
+            example = wait_dialog(proc, "Example block - matching lists", "2 entries")
+            command(example, 2)
+            wait_closed(example)
+            command(main, 2)
+            assert proc.wait(timeout=15) == 0
+
+        with running(app, "--view") as proc:
+            main = wait_dialog(proc, VIEWER, "1 lists, 1 entries")
+            manager, editor = exception_editor(proc, main)
+            assert message(user.GetDlgItem(editor, 1002), 0x1004) == 0, "Deleted legacy XML rule resurfaced"
+            # Simulate a second writer. The open editor must refuse to overwrite the newer file.
+            path = root / filename
+            text = path.read_text(encoding="utf-8").replace("# End", "192.0.2.1\t192.0.2.1\tboth\tall\n# End")
+            path.write_text(text, encoding="utf-8")
+            command(editor, 1)
+            dismiss(proc, "List editor error", "changed on disk")
+            assert exception_rows(root) == [("192.0.2.1", "192.0.2.1", "both", "all")]
+            command(editor, 2)
+            wait_closed(editor)
+            assert user.PostMessageW(manager, 0x0010, 0, 0)
+            wait_closed(manager)
+            command(main, 2)
+            assert proc.wait(timeout=15) == 0
+
+
 def startup(exe, state):
     config = b"<PeerBlock><Settings><LastVersionRun>65535</LastVersionRun></Settings><Logging><LogSize>173</LogSize></Logging></PeerBlock>"
     key = "f60b92cf-f566-4ff8-a5b7-1d60cfc087c5"
@@ -469,14 +602,17 @@ def startup(exe, state):
                 assert old.findtext("Direction") == "3" and len(old.findtext("Key")) == 36
                 assert feed.findtext("Key") == key and feed.findtext("Direction") == "1"
                 assert feed.findtext("Description") == "受信リスト" and feed.findtext("LastDownload") == "2300000000"
-                values = [(e.findtext("Target"), e.findtext("First"), e.findtext("Last"), e.findtext("Direction"))
-                          for e in lists.findall("Exception")]
-                assert values == [(key, "3221225985", "3221225985", "1"), ("", "3221226000", "3221226015", "2")]
+                assert lists.find("Exception") is None, "Successful migration left a second copy in the configuration"
+                assert exception_rows(root) == [
+                    ("192.0.2.1", "192.0.2.1", "inbound", "list:" + key),
+                    ("192.0.2.16", "192.0.2.31", "outbound", "all")]
                 return old.findtext("Key")
             generated = verify()
             # Force a second real deserialize/serialize cycle using another unmigrated entry.
             doc = ET.parse(primary)
             ET.SubElement(ET.SubElement(doc.find("Lists"), "List"), "File").text = "another.p2b"
+            # An interrupted migration can leave a stale XML entry alongside the committed list.
+            doc.find("Lists").append(ET.fromstring("<Exception><Target/><First>0</First><Last>4294967295</Last><Direction>3</Direction></Exception>"))
             doc.write(primary, encoding="utf-8", xml_declaration=True)
             again = subprocess.Popen([str(app), "--filter"], cwd=root)
             try:
@@ -513,6 +649,8 @@ if __name__ == "__main__":
             for viewer_state in ("fresh", "legacy", "current"):
                 view_package(exe, viewer_state)
             print("PASS offline viewer, overlap, local/cached lists, directions, session changes, locked and legacy history, unchanged files")
+            exception_list_test(exe)
+            print("PASS managed exception list editing, scoped ranges, explicit save, restarts, deleted entries and stale writers")
             for state in ("fresh", "existing", "recovery", "list-settings"):
                 startup(exe, state)
             print("PASS Per-Monitor V2, single instance, missing driver, intact configuration and backup recovery")
