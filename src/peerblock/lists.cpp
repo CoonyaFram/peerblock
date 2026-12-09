@@ -164,6 +164,8 @@ static void ApplyCurrentLists(HWND parent) {
                 p2p::list rows;
                 if (!LoadList(input.file, rows)) throw std::runtime_error("List file is missing");
                 for (const auto &r : rows) next->Add(id, {r.start.ipl, r.end.ipl}, r.name);
+            } catch (const std::bad_alloc &) {
+                throw;
             } catch (const std::exception &ex) {
                 if (g_viewer) recordUnavailable(source, UTF8_TSTRING(ex.what()));
                 else if (source.enabled) throw std::runtime_error(TSTRING_UTF8(source.name) + ": " + ex.what());

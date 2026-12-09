@@ -2,6 +2,7 @@
 #include "viewer.h"
 #include "resource.h"
 #include "rule_browser.h"
+#include <algorithm>
 
 ViewerSession *g_viewer = nullptr;
 bool IsViewerMode() { return g_viewer != nullptr; }
@@ -35,7 +36,7 @@ void OpenHistory(HWND hwnd) {
         if (DialogBoxW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_HISTORY), hwnd, History_DlgProc) == -1)
             throw std::runtime_error("Cannot open the saved history window");
     } catch (const std::exception &error) {
-        std::wstring message = L"Could not read saved history. If it is in use, close the other PeerBlock window and retry.\n\n";
+        std::wstring message = L"Could not read saved history. If the file is in use, open View History in the running filtering session.\n\n";
         message += UTF8_TSTRING(error.what());
         MessageBoxW(hwnd, message.c_str(), L"Saved history unavailable", MB_OK | MB_ICONINFORMATION);
     }
