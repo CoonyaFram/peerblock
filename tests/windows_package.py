@@ -667,9 +667,9 @@ def startup(exe, state):
             backup.write_bytes(config)
         if state == "list-settings":
             (root/"lists").mkdir()
-            (root/"legacy.p2b").write_text("192.0.2.9\\n")
-            (root/"another.p2b").write_text("192.0.2.11\\n")
-            (root/"lists"/(key+".list")).write_text("192.0.2.10\\n")
+            (root/"legacy.p2b").write_text("192.0.2.9\n")
+            (root/"another.p2b").write_text("192.0.2.11\n")
+            (root/"lists"/(key+".list")).write_text("192.0.2.10\n")
         with running(app, "--filter") as proc:
             if state == "fresh":
                 wait_dialog(proc, "PeerBlock Startup Wizard")
