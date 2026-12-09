@@ -8,10 +8,9 @@
 
 using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
 static BOOL CALLBACK FindViewer(HWND hwnd, LPARAM target) {
-    wchar_t title[128]{}, status[256]{};
-    GetWindowTextW(hwnd, title, 128);
+    wchar_t status[256]{};
     GetDlgItemTextW(hwnd, IDC_VIEWER_STATUS, status, 256);
-    if (wcscmp(title, L"PeerBlock Viewer - Filtering inactive") || !status[0] || !IsWindowEnabled(hwnd)) return TRUE;
+    if (!GetDlgItem(hwnd, IDC_VIEWER_NOTICE) || !status[0] || !IsWindowEnabled(hwnd)) return TRUE;
     *reinterpret_cast<HWND*>(target) = hwnd;
     return FALSE;
 }

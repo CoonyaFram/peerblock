@@ -6,6 +6,7 @@ import hashlib
 import sqlite3
 from contextlib import closing, contextmanager
 import traceback
+import winreg
 import shutil
 import struct
 import subprocess
@@ -45,6 +46,12 @@ user.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user.GetDlgCtrlID.argtypes = [wintypes.HWND]
 user.GetDlgItem.argtypes = [wintypes.HWND, ctypes.c_int]
 user.GetDlgItem.restype = wintypes.HWND
+user.GetMenu.argtypes = [wintypes.HWND]
+user.GetMenu.restype = wintypes.HMENU
+user.GetSubMenu.argtypes = [wintypes.HMENU, ctypes.c_int]
+user.GetSubMenu.restype = wintypes.HMENU
+user.GetMenuStringW.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.LPWSTR, ctypes.c_int, wintypes.UINT]
+user.GetMenuState.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.UINT]
 user.GetDpiAwarenessContextForProcess.argtypes = [wintypes.HANDLE]
 user.GetDpiAwarenessContextForProcess.restype = wintypes.HANDLE
 user.AreDpiAwarenessContextsEqual.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
@@ -173,6 +180,138 @@ def package_directory(label):
 def snapshot(root):
     return {p.relative_to(root): (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).digest())
             for p in root.rglob("*") if p.is_file()}
+
+
+@contextmanager
+def display_preference():
+    path = r"Software\PeerBlock"
+    try:
+        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE)
+        created = False
+    except FileNotFoundError:
+        key = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, path, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE)
+        created = True
+    with key:
+        try:
+            previous = winreg.QueryValueEx(key, "DisplayLanguage")
+        except FileNotFoundError:
+            previous = None
+
+        def choose(value):
+            if value is not None:
+                winreg.SetValueEx(key, "DisplayLanguage", 0, winreg.REG_SZ, value)
+            else:
+                try:
+                    winreg.DeleteValue(key, "DisplayLanguage")
+                except FileNotFoundError:
+                    pass
+
+        try:
+            yield key, choose
+        finally:
+            if previous is None:
+                choose(None)
+            else:
+                winreg.SetValueEx(key, "DisplayLanguage", 0, previous[1], previous[0])
+            if created and winreg.QueryInfoKey(key)[:2] == (0, 0):
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, path)
+
+
+@contextmanager
+def running(app, *arguments):
+    proc = subprocess.Popen([str(app), *arguments], cwd=app.parent)
+    try:
+        yield proc
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        proc._handle.Close()
+
+
+def language_menu(window, checked):
+    options = user.GetSubMenu(user.GetMenu(window), 0)
+    for command_id, label in ((40101, "English"), (40102, "日本語")):
+        value = ctypes.create_unicode_buffer(32)
+        assert user.GetMenuStringW(options, command_id, value, len(value), 0) and value.value == label
+        state = user.GetMenuState(options, command_id, 0)
+        assert state != -1 and bool(state & 8) == (command_id == checked), (label, state)
+
+
+def language_test(exe, key, choose):
+    ja_title = "PeerBlock 閲覧モード - 通信の遮断は無効"
+    ja_browser = "フィルターリストを閲覧 - 閲覧モード"
+    os_is_ja = ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3ff == 0x11
+    auto_title = ja_title if os_is_ja else VIEWER
+    with package_directory("language") as root:
+        app = root / "peerblock.exe"
+        shutil.copy2(exe, app)
+        shutil.copytree(exe.parent / "examples", root / "examples")
+        (root / "custom.ipset").write_text("203.0.113.7\n")
+        # This user-defined source happens to have the same name as a translatable UI caption.
+        (root / "peerblock.conf").write_text(
+            "<PeerBlock><Lists><List><File>custom.ipset</File><Description>Inbound</Description>"
+            "</List></Lists></PeerBlock>", encoding="utf-8")
+        before = snapshot(root)
+        for preference in (None, "invalid"):
+            choose(preference)
+            with running(app, "--view") as proc:
+                main = wait_dialog(proc, auto_title, "項目 1 件" if os_is_ja else "1 entries")
+                language_menu(main, 40102 if os_is_ja else 40101)
+                command(main, 2)
+                assert proc.wait(timeout=15) == 0
+
+        choose("en")
+        with running(app) as proc:
+            main = wait_dialog(proc, VIEWER, "1 lists, 1 entries")
+            language_menu(main, 40101)
+            command(main, 40102)
+            assert wait_dialog(proc, ja_title, "ドライバーは未登録") == main
+            language_menu(main, 40102)
+            assert "リスト 1 件、項目 1 件" in dialog_text(main) and "すべての項目を表示" in dialog_text(main)
+            command(main, 4933)
+            example = wait_dialog(proc, "遮断の例 - 一致したリスト", "2 件")
+            assert "192.0.2.7" in dialog_text(example) and "受信" in dialog_text(example)
+            command(example, 4912)
+            browser = wait_dialog(proc, ja_browser, "2 件")
+            set_text(browser, 4913, "Inbound")
+            wait_dialog(proc, ja_browser, "1 件")
+            set_text(browser, 4913, "203.0.113.7")
+            wait_dialog(proc, ja_browser, "1 件")
+            command(browser, 2)
+            wait_dialog(proc, ja_title, "リスト 3 件、項目 3 件")
+            command(main, 4934)
+            manager = wait_dialog(proc, "リスト管理 - 閲覧モード")
+            command(manager, 1026)
+            add = wait_dialog(proc, "リストを追加", "ファイル")
+            combo = user.GetDlgItem(add, 4910)
+            for index, label in enumerate(("受信", "送信", "双方向")):
+                value = ctypes.create_unicode_buffer(64)
+                message(combo, 0x0148, index, ctypes.addressof(value))  # CB_GETLBTEXT
+                assert value.value == label, value.value
+            command(add, 2)
+            user.PostMessageW(manager, 0x0010, 0, 0)
+            command(main, 40101)
+            assert wait_dialog(proc, VIEWER, "3 lists, 3 entries") == main
+            language_menu(main, 40101)
+            command(main, 40102)
+            wait_dialog(proc, ja_title, "項目 3 件")
+            command(main, 2)
+            assert proc.wait(timeout=15) == 0
+        assert winreg.QueryValueEx(key, "DisplayLanguage") == ("ja", winreg.REG_SZ)
+        with running(app, "--view") as proc:
+            main = wait_dialog(proc, ja_title, "項目 1 件")
+            language_menu(main, 40102)
+            command(main, 2)
+            assert proc.wait(timeout=15) == 0
+        assert snapshot(root) == before, "Switching language modified a list or viewer configuration"
+
+    with package_directory("japanese-filter") as root:
+        app = root / "peerblock.exe"
+        shutil.copy2(exe, app)
+        with running(app, "--filter") as proc:
+            dismiss(proc, "ドライバーエラー", "通信の遮断は無効")
+            assert proc.wait(timeout=15) == 1060
 
 
 def view_package(exe, state):
@@ -358,12 +497,17 @@ if __name__ == "__main__":
         check_image(exe, 2)
         check_image(package / "driver/pbfilter.sys", 1)
         print("PASS x64 PE headers, NX, ASLR, section permissions and driver integrity")
-        for viewer_state in ("fresh", "legacy", "current"):
-            view_package(exe, viewer_state)
-        print("PASS offline viewer, overlap, local/cached lists, directions, session changes, locked and legacy history, unchanged files")
-        for state in ("fresh", "existing", "recovery", "list-settings"):
-            startup(exe, state)
-        print("PASS Per-Monitor V2, single instance, missing driver, intact configuration and backup recovery")
+        with display_preference() as (key, choose):
+            language_test(exe, key, choose)
+            print("PASS English/Japanese menus, live switching, untouched user data, persistence and Japanese startup errors")
+            choose("en")
+            for viewer_state in ("fresh", "legacy", "current"):
+                view_package(exe, viewer_state)
+            print("PASS offline viewer, overlap, local/cached lists, directions, session changes, locked and legacy history, unchanged files")
+            for state in ("fresh", "existing", "recovery", "list-settings"):
+                startup(exe, state)
+            print("PASS Per-Monitor V2, single instance, missing driver, intact configuration and backup recovery")
+
     except Exception as error:
         for line in traceback.format_exception(type(error), error, error.__traceback__):
             for detail in line.rstrip().splitlines():
