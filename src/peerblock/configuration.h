@@ -109,8 +109,8 @@ struct PortRange
 struct PortProfile
 {
 	tstring Name;					// name of profile
-	bool Enabled;					// true to use this profile
-	PortType Type;					// source/destination port check
+	bool Enabled = false;			// true to use this profile
+	PortType Type = Destination;					// source/destination port check
 	std::vector<PortRange> Ports;	// ports in profile
 };
 
@@ -248,9 +248,7 @@ static void SaveListColumns(HWND list, int (&dest)[len]) {
 static void SaveWindowPosition(HWND hwnd, RECT &rect)
 {
 	RECT rc;
-	GetWindowRect(hwnd, &rc);
-
-	if(rc.left >= 0 && rc.top >= 0 && rc.right >= 0 && rc.bottom >= 0)
+	if(!IsIconic(hwnd) && GetWindowRect(hwnd, &rc) && MonitorFromRect(&rc, MONITOR_DEFAULTTONULL))
 	{
 		rect = rc;
 	}

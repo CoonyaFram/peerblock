@@ -21,6 +21,7 @@
 */
 
 #include "stdafx.h"
+#include "safe_output.h"
 #include "resource.h"
 using namespace std;
 using namespace sqlite3x;
@@ -47,6 +48,7 @@ static ostream& operator<<(ostream &os, const SYSTEMTIME &st) {
 class ExportFuncs {
 private:
 	HWND hwnd;
+	std::unique_ptr<SafeOutput> output;
 	ofstream fs;
 
 	static void FormatIp(ostream &os, unsigned int ip, unsigned short port) {
@@ -61,9 +63,12 @@ public:
 		path p=GetDlgItemText(hwnd, IDC_FILE);
 		if(!p.has_root()) p=path::base_dir()/p;
 
-		fs.open(TSTRING_MBS(p.file_str()).c_str());
+		output.reset(new SafeOutput(p.file_str()));
+        fs.exceptions(ios::badbit | ios::failbit);
+        fs.open(output->name().c_str());
 	}
 
+	void Commit() { fs.close(); output->commit(); }
 	bool IsOpen() const { return fs.is_open(); }
 
 	void Run(const LoadingProgress &progress) {
@@ -114,8 +119,8 @@ public:
 					css << " and";
 				}
 
-				ss << " time<julianday('" << st << "', 'utc', '+1 day')";
-				css << " time<julianday('" << st << "', 'utc', '+1 day')";
+				ss << " time<julianday('" << st << "', '+1 day', 'utc')";
+				css << " time<julianday('" << st << "', '+1 day', 'utc')";
 			}
 
 			if(IsDlgButtonChecked(hwnd, IDC_PROTOCOL)==BST_CHECKED) {
@@ -183,7 +188,7 @@ public:
 			FormatIp(fs, (unsigned int)reader.getint(4), (unsigned short)reader.getint(5));
 			fs << ';'
 				<< protocol << ';'
-				<< (reader.getint(7)?"Blocked":"Allowed") << endl;
+				<< (reader.getint(7)?"Blocked":"Allowed") << '\n';
 
         }
         if (!fs) throw std::runtime_error("Could not write the history export");
@@ -215,7 +220,7 @@ static void ExportHistory_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNo
 			ofn.lpstrDefExt=_T("txt");
 			ofn.lpstrFile=file;
 			ofn.nMaxFile=MAX_PATH;
-			ofn.Flags=OFN_HIDEREADONLY|OFN_PATHMUSTEXIST;
+			ofn.Flags=OFN_OVERWRITEPROMPT|OFN_HIDEREADONLY|OFN_PATHMUSTEXIST;
 
 			if(GetSaveFileName(&ofn)) {
 				path p=path::relative_to(path::base_dir(), file);
@@ -239,6 +244,7 @@ static void ExportHistory_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNo
 					auto completed = DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LOADING), hwnd, Loading_DlgProc, (LPARAM)&data);
                     if (data.Error) std::rethrow_exception(data.Error);
                     if (completed != 0 || !data.Completed) return;
+                    funcs.Commit();
 
 					EndDialog(hwnd, IDOK);
 				}

@@ -469,7 +469,7 @@ bool Configuration::Load()
 		GetChild(logging, "Cleanup", this->CleanupType);
 		if(const TiXmlElement *c=logging->FirstChildElement("Cleanup")) {
 			int i=0;
-			if(c->Attribute("Interval", &i))
+			if(c->QueryIntAttribute("Interval", &i) == TIXML_SUCCESS && i >= 1 && i <= 9999)
 				this->CleanupInterval=(unsigned short)i;
 		}
 
@@ -477,7 +477,9 @@ bool Configuration::Load()
 		if(GetChild(logging, "ArchivePath", p))
 			this->ArchivePath=p;
 
-		GetChild(logging, "MaxHistorySize", this->MaxHistorySize);
+		long long bytes = 0;
+        if (GetChild(logging, "MaxHistorySize", bytes) && bytes >= 0 && bytes <= 9999000000LL)
+            this->MaxHistorySize = bytes;
 
 		GetChild(logging, "HistoryCheckInterval", this->HistoryCheckInterval);
 	}
@@ -599,6 +601,7 @@ bool Configuration::Load()
 			}
 		}
 
+		lastupdate.clear();
 		GetChild(updates, "LastArchived", lastupdate);
 		if(lastupdate.length()>0) {
 			try {
@@ -609,6 +612,7 @@ bool Configuration::Load()
 			}
 		}
 
+		lastupdate.clear();
 		GetChild(updates, "LastStarted", lastupdate);
 		if(lastupdate.length()>0) {
 			try {
@@ -643,8 +647,7 @@ bool Configuration::Load()
 			for (const TiXmlElement *profile = profiles->FirstChildElement("Profile"); profile != NULL; profile = profile->NextSiblingElement("Profile")) {
 				PortProfile pf;
 				GetChild(profile, "Name", pf.Name);
-				GetChild(profile, "Enabled", pf.Enabled);
-				GetChild(profile, "Type", pf.Type);
+				if (!GetChild(profile, "Enabled", pf.Enabled) || !GetChild(profile, "Type", pf.Type)) continue;
 
 				if (const TiXmlElement *ports = profile->FirstChildElement("Ports")) {
 					for (const TiXmlElement *range = ports->FirstChildElement("Range"); range != NULL; range = range->NextSiblingElement("Range")) {
@@ -659,6 +662,7 @@ bool Configuration::Load()
 								if (end)
 									e = boost::lexical_cast<USHORT>(end);
 
+								if (s > e) continue;
 								PortRange pr;
 								pr.Start = s;
 								pr.End = e;

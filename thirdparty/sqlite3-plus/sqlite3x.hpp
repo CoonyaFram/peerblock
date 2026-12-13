@@ -30,6 +30,7 @@
 #include <string>
 #include <boost/utility.hpp>
 
+struct sqlite3;
 namespace sqlite3x {
 	class sqlite3_connection : boost::noncopyable {
 	private:
@@ -40,6 +41,7 @@ namespace sqlite3x {
 
 	public:
 		sqlite3_connection();
+        ::sqlite3 *native_handle() const { return db; }
 		sqlite3_connection(const char *db);
 		sqlite3_connection(const wchar_t *db);
 		~sqlite3_connection();

@@ -23,6 +23,14 @@
 #include "stdafx.h"
 #include "rule_browser.h"
 #include "history_origins.h"
+#include "history_store.h"
+#include "safe_output.h"
+#include <condition_variable>
+#include <thread>
+#include <mutex>
+#include <list>
+#include <deque>
+#include <atomic>
 #include "resource.h"
 using namespace std;
 using namespace sqlite3x;
@@ -32,6 +40,7 @@ extern TraceLog g_tlog;
 
 
 static const UINT TIMER_TEMPALLOW=2;
+static const UINT HistoryCleaned = WM_APP+141, HistoryError = WM_APP+142;
 static const UINT TIMER_COMMITLOG=3;
 static const UINT ID_LIST_ALLOWFOR15MIN=201;
 static const UINT ID_LIST_ALLOWFORONEHOUR=202;
@@ -47,8 +56,8 @@ allowlist_t g_allowlist, g_blocklist;
 threaded_sqlite3_connection g_con;
 int g_numlogged = 0;	// used to make sure we log at least a few allowed-packets before stopping, so that the user sees some activity
 DWORD g_lastblocktime;	// tracks time we last blocked something, for exit warning purposes, in msec resolution
-mutex g_lastblocklock;	// lock to protect g_lastblocktime accesses
-mutex g_lastupdatelock;	// lock to protect against checking g_config.LastUpdate while we're in the process of updating
+::mutex g_lastblocklock;	// lock to protect g_lastblocktime accesses
+::mutex g_lastupdatelock;	// lock to protect against checking g_config.LastUpdate while we're in the process of updating
 
 HWND g_hLogDlg = NULL;
 
@@ -87,7 +96,7 @@ private:
 	tstring allowed, blocked;
 
 	HWND hwnd,log;
-	mutex mutex;
+
 	bool usedb;
 
 	static tstring format_ipport(const sockaddr &addr) {
@@ -119,7 +128,21 @@ private:
 		return buf;
 	}
 
-	std::queue<Action> dbqueue;
+	struct Options {
+        path folder;
+        long long budget = 0;
+        unsigned interval = 100;
+        bool archive = false;
+        int days = 0;
+    } options;
+    std::list<Action> dbqueue;
+    std::deque<Pending> recent;
+    std::mutex gate, writer;
+    std::condition_variable ready;
+    std::thread worker;
+    bool closing = false, wakeWriter = false, backoff = false;
+    size_t queuedBytes = 0;
+    std::atomic<unsigned> lost{0};
 
 public:
     void RefreshLanguage() {
@@ -153,31 +176,40 @@ public:
 
 		allowed=LoadString(IDS_ALLOWED);
 		blocked=LoadString(IDS_BLOCKED);
+        if (usedb) worker = std::thread(&LogFilterAction::Work, this);
 
 		TRACEV("[LogFilterAction] [LogFilterAction]  < Leaving routine.");
 	}
 
-	~LogFilterAction()
-	{
-		TRACEV("[LogFilterAction] [~LogFilterAction]  > Entering routine.");
-		this->Commit(true);
-		TRACEV("[LogFilterAction] [~LogFilterAction]  < Leaving routine.");
-	}
+    ~LogFilterAction() { Finish(); }
 
+    bool Finish() {
+        if (worker.joinable()) {
+            {
+                std::lock_guard<std::mutex> lock(gate);
+                closing = true;
+            }
+            ready.notify_one();
+            worker.join();
+        }
+        return dbqueue.empty();
+    }
 
-
-    // The filter serializes producer callbacks. Window and database work
-    // stays on the dialog thread. Both shutdown paths interrupt a full queue.
     void operator()(const pbfilter::action &action)
     {
         const time_t arrival = time(NULL);
         const DWORD tick = GetTickCount();
         HANDLE events[] = {stopping.get(), filterStop, space.get()};
-        if (WaitForMultipleObjects(3, events, FALSE, INFINITE) != WAIT_OBJECT_0 + 2) return;
+        const DWORD rc = WaitForMultipleObjects(3, events, FALSE, 0);
+        if (rc != WAIT_OBJECT_0 + 2) {
+            if (rc == WAIT_TIMEOUT) ++lost;
+            return;
+        }
         ::mutex::scoped_lock guard(pendingLock);
         const bool wake = pending.empty();
         try { pending.push(Pending{action, arrival, tick}); }
         catch (const std::bad_alloc &) {
+            ++lost;
             ReleaseSemaphore(space.get(), 1, NULL);
             return;
         }
@@ -230,125 +262,28 @@ public:
 		if((action.type == pbfilter::action::blocked || g_config.LogAllowed || g_config.ShowAllowed || g_numlogged < 10) && (sourceip!=INADDR_LOOPBACK || destip!=INADDR_LOOPBACK))
 		{
 			TRACEV("[LogFilterAction] [operator()]    allowed, not loopbacks");
-			if(action.type == pbfilter::action::blocked && g_config.BlinkOnBlock!=Never && (g_config.BlinkOnBlock==OnBlock || ((destport==80 || destport==443) && action.protocol==IPPROTO_TCP)))
+			if (action.type == pbfilter::action::blocked) {
+                ::mutex::scoped_lock guard(g_lastblocklock);
+                g_lastblocktime = tick;
+            }
+
+            if(action.type == pbfilter::action::blocked && g_config.BlinkOnBlock!=Never && (g_config.BlinkOnBlock==OnBlock || ((destport==80 || destport==443) && action.protocol==IPPROTO_TCP)))
 			{
 				TRACEV("[LogFilterAction] [operator()]    start blinking");
 				g_blinkstart=tick;
 			}
 
-			if(g_config.ShowAllowed || action.type == pbfilter::action::blocked || g_numlogged < 10)
-			{
-				TCHAR chBuf[256];
-				_stprintf_s(chBuf, _countof(chBuf), _T("[LogFilterAction] [operator()]    updating list for window log:[%p]"), log);
-				g_tlog.LogMessage(chBuf, TRACELOG_LEVEL_VERBOSE);
+			if (g_config.LogSize && (g_config.ShowAllowed || action.type == pbfilter::action::blocked || g_numlogged < 10)) {
+                if (IsWindowVisible(log)) {
+                    ShowRecent();
+                    Display(action, arrival, destport);
+                } else {
+                    while (recent.size() >= g_config.LogSize) recent.pop_front();
+                    recent.push_back(Pending{action, arrival, tick});
+                }
+            }
 
-				int count=ListView_GetItemCount(log);
-
-				_stprintf_s(chBuf, _countof(chBuf), _T("[LogFilterAction] [operator()]    log:[%p], cnt:[%d], lsz:[%d]"), log, count, g_config.LogSize);
-				g_tlog.LogMessage(chBuf, TRACELOG_LEVEL_VERBOSE);
-
-				while(g_config.LogSize && count-- >= (int)g_config.LogSize) ListView_DeleteItem(log, g_config.LogSize-1);
-
-				if(g_config.LogSize>0) {
-					TRACEV("[LogFilterAction] [operator()]    logsize > 0");
-					const tstring name=(action.label!=_T("n/a"))?action.label:_T("");
-					const tstring source=format_ipport(action.src.addr);
-					const tstring dest=format_ipport(action.dest.addr);
-					const tstring time=current_time(arrival);
-					const tstring &actionstr=(action.type == pbfilter::action::blocked) ? blocked : allowed;
-
-					LVITEM lvi={0};
-					lvi.mask=LVIF_TEXT|LVIF_PARAM;
-
-					lvi.iSubItem=0;
-					lvi.pszText=(LPTSTR)time.c_str();
-
-					if(action.type == pbfilter::action::blocked)
-					{
-						TRACEV("[LogFilterAction] [operator()]    logging blocked packet");
-
-						if(action.protocol==IPPROTO_TCP && (destport==80 || destport==443))
-						{
-							lvi.lParam=(LPARAM)2;	// HTTP block
-						}
-						else
-						{
-							// non-HTTP block
-							lvi.lParam=(LPARAM)1;
-
-							// Update "last block time", so we can warn the user when exiting.
-							mutex::scoped_lock lock(g_lastblocklock);
-							g_lastblocktime = tick;
-						}
-					}
-					else
-					{
-						TRACEV("[LogFilterAction] [operator()]    logging allowed packet");
-						if (g_numlogged < 20) ++g_numlogged;
-						lvi.lParam=(LPARAM)0;
-					}
-
-					std::unique_ptr<LiveOrigin> origin;
-                    if (action.trace) {
-                        origin.reset(new LiveOrigin{lvi.lParam, action.trace});
-                        lvi.lParam = reinterpret_cast<LPARAM>(origin.get());
-                    }
-                    if (ListView_InsertItem(log, &lvi) != -1) origin.release();
-
-					lvi.mask=LVIF_TEXT;
-					lvi.iSubItem=1;
-					lvi.pszText=(LPTSTR)name.c_str();
-					ListView_SetItem(log, &lvi);
-
-					lvi.iSubItem=2;
-					lvi.pszText=(LPTSTR)source.c_str();
-					ListView_SetItem(log, &lvi);
-
-					lvi.iSubItem=3;
-					lvi.pszText=(LPTSTR)dest.c_str();
-					ListView_SetItem(log, &lvi);
-
-					lvi.iSubItem=4;
-					switch(action.protocol) {
-						case IPPROTO_ICMP: lvi.pszText=_T("ICMP"); break;
-						case IPPROTO_IGMP: lvi.pszText=_T("IGMP"); break;
-						case IPPROTO_GGP: lvi.pszText=_T("Gateway^2"); break;
-						case IPPROTO_TCP: lvi.pszText=_T("TCP"); break;
-						case IPPROTO_PUP: lvi.pszText=_T("PUP"); break;
-						case IPPROTO_UDP: lvi.pszText=_T("UDP"); break;
-						case IPPROTO_IDP: lvi.pszText=_T("XNS IDP"); break;
-						case IPPROTO_ND: lvi.pszText=_T("NetDisk"); break;
-						default: lvi.pszText=const_cast<TCHAR*>(ui::Text(L"Unknown")); break;
-					}
-					ListView_SetItem(log, &lvi);
-
-					lvi.iSubItem=5;
-					lvi.pszText=(LPTSTR)actionstr.c_str();
-					ListView_SetItem(log, &lvi);
-
-					// We should log at least a few Allowed messages even if ShowAllowed is false, so that the user
-					// sees at least some activity and doesn't think that we're broken.
-					if (g_numlogged == 9 && !g_config.ShowAllowed)
-					{
-						TRACEI("[LogFilterAction] [operator()]    Stopping default Allowed Packet logging");
-						++g_numlogged;
-
-						LVITEM lvi2={0};
-						lvi2.lParam=(LPARAM)1;
-						lvi2.mask=LVIF_TEXT|LVIF_PARAM;
-						lvi2.iSubItem=0;
-						lvi2.pszText=(LPTSTR)time.c_str();
-						ListView_InsertItem(log, &lvi2);
-
-						lvi2.mask=LVIF_TEXT;
-						lvi2.iSubItem=1;
-						lvi2.pszText=const_cast<TCHAR*>(ui::Text(L"Stopped displaying allowed packets, for performance reasons.  Re-enable by selecting 'Show allowed connections' option to override."));
-						ListView_SetItem(log, &lvi2);
-					}
-				}
-			}
-
-			if(usedb && action.src.addr.sa_family == AF_INET && action.dest.addr.sa_family == AF_INET)
+            if(usedb && action.src.addr.sa_family == AF_INET && action.dest.addr.sa_family == AF_INET)
 			{
 				TRACEV("[LogFilterAction] [operator()]    using db, src and dest not af_inet");
 				if((action.type != pbfilter::action::blocked && g_config.LogAllowed) || (action.type == pbfilter::action::blocked && g_config.LogBlocked))
@@ -365,8 +300,18 @@ public:
 					a.Protocol=action.protocol;
 					a.Blocked=action.type == pbfilter::action::blocked;
 
-					mutex::scoped_lock lock(this->mutex);
-					this->dbqueue.push(a);
+					std::lock_guard<std::mutex> guard(gate);
+                    const auto bytes = sizeof(a) + a.Name.size();
+                    if (dbqueue.size() >= 16384 || queuedBytes + bytes > 32 * 1024 * 1024) {
+                        ++lost;
+                    } else {
+                        dbqueue.push_back(std::move(a));
+                        queuedBytes += bytes;
+                        if (!backoff && dbqueue.size() >= 256) {
+                            wakeWriter = true;
+                            ready.notify_one();
+                        }
+                    }
 				}
 			}
 		}
@@ -375,241 +320,290 @@ public:
 	} // End of operator()
 
 
+    void ShowRecent() {
+        if (recent.empty()) return;
+        SendMessage(log, WM_SETREDRAW, FALSE, 0);
+        while (!recent.empty()) {
+            auto &p = recent.front();
+            Display(p.packet, p.time, ntohs(p.packet.dest.addr4.sin_port));
+            recent.pop_front();
+        }
+        SendMessage(log, WM_SETREDRAW, TRUE, 0);
+        InvalidateRect(log, nullptr, FALSE);
+    }
+
+    void NotifyLoss() {
+        const auto count = lost.exchange(0);
+        if (count) PostMessage(hwnd, HistoryError, count, 0);
+    }
+
 private:
-	void _Commit(bool force) {
-		mutex::scoped_lock slock(this->mutex);
-		static unsigned int currentinserted = g_config.HistoryCheckInterval;
-		bool needvacuum = false;
+    void Display(const pbfilter::action &action, time_t arrival, unsigned destport) {
+        int count=ListView_GetItemCount(log);
 
-		if(!this->dbqueue.empty()) {
-			sqlite3_try_lock lock(g_con, true);
-			if(force && !lock.is_locked()) lock.enter();
+        while(g_config.LogSize && count-- >= (int)g_config.LogSize) ListView_DeleteItem(log, g_config.LogSize-1);
 
-			if(lock.is_locked()) {
-				sqlite3_command cmd_getnameid(g_con, "select id from t_names where name=?;");
-				sqlite3_command cmd_setnameid(g_con, "insert into t_names(name) values(?);");
-				sqlite3_command addOrigins(g_con, history::AddOrigin);
-				sqlite3_command cmd_history(g_con, history::AddEvent);
+        if(g_config.LogSize>0) {
+            TRACEV("[LogFilterAction] [operator()]    logsize > 0");
+            const tstring name=(action.label!=_T("n/a"))?action.label:_T("");
+            const tstring source=format_ipport(action.src.addr);
+            const tstring dest=format_ipport(action.dest.addr);
+            const tstring time=current_time(arrival);
+            const tstring &actionstr=(action.type == pbfilter::action::blocked) ? blocked : allowed;
 
-				for(; !this->dbqueue.empty(); this->dbqueue.pop()) {
-					const Action &a=this->dbqueue.front();
+            LVITEM lvi={0};
+            lvi.mask=LVIF_TEXT|LVIF_PARAM;
 
-					try {
-						cmd_getnameid.bind(1, a.Name);
-						sqlite3_reader reader=cmd_getnameid.executereader();
+            lvi.iSubItem=0;
+            lvi.pszText=(LPTSTR)time.c_str();
 
-						long long nameid;
+            if(action.type == pbfilter::action::blocked)
+            {
+                TRACEV("[LogFilterAction] [operator()]    logging blocked packet");
 
-						if(reader.read()) {
-							nameid=reader.getint64(0);
-							reader.close();
-						}
-						else {
-							reader.close();
+                if(action.protocol==IPPROTO_TCP && (destport==80 || destport==443))
+                {
+                    lvi.lParam=(LPARAM)2;   // HTTP block
+                }
+                else
+                {
+                    // non-HTTP block
+                    lvi.lParam=(LPARAM)1;
 
-							cmd_setnameid.bind(1, a.Name);
-							cmd_setnameid.executenonquery();
 
-							nameid=g_con.insertid();
-						}
+                }
+            }
+            else
+            {
+                TRACEV("[LogFilterAction] [operator()]    logging allowed packet");
+                if (g_numlogged < 20) ++g_numlogged;
+                lvi.lParam=(LPARAM)0;
+            }
 
-						cmd_history.bind(1, static_cast<long long>(a.Time));
-						cmd_history.bind(2, nameid);
-						cmd_history.bind(3, (int)a.SourceIp);
-						cmd_history.bind(4, (int)a.SourcePort);
-						cmd_history.bind(5, (int)a.DestIp);
-						cmd_history.bind(6, (int)a.DestPort);
-						cmd_history.bind(7, a.Protocol);
-						cmd_history.bind(8, a.Blocked?1:0);
-                        if (a.trace) {
-                            const auto details = rules::EncodeHits(*a.trace);
-                            addOrigins.bind(1, details);
-                            addOrigins.executenonquery();
-                            cmd_history.bind(9, details);
-                        } else cmd_history.bind(9);
-						cmd_history.executenonquery();
+            std::unique_ptr<LiveOrigin> origin;
+                    if (action.trace) {
+                        origin.reset(new LiveOrigin{lvi.lParam, action.trace});
+                        lvi.lParam = reinterpret_cast<LPARAM>(origin.get());
+                    }
+                    if (ListView_InsertItem(log, &lvi) != -1) origin.release();
 
-						currentinserted++;
-					}
-					catch(exception &ex) {
-						ExceptionBox(NULL, ex, __FILE__, __LINE__);
-						return;
-					}
-				}
+            lvi.mask=LVIF_TEXT;
+            lvi.iSubItem=1;
+            lvi.pszText=(LPTSTR)name.c_str();
+            ListView_SetItem(log, &lvi);
 
-				// limit the historydb size
-				if ((g_config.LogBlocked || g_config.LogAllowed) && g_config.CleanupType != None && g_config.MaxHistorySize > 0)
-				{
-					if (currentinserted >= g_config.HistoryCheckInterval)
-					{
-						TRACEI("checking _tstat64");
+            lvi.iSubItem=2;
+            lvi.pszText=(LPTSTR)source.c_str();
+            ListView_SetItem(log, &lvi);
 
-						// http://msdn.microsoft.com/en-us/library/14h5k7ff(VS.71).aspx
-						struct _stat64 fileStat;
-						int ret = _tstat64( (path::base_dir()/_T("history.db")).c_str(), &fileStat );
+            lvi.iSubItem=3;
+            lvi.pszText=(LPTSTR)dest.c_str();
+            ListView_SetItem(log, &lvi);
 
-						if (ret == 0)
-						{
-							TRACEI("checking filesize against user");
+            lvi.iSubItem=4;
+            switch(action.protocol) {
+                case IPPROTO_ICMP: lvi.pszText=_T("ICMP"); break;
+                case IPPROTO_IGMP: lvi.pszText=_T("IGMP"); break;
+                case IPPROTO_GGP: lvi.pszText=_T("Gateway^2"); break;
+                case IPPROTO_TCP: lvi.pszText=_T("TCP"); break;
+                case IPPROTO_PUP: lvi.pszText=_T("PUP"); break;
+                case IPPROTO_UDP: lvi.pszText=_T("UDP"); break;
+                case IPPROTO_IDP: lvi.pszText=_T("XNS IDP"); break;
+                case IPPROTO_ND: lvi.pszText=_T("NetDisk"); break;
+                default: lvi.pszText=const_cast<TCHAR*>(ui::Text(L"Unknown")); break;
+            }
+            ListView_SetItem(log, &lvi);
 
-							if (fileStat.st_size > g_config.MaxHistorySize)
-							{
-								TRACEI("filesize is bigger than user specified");
+            lvi.iSubItem=5;
+            lvi.pszText=(LPTSTR)actionstr.c_str();
+            ListView_SetItem(log, &lvi);
 
-								// centre record to start truncating from
-								__int64 midrowid = 0;
-								{
-									ostringstream s;
-									s << "select max(ROWID) - ((max(ROWID) - min(ROWID)) / 2) from t_history;";
-									sqlite3_command cmd(g_con, s.str());
-									sqlite3_reader reader = cmd.executereader();
+            // We should log at least a few Allowed messages even if ShowAllowed is false, so that the user
+            // sees at least some activity and doesn't think that we're broken.
+            if (g_numlogged == 9 && !g_config.ShowAllowed)
+            {
+                TRACEI("[LogFilterAction] [operator()]    Stopping default Allowed Packet logging");
+                ++g_numlogged;
 
-									if (reader.read())
-									{
-										midrowid = reader.getint64(0);
-									}
-								}
+                LVITEM lvi2={0};
+                lvi2.lParam=(LPARAM)1;
+                lvi2.mask=LVIF_TEXT|LVIF_PARAM;
+                lvi2.iSubItem=0;
+                lvi2.pszText=(LPTSTR)time.c_str();
+                ListView_InsertItem(log, &lvi2);
 
-								if (g_config.CleanupType == ArchiveDelete)
-								{
-									try
-									{
-										queue<string> dates;
+                lvi2.mask=LVIF_TEXT;
+                lvi2.iSubItem=1;
+                lvi2.pszText=const_cast<TCHAR*>(ui::Text(L"Stopped displaying allowed packets, for performance reasons.  Re-enable by selecting 'Show allowed connections' option to override."));
+                ListView_SetItem(log, &lvi2);
+            }
+        }
+    }
 
-										{
-											ostringstream ss;
-											ss << "select distinct date(time, 'localtime') from t_history where ROWID < " << midrowid << ";";
+    static void WriteBatch(const std::list<Action> &batch) {
+        sqlite3_lock lock(g_con);
+        history::Transaction tx(g_con.native_handle());
+        std::shared_ptr<const rules::Trace> last;
+        std::string details;
+        sqlite3_command cmd_getnameid(g_con, "select id from t_names where name=?;");
+        sqlite3_command cmd_setnameid(g_con, "insert into t_names(name) values(?);");
+        sqlite3_command addOrigins(g_con, history::AddOrigin);
+        sqlite3_command cmd_history(g_con, history::AddEvent);
+        for (const auto &a : batch) {
+            cmd_getnameid.bind(1, a.Name);
+            sqlite3_reader reader=cmd_getnameid.executereader();
 
-											sqlite3_command cmd(g_con, ss.str());
-											sqlite3_reader reader=cmd.executereader();
-											while(reader.read())
-												dates.push(reader.getstring(0));
-										}
+            long long nameid;
 
-										for(; !dates.empty(); dates.pop())
-										{
-											TRACEI("getting dates");
-											path p=g_config.ArchivePath;
+            if(reader.read()) {
+                nameid=reader.getint64(0);
+                reader.close();
+            }
+            else {
+                reader.close();
 
-											if(!p.has_root()) p=path::base_dir()/p;
-											if(!path::exists(p)) path::create_directory(p);
+                cmd_setnameid.bind(1, a.Name);
+                cmd_setnameid.executenonquery();
 
-											p/=(UTF8_TSTRING(dates.front())+_T(".log"));
+                nameid=g_con.insertid();
+            }
 
-											FILE *fp=_tfopen(p.file_str().c_str(), _T("a"));
+            cmd_history.bind(1, static_cast<long long>(a.Time));
+            cmd_history.bind(2, nameid);
+            cmd_history.bind(3, (int)a.SourceIp);
+            cmd_history.bind(4, (int)a.SourcePort);
+            cmd_history.bind(5, (int)a.DestIp);
+            cmd_history.bind(6, (int)a.DestPort);
+            cmd_history.bind(7, a.Protocol);
+            cmd_history.bind(8, a.Blocked?1:0);
+            if (a.trace) {
+                if (last != a.trace) {
+                    details = rules::EncodeHits(*a.trace);
+                    last = a.trace;
+                }
+                addOrigins.bind(1, details);
+                addOrigins.executenonquery();
+                cmd_history.bind(9, details);
+            } else cmd_history.bind(9);
+            cmd_history.executenonquery();
+        }
+        tx.commit();
+    }
 
-											if(fp) {
-												boost::shared_ptr<FILE> safefp(fp, fclose);
+    static long long Archive(path folder, const string &batch, history::Query &rows) {
+        if (!folder.has_root()) folder = path::base_dir() / folder;
+        if (!path::exists(folder)) path::create_directory(folder);
+        std::unique_ptr<SafeOutput> file;
+        ofstream stream;
+        stream.exceptions(ios::badbit | ios::failbit);
+        string date;
+        long long written = 0;
+        while (rows.read()) {
+            const auto day = rows.text(0);
+            if (day != date) {
+                if (file) { stream.close(); file->commit(); }
+                date = day;
+                const string name = day + "-" + batch + ".log";
+                file.reset(new SafeOutput((folder / UTF8_TSTRING(name)).file_str()));
+                stream.open(file->name().c_str(), ios::binary);
+            }
+            stream << rows.text(1) << ';' << rows.text(2) << ';'
+                   << format_ipport(static_cast<unsigned>(rows.number(3)), static_cast<unsigned short>(rows.number(4))) << ';'
+                   << format_ipport(static_cast<unsigned>(rows.number(5)), static_cast<unsigned short>(rows.number(6))) << ';'
+                   << rows.number(7) << ';' << (rows.number(8) ? "Blocked" : "Allowed") << "\r\n";
+            ++written;
+        }
+        if (file) { stream.close(); file->commit(); }
+        return written;
+    }
 
-												ostringstream sel;
-												sel << "select time(time, 'localtime'),name,source,sourceport,destination,destport,protocol,action from t_history,t_names where time>=julianday('"+dates.front()+"', 'utc') and time<julianday('"+dates.front()+"', '+1 days', 'utc') and t_history.ROWID<" << midrowid << " and t_names.id=nameid;";
-												sqlite3_command cmd(g_con, sel.str());
-
-												sqlite3_reader reader=cmd.executereader();
-												while(reader.read()) {
-													const string time=reader.getstring(0);
-													string name=reader.getstring(1);
-
-													const char *protocol;
-													switch(reader.getint(6)) {
-														case IPPROTO_ICMP: protocol="ICMP"; break;
-														case IPPROTO_IGMP: protocol="IGMP"; break;
-														case IPPROTO_GGP: protocol="Gateway^2"; break;
-														case IPPROTO_TCP: protocol="TCP"; break;
-														case IPPROTO_PUP: protocol="PUP"; break;
-														case IPPROTO_UDP: protocol="UDP"; break;
-														case IPPROTO_IDP: protocol="XNS IDP"; break;
-														case IPPROTO_ND: protocol="NetDisk"; break;
-														default: protocol="Unknown"; break;
-													}
-
-													fprintf(fp, "%s; %s; %s; %s; %s; %s\n",
-														time.c_str(), name.c_str(),
-														format_ipport((unsigned int)reader.getint(2), (unsigned short)reader.getint(3)).c_str(),
-														format_ipport((unsigned int)reader.getint(4), (unsigned short)reader.getint(5)).c_str(),
-														protocol, reader.getint(7)?"Blocked":"Allowed");
-												}
-											}
-										} // for(!dates.empty())
-
-										TRACEI("Cleaned up db");
-									}
-									catch(exception &ex) {
-										ExceptionBox(NULL, ex, __FILE__, __LINE__);
-									}
-								} // g_config.CleanupType == ArchiveDelete
-
-								if (g_config.CleanupType == Delete || g_config.CleanupType == ArchiveDelete)
-								{
-									try
-									{
-										ostringstream ss;
-
-										ss << "delete from t_history where ROWID < " << midrowid << ";";
-										g_con.executenonquery(ss.str());
-
-										g_con.executenonquery(history::PruneOrigins);
-                                        TRACEI("removed from history");
-
-										// stop it growing over computing size
-										// normal is 1000 = 1k
-										// computing is 1024 = 1k
-										if (fileStat.st_size > g_config.MaxHistorySize * 1.024)
-										{
-											TRACEI("need vacuum");
-											needvacuum = true;
-										}
-									}
-									catch(database_error &ex)
-									{
-										TRACEE("[LogFilterAction] [_Commit]  * ERROR:  Caught database_error exception while deleting files!!");
-										ExceptionBox(NULL, ex, __FILE__, __LINE__);
-									}
-									catch(exception &ex) {
-										TRACEE("[LogFilterAction] [_Commit]  * ERROR:  Caught exception while deleting files!!");
-										ExceptionBox(NULL, ex, __FILE__, __LINE__);
-									}
-								} // g_config.CleanupType == Delete || g_config.CleanupType == ArchiveDelete
-							} // fileStat.st_size > g_config.MaxHistoryDBSize
-						}
-						else
-						{
-							TCHAR buf[255];
-							swprintf_s(buf, _countof(buf), L"_tstat64 failed: %u", GetLastError());
-							TRACEBUFI(buf);
-						}
-
-						currentinserted = 0;
-					} // currentinserted >= 100
-				}
-
-				lock.commit();
-
-				// crashes at the place where needvacuum = true; is called with or without g_con.commit() so put down here
-				if (needvacuum)
-				{
-					g_con.executenonquery(_T("vacuum;"));
-					TRACEI("vacuumed history.db as it was too big");
-				}
-			}
-		}
-	}
+    void Work() {
+        unsigned inserted = 0;
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> guard(gate);
+                ready.wait(guard, [&] { return wakeWriter || closing; });
+            }
+            std::lock_guard<std::mutex> serialize(writer);
+            Options opt;
+            bool finish;
+            std::list<Action> batch;
+            {
+                std::lock_guard<std::mutex> guard(gate);
+                finish = closing;
+                opt = options;
+                options.days = 0;
+                wakeWriter = false;
+                batch.splice(batch.end(), dbqueue);
+                queuedBytes = 0;
+            }
+            try {
+                if (!batch.empty()) {
+                    WriteBatch(batch);
+                    inserted += static_cast<unsigned>(batch.size());
+                    batch.clear();
+                }
+                if (opt.days || (opt.budget && inserted >= opt.interval)) {
+                    sqlite3_lock lock(g_con);
+                    auto *db = g_con.native_handle();
+                    bool changed = history::Cleanup(db, opt.days, opt.budget, opt.archive,
+                        [&](const string &id, history::Query &rows) { return Archive(opt.folder, id, rows); });
+                    inserted = 0;
+                    if (opt.days) PostMessage(hwnd, HistoryCleaned, 0, 0);
+                    ULARGE_INTEGER free{};
+                    if (changed && GetDiskFreeSpaceExW(path::base_dir().file_str().c_str(), &free, nullptr, nullptr))
+                        history::Compact(db, free.QuadPart);
+                }
+                std::lock_guard<std::mutex> guard(gate);
+                backoff = false;
+            } catch (...) {
+                std::lock_guard<std::mutex> guard(gate);
+                for (auto &a : batch) queuedBytes += sizeof(a) + a.Name.size();
+                dbqueue.splice(dbqueue.begin(), batch);
+                if (!backoff) PostMessage(hwnd, HistoryError, 0, 0);
+                backoff = true;
+                wakeWriter = false;
+            }
+            if (finish) break;
+        }
+    }
 
 public:
-	void Commit(bool force=false) {
-		try {
-			_Commit(force);
-		}
-		catch(exception &ex) {
-			UncaughtExceptionBox(NULL, ex, __FILE__, __LINE__);
-		}
-		catch(...) {
-			UncaughtExceptionBox(NULL, __FILE__, __LINE__);
-		}
-	}
+    void Commit(bool cleanup = false) {
+        if (!usedb) return;
+        std::lock_guard<std::mutex> guard(gate);
+        options.folder = g_config.ArchivePath;
+        options.archive = g_config.CleanupType == ArchiveDelete;
+        options.budget = g_config.CleanupType == None ? 0 : g_config.MaxHistorySize;
+        options.interval = (std::max)(1u, g_config.HistoryCheckInterval);
+        if (cleanup) options.days = g_config.CleanupInterval;
+        wakeWriter = true;
+        ready.notify_one();
+    }
+
+    void Clear() {
+        if (!usedb) throw std::runtime_error("History database unavailable");
+        Drain();
+        std::lock_guard<std::mutex> serialize(writer);
+        sqlite3_lock lock(g_con);
+        history::Clear(g_con.native_handle());
+        std::lock_guard<std::mutex> guard(gate);
+        dbqueue.clear();
+        queuedBytes = 0;
+        options.days = 0;
+    }
 };
 
 static boost::shared_ptr<LogFilterAction> g_log;
+void ScheduleHistoryCleanup() {
+    if (g_log && g_config.CleanupType != None && g_config.CleanupInterval &&
+        time(nullptr) - g_config.LastArchived >= 86400LL * g_config.CleanupInterval) g_log->Commit(true);
+}
+void ClearSavedHistory() {
+    if (!g_log) throw std::runtime_error("History database unavailable");
+    g_log->Clear();
+}
+
 
 UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia, LVITEM &lvi);
 
@@ -681,7 +675,7 @@ static void UpdateStatus(HWND hwnd)
 	if(g_config.LastUpdate)
 	{
 		TRACEV("[LogProc] [UpdateStatus]    g_config.LastUpdate: [true]");
-		mutex::scoped_lock lock(g_lastupdatelock);
+		::mutex::scoped_lock lock(g_lastupdatelock);
 		time_t dur=time(NULL)-g_config.LastUpdate;
 
 		if(dur<604800)
@@ -721,7 +715,7 @@ static void CheckForUpdates(HWND hwnd)
 {
 	TRACEI("[LogProc] [CheckForUpdates]    Checking for updates");
 	{
-		mutex::scoped_lock lock(g_lastupdatelock);
+		::mutex::scoped_lock lock(g_lastupdatelock);
 		UpdateLists(hwnd);
 	}
 
@@ -747,7 +741,7 @@ static void Log_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 			{
 				{
 					TRACEI("[LogProc] [Log_OnCommand]    lists need to be updated");
-					mutex::scoped_lock lock(g_lastupdatelock);
+					::mutex::scoped_lock lock(g_lastupdatelock);
 					UpdateLists(hwnd);
 				}
 
@@ -806,6 +800,8 @@ static void Log_OnDestroy(HWND hwnd)
 	if (g_log) g_log->StopDelivery();
 	if (g_filter) g_filter->setactionfunc();
 	if (g_log) g_log->Drain();
+    if (g_log && !g_log->Finish())
+        MessageBox(hwnd, ui::Text(L"Could not save all pending history before exit."), L"PeerBlock", MB_ICONWARNING);
     ListView_DeleteAllItems(list);
 	TRACEI("[LogProc] [Log_OnInitDialog]    setting g_log to empty LogFilterAction");
 	g_log=boost::shared_ptr<LogFilterAction>();
@@ -1164,7 +1160,7 @@ static void Log_OnTimer(HWND hwnd, UINT id)
 			TRACEV("[LogProc] [Log_OnTimer]    TIMER_UPDATE");
 
 			{
-				mutex::scoped_lock lock(g_lastupdatelock);
+				::mutex::scoped_lock lock(g_lastupdatelock);
 				if(g_config.UpdateInterval>0 && (time(NULL)-g_config.LastUpdate >= ((time_t)g_config.UpdateInterval)*86400))
 				{
 					TRACEI("[LogProc] [Log_OnTimer]    performing automated update of program/lists");
@@ -1204,6 +1200,7 @@ static void Log_OnTimer(HWND hwnd, UINT id)
 		case TIMER_COMMITLOG:
 			TRACEV("[LogProc] [Log_OnTimer]    TIMER_COMMITLOG");
 			g_log->Commit();
+            g_log->NotifyLoss();
 			break;
 	}
 
@@ -1333,7 +1330,20 @@ INT_PTR CALLBACK Log_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 if (g_log) g_log->RefreshLanguage();
                 UpdateStatus(hwnd);
                 return TRUE;
-			case WM_LOG_DELIVER:
+			case WM_SHOWWINDOW:
+                if (wParam && g_log) g_log->ShowRecent();
+                break;
+            case HistoryCleaned:
+                g_config.LastArchived = time(nullptr);
+                break;
+            case HistoryError:
+                if (wParam) {
+                    const auto msg = std::to_wstring(wParam) + L" " + ui::Text(L"events lost (history queue full).");
+                    SetDlgItemText(hwnd, IDC_LAST_UPDATE, msg.c_str());
+                } else SetDlgItemText(hwnd, IDC_LAST_UPDATE, ui::Text(L"History save or cleanup failed. Retrying."));
+                break;
+            case WM_LOG_DELIVER:
+                if (g_log) g_log->NotifyLoss();
 				if (g_log) g_log->Drain();
 				return 1;
 			case WM_LOG_HOOK:

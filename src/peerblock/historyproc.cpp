@@ -21,6 +21,8 @@
 */
 
 #include "stdafx.h"
+#include <map>
+#include <deque>
 #include "viewer.h"
 #include "rule_browser.h"
 #include "history_origins.h"
@@ -52,7 +54,7 @@ struct HistoryRow {
 
 	tstring time, name, source, dest;
 	LPCTSTR protocol, action;
-	enum { allowed, blocked, http } type;
+	enum { allowed, blocked, http } type = allowed;
 
 	HistoryRow()
 		: full(false)
@@ -66,7 +68,9 @@ static HWND g_list, g_calendar, g_search;
 static WNDPROC g_tabproc;
 static tstring g_allowed, g_blocked;
 
-static boost::shared_array<HistoryRow> g_rows;
+static std::vector<long long> rowIds;
+static std::map<size_t,std::vector<HistoryRow>> pages;
+static std::deque<size_t> pageOrder;
 static size_t g_rowcount;
 static std::string g_rowQuery;
 
@@ -98,6 +102,104 @@ static tstring FormatIp(unsigned int ip, unsigned short port) {
 	return ss.str();
 }
 
+// Keep only IDs for the whole result. A single query fills a page for
+// text, custom draw and context operations, even for sparse search results.
+static const HistoryRow &RowAt(size_t pos) {
+    static const HistoryRow empty;
+    if (pos >= rowIds.size()) return empty;
+    const size_t first = pos - pos % 128;
+    auto existing = pages.find(first);
+    if (existing != pages.end()) return existing->second[pos-first];
+    const auto end = (std::min)(rowIds.size(), first + 128);
+    std::vector<HistoryRow> page(end-first);
+    std::string sql = g_rowQuery;
+    for (size_t i=first; i<end; ++i) {
+        if (i != first) sql += ',';
+        sql += std::to_string(rowIds[i]);
+    }
+    sql += ") order by t_history.rowid desc";
+    try {
+        sqlite3_lock lock(g_con);
+        sqlite3_command cmd(g_con, sql);
+        sqlite3_reader reader=cmd.executereader();
+        size_t i = first;
+        while (reader.read()) {
+            const auto id = reader.getint64(9);
+            while (i < end && rowIds[i] > id) ++i;
+            if (i == end || rowIds[i] != id) continue;
+            auto &r = page[i++ - first];
+            r.id = id;
+            unsigned short srcport=(unsigned short)reader.getint(3);
+            unsigned short destport=(unsigned short)reader.getint(5);
+
+            r.time=reader.getstring16(0);
+            r.name=reader.getstring16(1);
+                        r.originId=reader.getint64(8);
+                        r.sourceIp=static_cast<unsigned>(reader.getint(2));
+                        r.destIp=static_cast<unsigned>(reader.getint(4));
+
+            r.source=FormatIp((unsigned int)reader.getint(2), srcport);
+            r.dest=FormatIp((unsigned int)reader.getint(4), destport);
+
+            if(reader.getint(7)==1) {
+                if(reader.getint(6)==IPPROTO_TCP && (destport==80 || destport==443))
+                    r.type=HistoryRow::http;
+                else r.type=HistoryRow::blocked;
+            }
+            else r.type=HistoryRow::allowed;
+
+            r.action=(r.type!=HistoryRow::allowed)?g_blocked.c_str():g_allowed.c_str();
+
+            if(r.name==_T("n/a")) r.name.clear();
+
+            switch(reader.getint(6)) {
+                case IPPROTO_ICMP: r.protocol=_T("ICMP"); break;
+                case IPPROTO_IGMP: r.protocol=_T("IGMP"); break;
+                case IPPROTO_GGP: r.protocol=_T("Gateway^2"); break;
+                case IPPROTO_TCP: r.protocol=_T("TCP"); break;
+                case IPPROTO_PUP: r.protocol=_T("PUP"); break;
+                case IPPROTO_UDP: r.protocol=_T("UDP"); break;
+                case IPPROTO_IDP: r.protocol=_T("XNS IDP"); break;
+                case IPPROTO_ND: r.protocol=_T("NetDisk"); break;
+                default: r.protocol=ui::Text(L"Unknown"); break;
+            }
+        }
+    } catch (const std::exception &) { return empty; }
+    if (pageOrder.size() >= 4) {
+        pages.erase(pageOrder.front());
+        pageOrder.pop_front();
+    }
+    pageOrder.push_back(first);
+    return pages.emplace(first, std::move(page)).first->second[pos-first];
+}
+
+static void SetRows(std::vector<long long> ids) {
+    SendMessage(g_list, WM_SETREDRAW, FALSE, 0);
+    ListView_DeleteAllItems(g_list);
+    rowIds.swap(ids);
+    g_rowcount = rowIds.size();
+    pages.clear();
+    pageOrder.clear();
+    ListView_SetItemCount(g_list, g_rowcount);
+    SendMessage(g_list, WM_SETREDRAW, TRUE, 0);
+    InvalidateRect(g_list, nullptr, FALSE);
+}
+
+static void FindRows(HWND hwnd, const std::string &sql, const tstring *name = nullptr) {
+    std::vector<long long> rows;
+    try {
+        sqlite3_lock lock(g_con);
+        sqlite3_command cmd(g_con, sql);
+        if (name) cmd.bind(1, *name);
+        sqlite3_reader reader=cmd.executereader();
+        while (reader.read()) rows.push_back(reader.getint64(0));
+    } catch (exception &ex) {
+        ExceptionBox(hwnd, ex, __FILE__, __LINE__);
+        return;
+    }
+    SetRows(std::move(rows));
+}
+
 static LRESULT CALLBACK Tabs_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 	NMHDR *nmh=(NMHDR*)lParam;
 	try {
@@ -105,55 +207,8 @@ static LRESULT CALLBACK Tabs_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 			if(nmh->code==LVN_GETDISPINFO) {
 				NMLVDISPINFO *di=(NMLVDISPINFO*)nmh;
 
-				HistoryRow &r=g_rows[di->item.iItem];
+				const HistoryRow &r=RowAt(di->item.iItem);
 				LPCTSTR str;
-
-				if(!r.full) {
-					sqlite3_lock lock(g_con);
-
-					sqlite3_command cmd(g_con, g_rowQuery);
-					cmd.bind(1, r.id);
-
-					sqlite3_reader reader=cmd.executereader();
-					if(reader.read()) {
-						unsigned short srcport=(unsigned short)reader.getint(3);
-						unsigned short destport=(unsigned short)reader.getint(5);
-
-						r.time=reader.getstring16(0);
-						r.name=reader.getstring16(1);
-                        r.originId=reader.getint64(8);
-                        r.sourceIp=static_cast<unsigned>(reader.getint(2));
-                        r.destIp=static_cast<unsigned>(reader.getint(4));
-
-						r.source=FormatIp((unsigned int)reader.getint(2), srcport);
-						r.dest=FormatIp((unsigned int)reader.getint(4), destport);
-
-						if(reader.getint(7)==1) {
-							if(reader.getint(6)==IPPROTO_TCP && (destport==80 || destport==443))
-								r.type=HistoryRow::http;
-							else r.type=HistoryRow::blocked;
-						}
-						else r.type=HistoryRow::allowed;
-
-						r.action=(r.type!=HistoryRow::allowed)?g_blocked.c_str():g_allowed.c_str();
-
-						if(r.name==_T("n/a")) r.name.clear();
-
-						switch(reader.getint(6)) {
-							case IPPROTO_ICMP: r.protocol=_T("ICMP"); break;
-							case IPPROTO_IGMP: r.protocol=_T("IGMP"); break;
-							case IPPROTO_GGP: r.protocol=_T("Gateway^2"); break;
-							case IPPROTO_TCP: r.protocol=_T("TCP"); break;
-							case IPPROTO_PUP: r.protocol=_T("PUP"); break;
-							case IPPROTO_UDP: r.protocol=_T("UDP"); break;
-							case IPPROTO_IDP: r.protocol=_T("XNS IDP"); break;
-							case IPPROTO_ND: r.protocol=_T("NetDisk"); break;
-							default: r.protocol=ui::Text(L"Unknown"); break;
-						}
-
-						r.full=true;
-					}
-				}
 
 				switch(di->item.iSubItem) {
 					case 0: str=r.time.c_str(); break;
@@ -167,68 +222,13 @@ static LRESULT CALLBACK Tabs_WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM 
 
 				di->item.pszText=(LPTSTR)str;
 			}
-			else if(nmh->code==LVN_ODCACHEHINT) {
-				const NMLVCACHEHINT &ch=*((const NMLVCACHEHINT*)nmh);
-
-				sqlite3_lock lock(g_con);
-
-				sqlite3_command cmd(g_con, g_rowQuery);
-
-				for(int i=ch.iFrom; i<=ch.iTo; i++) {
-					HistoryRow &r=g_rows[i];
-					if(r.full) continue;
-
-					cmd.bind(1, r.id);
-
-					sqlite3_reader reader=cmd.executereader();
-
-					if(reader.read()) {
-						unsigned short srcport=(unsigned short)reader.getint(3);
-						unsigned short destport=(unsigned short)reader.getint(5);
-
-						r.time=reader.getstring16(0);
-						r.name=reader.getstring16(1);
-                        r.originId=reader.getint64(8);
-                        r.sourceIp=static_cast<unsigned>(reader.getint(2));
-                        r.destIp=static_cast<unsigned>(reader.getint(4));
-
-						r.source=FormatIp((unsigned int)reader.getint(2), srcport);
-						r.dest=FormatIp((unsigned int)reader.getint(4), destport);
-
-						if(reader.getint(7)==1) {
-							if(reader.getint(6)==IPPROTO_TCP && (destport==80 || destport==443))
-								r.type=HistoryRow::http;
-							else r.type=HistoryRow::blocked;
-						}
-						else r.type=HistoryRow::allowed;
-
-						r.action=(r.type!=HistoryRow::allowed)?g_blocked.c_str():g_allowed.c_str();
-
-						if(r.name==_T("n/a")) r.name.clear();
-
-						switch(reader.getint(6)) {
-							case IPPROTO_ICMP: r.protocol=_T("ICMP"); break;
-							case IPPROTO_IGMP: r.protocol=_T("IGMP"); break;
-							case IPPROTO_GGP: r.protocol=_T("Gateway^2"); break;
-							case IPPROTO_TCP: r.protocol=_T("TCP"); break;
-							case IPPROTO_PUP: r.protocol=_T("PUP"); break;
-							case IPPROTO_UDP: r.protocol=_T("UDP"); break;
-							case IPPROTO_IDP: r.protocol=_T("XNS IDP"); break;
-							case IPPROTO_ND: r.protocol=_T("NetDisk"); break;
-							default: r.protocol=ui::Text(L"Unknown"); break;
-						}
-
-						r.full=true;
-					}
-				}
-			}
 			else if(nmh->code==NM_CUSTOMDRAW && g_config.ColorCode) {
 				NMLVCUSTOMDRAW *cd=(NMLVCUSTOMDRAW*)nmh;
 				switch(cd->nmcd.dwDrawStage) {
 					case CDDS_PREPAINT:
 						return CDRF_NOTIFYITEMDRAW;
 					case CDDS_ITEMPREPAINT: {
-						const HistoryRow &row=g_rows[cd->nmcd.dwItemSpec];
+						const HistoryRow &row=RowAt(cd->nmcd.dwItemSpec);
 
 						Color c;
 
@@ -302,21 +302,11 @@ static void History_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify) 
 		case ID_FILE_CLEARDATABASE:
             if (IsViewerMode()) break;
 			if(MessageBox(hwnd, IDS_CLEARDBTEXT, IDS_CLEARDB, MB_ICONWARNING|MB_YESNO|MB_DEFBUTTON2)==IDYES) {
-				ListView_DeleteAllItems(g_list);
-				g_rows=boost::shared_array<HistoryRow>();
-                g_rowcount = 0;
-
 				try {
-					sqlite3_lock lock(g_con, true);
-
-					g_con.executenonquery("delete from t_history;");
-                    g_con.executenonquery("delete from t_names;");
-                    g_con.executenonquery("delete from t_origins;");
-                    lock.commit();
-
-					g_con.executenonquery("vacuum;");
-				}
-				catch(exception &ex) {
+                    ClearSavedHistory();
+                    SetRows({});
+                }
+                catch(exception &ex) {
 					ExceptionBox(hwnd, ex, __FILE__, __LINE__);
 				}
 			}
@@ -328,7 +318,7 @@ static void History_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify) 
 }
 
 static void History_OnDestroy(HWND hwnd) {
-	g_rows=boost::shared_array<HistoryRow>();
+	std::vector<long long>().swap(rowIds); pages.clear(); pageOrder.clear(); g_rowcount = 0;
 	SaveListColumns(g_list, g_config.HistoryColumns);
 	SaveWindowPosition(hwnd, g_config.HistoryWindowPos);
 
@@ -366,7 +356,7 @@ static BOOL History_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam) {
         g_con.executeint("select count(*) from pragma_table_info('t_history') where name='originid'") != 0;
     g_rowQuery = "select time(time, 'localtime'),name,source,sourceport,destination,destport,protocol,action,";
     g_rowQuery += hasOrigins ? "originid" : "null";
-    g_rowQuery += " from t_history,t_names where t_history.ROWID=? and id=nameid";
+    g_rowQuery += " ,t_history.rowid from t_history,t_names where id=nameid and t_history.rowid in (";
     if (IsViewerMode()) {
         SetWindowTextW(hwnd, ui::Text(L"Saved history - Viewer session"));
         HMENU file = GetSubMenu(GetMenu(hwnd), 0);
@@ -479,46 +469,12 @@ static void History_LoadData(HWND hwnd, const SYSTEMTIME &st) {
 			ss << "action=0 and ";
 			break;
 	}
-	ss << "time>=julianday('" << st << "', 'utc') and time<julianday('" << st << "', 'utc', '+1 day') order by t_history.ROWID desc;";
+	ss << "time>=julianday('" << st << "', 'utc') and time<julianday('" << st << "', '+1 day', 'utc') order by t_history.ROWID desc;";
 
 	g_allowed=LoadString(IDS_ALLOWED);
 	g_blocked=LoadString(IDS_BLOCKED);
 
-	SendMessage(g_list, WM_SETREDRAW, FALSE, 0);
-
-	ListView_DeleteAllItems(g_list);
-	g_rows=boost::shared_array<HistoryRow>();
-
-	vector<long long> rows;
-
-	try {
-		sqlite3_lock lock(g_con);
-
-		sqlite3_command cmd(g_con, ss.str());
-		sqlite3_reader reader=cmd.executereader();
-
-		while(reader.read()) rows.push_back(reader.getint64(0));
-	}
-	catch(database_error &ex) {
-		ExceptionBox(hwnd, ex, __FILE__, __LINE__);
-		SendMessage(g_list, WM_SETREDRAW, TRUE, 0);
-		InvalidateRect(g_list, NULL, FALSE);
-		return;
-	}
-
-	boost::shared_array<HistoryRow> nrows(new HistoryRow[rows.size()]);
-
-	for(vector<long long>::size_type i=0; i<rows.size(); ++i)
-		nrows[i].id=rows[i];
-
-	g_rows=nrows;
-	g_rowcount=rows.size();
-	rows.clear();
-
-	ListView_SetItemCount(g_list, g_rowcount);
-
-	SendMessage(g_list, WM_SETREDRAW, TRUE, 0);
-	InvalidateRect(g_list, NULL, FALSE);
+	FindRows(hwnd, ss.str());
 }
 
 static void History_PerformSearch(HWND hwnd) {
@@ -567,7 +523,7 @@ static void History_PerformSearch(HWND hwnd) {
 		}
 		else ss << " and";
 
-		ss << " time<julianday('" << info.stTo << "', 'utc', '+1 day')";
+		ss << " time<julianday('" << info.stTo << "', '+1 day', 'utc')";
 	}
 
 	if((info.iMask&HFM_PROTOCOL)) {
@@ -615,42 +571,7 @@ static void History_PerformSearch(HWND hwnd) {
 
 	ss << " order by t_history.ROWID desc;";
 
-	SendMessage(g_list, WM_SETREDRAW, FALSE, 0);
-
-	ListView_DeleteAllItems(g_list);
-	g_rows=boost::shared_array<HistoryRow>();
-
-	vector<long long> rows;
-
-	try {
-		sqlite3_lock lock(g_con);
-
-		sqlite3_command cmd(g_con, ss.str());
-
-		if((info.iMask&HFM_RANGE)) cmd.bind(1, name);
-
-		sqlite3_reader reader=cmd.executereader();
-
-		while(reader.read()) rows.push_back(reader.getint64(0));
-	}
-	catch(exception &ex) {
-		ExceptionBox(hwnd, ex, __FILE__, __LINE__);
-		return;
-	}
-
-	boost::shared_array<HistoryRow> nrows(new HistoryRow[rows.size()]);
-
-	for(vector<long long>::size_type i=0; i<rows.size(); ++i)
-		nrows[i].id=rows[i];
-
-	g_rows=nrows;
-	g_rowcount=rows.size();
-	rows.clear();
-
-	ListView_SetItemCount(g_list, g_rowcount);
-
-	SendMessage(g_list, WM_SETREDRAW, TRUE, 0);
-	InvalidateRect(g_list, NULL, FALSE);
+	FindRows(hwnd, ss.str(), (info.iMask & HFM_RANGE) ? &name : nullptr);
 }
 
 static INT_PTR History_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh) {
@@ -733,7 +654,7 @@ static INT_PTR History_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh) {
 					}
 
 					if (static_cast<size_t>(nListViewItemPosition) < g_rowcount) {
-                        auto trace = HistoryTrace(g_rows[nListViewItemPosition]);
+                        auto trace = HistoryTrace(RowAt(nListViewItemPosition));
                         if (!trace.hits.empty()) allowip = trace.ip;
                     }
                     ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 1, name, 256);
@@ -911,7 +832,7 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia)
 		HMENU menu=CreatePopupMenu();
         rules::Trace event;
         if (ListView_GetSelectedCount(nmh->hwndFrom) == 1 && nmia->iItem >= 0 && size_t(nmia->iItem) < g_rowcount) {
-            event = HistoryTrace(g_rows[nmia->iItem]);
+            event = HistoryTrace(RowAt(nmia->iItem));
         }
         if (!event.hits.empty()) {
             AppendRuleMenu(menu, event);

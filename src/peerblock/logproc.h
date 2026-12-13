@@ -51,3 +51,5 @@ extern allowlist_t g_blocklist;
 
 extern threaded_sqlite3_connection g_con;
 void RefreshTimedRules();
+void ScheduleHistoryCleanup();
+void ClearSavedHistory();
