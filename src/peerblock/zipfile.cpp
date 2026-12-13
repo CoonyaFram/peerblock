@@ -267,12 +267,75 @@ static void DecodeHttpGzip(const Path &staged) {
     }
 }
 
-bool Install(const Path &staged, const Path &destination, bool httpGzip) {
-    if (httpGzip) DecodeHttpGzip(staged);
+static Metrics Measure(const Path &file, bool coverage) {
     p2p::list rows;
-    Read(staged, rows);
-    if (!rows.size()) return false;
+    Read(file, rows);
+    Metrics result{rows.size(), 0};
+    if (coverage) {
+        rows.optimize(true);
+        for (const auto &r : rows) result.addresses += 1ULL + r.end.ipl - r.start.ipl;
+    }
+    return result;
+}
+
+Change Inspect(const Path &staged, const Path &current, bool httpGzip, bool allow) {
+    if (httpGzip) DecodeHttpGzip(staged);
+    Change change;
+    change.next = Measure(staged, allow);
+    if (!change.next.entries) throw runtime_error("No addresses in downloaded list");
+    if (!current.empty()) {
+        change.previous = Measure(current, allow);
+        const auto &before = change.previous;
+        const auto &after = change.next;
+        // A tripwire for valid but unexpectedly short responses and broad permits.
+        change.review = (!allow && before.entries >= 10 && after.entries * 10ULL <= before.entries)
+            || (allow && after.addresses >= 256 && after.addresses >= 4 * before.addresses);
+    } else if (allow && change.next.addresses >= 65536) change.review = true;
+    return change;
+}
+
+static Path Backup(const Path &file) {
+#ifdef _WIN32
+    return file + L".previous";
+#else
+    return file + ".previous";
+#endif
+}
+
+void Publish(const Path &staged, const Path &destination, bool backup) {
+    if (backup) {
+        const Path old = Backup(destination);
+#ifdef _WIN32
+        const auto temp = old + L".tmp";
+        if (!CopyFileW(destination.c_str(), temp.c_str(), FALSE))
+            throw runtime_error("Could not back up list");
+#else
+        const auto temp = old + ".tmp";
+        std::ifstream input(destination, std::ios::binary);
+        std::ofstream output(temp, std::ios::binary);
+        output.exceptions(std::ios::badbit | std::ios::failbit);
+        output << input.rdbuf();
+        output.close();
+        if (input.bad()) throw runtime_error("Could not back up list");
+#endif
+        Replace(temp, old);
+    }
     Replace(staged, destination);
+}
+
+void Restore(const Path &destination, bool backup) {
+    if (backup) return Replace(Backup(destination), destination);
+#ifdef _WIN32
+    if (_wremove(destination.c_str()) != 0)
+#else
+    if (std::remove(destination.c_str()) != 0)
+#endif
+        throw runtime_error("Could not undo unpublished update");
+}
+
+bool Install(const Path &staged, const Path &destination, bool httpGzip) {
+    Inspect(staged, {}, httpGzip, false);
+    Publish(staged, destination, false);
     return true;
 }
 }

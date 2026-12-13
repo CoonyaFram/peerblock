@@ -60,6 +60,9 @@ struct DynamicList : List {
 	time_t LastDownload;
 	bool FailedUpdate;
     bool CacheByKey = true;
+    // Tentative until the new file has also passed policy installation.
+    bool pending = false, hadBackup = false, oldCacheByKey = true;
+    time_t oldUpdate = 0, oldDownload = 0;
 
 	DynamicList() : LastUpdate(0),LastDownload(0),FailedUpdate(false) {}
 

@@ -27,6 +27,7 @@
 */
 
 #include "stdafx.h"
+#include <boost/algorithm/string/trim.hpp>
 #include "resource.h"
 using namespace std;
 

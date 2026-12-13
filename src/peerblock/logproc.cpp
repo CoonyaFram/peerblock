@@ -719,10 +719,9 @@ static void CheckForUpdates(HWND hwnd)
 		UpdateLists(hwnd);
 	}
 
-	g_config.Save();
-
 	if(g_filter.get()) {
 		LoadLists(hwnd, false, true);
+        g_config.Save();
 		UpdateStatus(hwnd);
 	}
 } // End of CheckForUpdates()

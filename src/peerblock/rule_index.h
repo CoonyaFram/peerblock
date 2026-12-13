@@ -26,6 +26,7 @@ struct Source {
     bool enabled;
     std::wstring file;
     std::uint64_t modified = 0, bytes = 0;
+    size_t rowCount = 0;
 };
 struct Entry {
     Span range;

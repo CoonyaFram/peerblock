@@ -661,7 +661,7 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 
 		{
 			mutex::scoped_lock lock(g_lastupdatelock);
-			if (UpdateLists(hwnd) > 0) LoadLists(hwnd);
+			if (UpdateLists(hwnd, true) > 0) LoadLists(hwnd);
             else SendMessage(g_tabs[0].Tab, WM_LOG_HOOK, 0, 0);
 		}
 	}

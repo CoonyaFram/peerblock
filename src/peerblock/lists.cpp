@@ -62,9 +62,9 @@ void AddPermanent(const p2p::list &entries, bool allow) {
     p2p::list list;
     LoadList(file, list);
     std::set<std::pair<unsigned, unsigned>> seen;
-    for (const auto &r : list) seen.emplace(r.start, r.end);
+    for (const auto &r : list) seen.emplace(r.start.ipl, r.end.ipl);
     for (const auto &r : entries)
-        if (seen.emplace(r.start, r.end).second) list.insert(r);
+        if (seen.emplace(r.start.ipl, r.end.ipl).second) list.insert(r);
     SaveList(file.file_str(), list, p2p::list::file_p2b);
     auto &sources = g_config.StaticLists;
     if (std::none_of(sources.begin(), sources.end(), [&](const StaticList &s) { return s.File == relative; })) {
@@ -207,6 +207,7 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited, R
                     if (!exists && g_viewer) recordUnavailable(source, L"using earlier session copy");
                     next->sources[id].modified = cached.modified;
                     next->sources[id].bytes = cached.bytes;
+                    next->sources[id].rowCount = cached.rowCount;
                     reuse[old->second] = static_cast<int>(id);
                     return true;
                 }
@@ -219,6 +220,7 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited, R
             try {
                 p2p::list rows;
                 if (!LoadList(input.file, rows)) throw std::runtime_error("List file is missing");
+                next->sources[id].rowCount = rows.size();
                 for (const auto &r : rows) next->Add(id, {r.start.ipl, r.end.ipl}, r.name);
             } catch (const std::bad_alloc &) {
                 throw;
@@ -324,7 +326,28 @@ static void ReloadLists(HWND parent, bool requireSuccess, const exception_file::
 }
 
 void LoadLists(HWND parent, bool requireSuccess, bool readLocal) {
-    ReloadLists(parent, requireSuccess, nullptr, readLocal ? Reload::ReadLocal : Reload::Normal);
+    auto &feedsToApply = g_config.DynamicLists;
+    bool pending = std::any_of(feedsToApply.begin(), feedsToApply.end(), [](const DynamicList &l) { return l.pending; });
+    try {
+        ReloadLists(parent, requireSuccess || pending, nullptr, readLocal ? Reload::ReadLocal : Reload::Normal);
+        for (auto &l : feedsToApply) l.pending = false;
+    } catch (const std::exception &ex) {
+        if (!pending) throw;
+        std::exception_ptr rollback;
+        for (auto &l : feedsToApply) if (l.pending) {
+            l.pending = false;
+            l.FailedUpdate = true;
+            l.LastUpdate = l.oldUpdate;
+            l.LastDownload = l.oldDownload;
+            l.CacheByKey = l.oldCacheByKey;
+            try { feeds::Restore(l.DownloadFile().file_str(), l.hadBackup); }
+            catch (...) { rollback = std::current_exception(); }
+        }
+        if (rollback) std::rethrow_exception(rollback);
+        if (requireSuccess) throw;
+        ExceptionBox(parent, ex, __FILE__, __LINE__);
+        if (!ActiveRules()) ReloadLists(parent, true, nullptr);
+    }
 }
 
 bool RuntimeRefreshNeeded() {

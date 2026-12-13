@@ -22,6 +22,9 @@
 
 #include "stdafx.h"
 #include "feed_download.h"
+#include "safe_output.h"
+#include <map>
+#include <boost/algorithm/string/trim.hpp>
 #include <boost/algorithm/string/predicate.hpp>
 #include "resource.h"
 #include "versioninfo.h"
@@ -78,7 +81,7 @@ static const UINT TIMER_COUNTDOWN=1;
 static unsigned short g_countdown;
 
 static const UINT WM_UPDATE_DONE = WM_APP + 30;
-static bool closeAfterUpdate, stoppingUpdates;
+static bool closeAfterUpdate, stoppingUpdates, automaticUpdate;
 static HWND g_updater=NULL;
 HWND g_hUpdateListsDlg = NULL;
 
@@ -95,6 +98,12 @@ private:
 		int index;
 		bool finished;
 		double progress;
+        ULONGLONG reported = 0;
+        int percent = -2;
+        ~HandleData() {
+            if (sink.file) fclose(sink.file);
+            if (list && !tempfile.empty()) DeleteFileW(tempfile.file_str().c_str());
+        }
 
 		HandleData(UpdateThread *ut)
 			: ut(ut)
@@ -115,6 +124,16 @@ private:
 	HWND hwnd, list, progress;
 	bool autoupdate;
     vector<DynamicList> feedsToUpdate;
+    struct Candidate {
+        feeds::Change stats;
+        FileVersion original;
+        tstring file;
+        time_t modified = 0;
+        int row = 0;
+        bool approved = false;
+    };
+    std::map<tstring, Candidate> staged;
+    ULONGLONG reported = 0;
     bool updateApp = false, updateFeeds = false;
     long proxyType = 0;
     tstring proxyAddress, subscriber, pin, providerId;
@@ -193,6 +212,12 @@ private:
 
 		HandleData *data=(HandleData*)arg;
         if (data->ut->Aborted()) return 1;
+        const auto now = GetTickCount64();
+        const auto pc = total > 0 ? static_cast<int>((std::min)(100.0, 100.0*pos/total)) : -1;
+        if (data->percent == pc || (data->reported && now - data->reported < 100)) return 0;
+        data->reported = now;
+        data->percent = pc;
+        try {
 
 		if(total>0.0) {
 			data->progress=min(pos/total*100.0, 100.0);
@@ -218,14 +243,18 @@ private:
 
 		TRACED("[UpdateThread] [progress_func]  < Leaving routine.");
 
-		return 0;
+		} catch (...) { return 1; }
+        return 0;
 	}
 
 	void UpdateProgress()
 	{
 		TRACED("[UpdateThread] [UpdateProgress]  > Entering routine.");
 
-		double total=this->progressmod;
+		const auto now = GetTickCount64();
+        if (reported && now - reported < 100) return;
+        reported = now;
+        double total=this->progressmod;
 
 		TRACED("[UpdateThread] [UpdateProgress]    about to spin through vector");
 		for(vector<HandleData*>::size_type i=0; i<hdata.size(); i++)
@@ -261,6 +290,7 @@ private:
 	}
 
 public:
+	bool modeless = false;
 	int changes;
     LONG abortRequested;
     bool updatepb = false;
@@ -307,18 +337,67 @@ public:
         providerId = g_config.UniqueId;
 	}
 
-    void PublishResults() {
+    void ReviewDownloads() {
+        for (const auto &item : feedsToUpdate) {
+            auto found = staged.find(item.Key);
+            if (found == staged.end() || found->second.file.empty()) continue;
+            auto &c = found->second;
+            const auto &stats = c.stats;
+            c.approved = !stats.review;
+            if (stats.review && !autoupdate) {
+                const auto prompt = ui::Format(item.Type == List::Allow
+                    ? L"Allowed IPv4 addresses increased from %1% to %2%. Apply this list?"
+                    : L"List shrank from %1% to %2% entries. Apply this list?",
+                    {std::to_wstring(item.Type == List::Allow ? stats.previous.addresses : stats.previous.entries),
+                     std::to_wstring(item.Type == List::Allow ? stats.next.addresses : stats.next.entries)});
+                c.approved = MessageBox(hwnd, prompt.c_str(), item.DisplayUrl().c_str(),
+                    MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES;
+            }
+            if (list) {
+                auto status = c.approved ? ui::Format(L"Verified %1% entries", {std::to_wstring(stats.next.entries)})
+                                         : tstring(ui::Text(L"On hold. Review with manual update."));
+                ListView_SetItemText(list, c.row, 2, const_cast<wchar_t*>(status.c_str()));
+            }
+        }
+    }
+
+    void PublishResults(bool accept) {
+        changes = 0;
         for (const auto &result : feedsToUpdate) {
             auto it = std::find_if(g_config.DynamicLists.begin(), g_config.DynamicLists.end(), [&](const DynamicList &item) {
                 return item.Key == result.Key && item.Url == result.Url;
             });
-            if (it != g_config.DynamicLists.end()) {
-                it->LastUpdate = result.LastUpdate;
-                it->LastDownload = result.LastDownload;
-                it->FailedUpdate = result.FailedUpdate;
-                it->CacheByKey = result.CacheByKey;
+            if (it == g_config.DynamicLists.end()) continue;
+            const auto found = staged.find(result.Key);
+            if (found == staged.end()) {
+                if (accept) {
+                    it->LastUpdate = result.LastUpdate;
+                    it->LastDownload = result.LastDownload;
+                    it->FailedUpdate = result.FailedUpdate;
+                }
+                continue;
             }
+            const auto &c = found->second;
+            it->FailedUpdate = true;
+            if (!accept || !c.approved || !it->Enabled || c.file.empty()) continue;
+            try {
+                if (!(FileVersion::Read(it->File().file_str()) == c.original))
+                    throw std::runtime_error("List changed during download. Please retry.");
+                const auto target = it->DownloadFile().file_str();
+                it->hadBackup = FileVersion::Read(target).exists;
+                feeds::Publish(c.file, target, it->hadBackup);
+                it->oldUpdate = it->LastUpdate;
+                it->oldDownload = it->LastDownload;
+                it->oldCacheByKey = it->CacheByKey;
+                it->CacheByKey = it->pending = true;
+                it->LastDownload = c.modified;
+                it->LastUpdate = time(nullptr);
+                it->FailedUpdate = false;
+                ++changes;
+            } catch (const std::exception &ex) { ExceptionBox(hwnd, ex, __FILE__, __LINE__); }
         }
+        for (auto &entry : staged) if (!entry.second.file.empty()) DeleteFileW(entry.second.file.c_str());
+        staged.clear();
     }
 
     void ClearUpdateAddresses() {
@@ -373,9 +452,26 @@ public:
 				maxprogress=total*100.0;
 			}
 
-			curl_global_init(CURL_GLOBAL_DEFAULT);
+			if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) throw std::runtime_error("Cannot initialize downloads");
+            struct Global { ~Global() { curl_global_cleanup(); } } global;
+            std::vector<std::unique_ptr<HandleData>> owned;
+            owned.reserve(total);
+            handles.reserve(total);
+            hdata.reserve(total);
 
 			CURLM *multi=curl_multi_init();
+            if (!multi) throw std::runtime_error("Cannot initialize download queue");
+            struct Transfers {
+                CURLM *multi;
+                std::vector<CURL*> &handles;
+                ~Transfers() {
+                    for (auto *site : handles) {
+                        curl_multi_remove_handle(multi, site);
+                        curl_easy_cleanup(site);
+                    }
+                    curl_multi_cleanup(multi);
+                }
+            } transfers{multi, handles};
 
 			///////////////////////////////////////////////
 			/// Update PeerBlock
@@ -391,7 +487,8 @@ public:
 				swprintf_s(buf, _countof(buf), L"[UpdateThread] [_Process]    agent string:[%S]", g_agent);
 				TRACEBUFI(buf);
 
-				HandleData *data=new HandleData(this);
+				owned.emplace_back(new HandleData(this));
+                        auto *data = owned.back().get();
 
 				CURL *site=curl_easy_init();
 				if(site)
@@ -426,13 +523,13 @@ public:
 
 					hdata.push_back(data);
 					handles.push_back(site);
-					curl_multi_add_handle(multi, site);
+					if (curl_multi_add_handle(multi, site) != CURLM_OK) throw std::runtime_error("Cannot queue download");
 					TRACEV("[UpdateThread] [_Process]    added site-handle to curl handle-list");
 				}
 				else
 				{
 					TRACEV("[UpdateThread] [_Process]    curl did not return site");
-					delete data;
+					owned.pop_back();
 					data=NULL;
 				}
 
@@ -506,9 +603,10 @@ public:
 						TRACEI("[UpdateThread] [_Process]    + file does not exist");
 					}
 
-					if(elapsedTime >= 43200 || feedsToUpdate[i].FailedUpdate || !fileExists || fileSize==0)
+					if(!autoupdate || elapsedTime >= 43200 || feedsToUpdate[i].FailedUpdate || !fileExists || fileSize==0)
 					{
-						HandleData *data=new HandleData(this);
+						owned.emplace_back(new HandleData(this));
+                        auto *data = owned.back().get();
 
 						data->list=&feedsToUpdate[i];
 						data->tempfile=feedsToUpdate[i].TempFile();
@@ -587,13 +685,14 @@ public:
 
 								hdata.push_back(data);
 								handles.push_back(site);
-								curl_multi_add_handle(multi, site);
+								if (curl_multi_add_handle(multi, site) != CURLM_OK) throw std::runtime_error("Cannot queue download");
 								TRACEV("[UpdateThread] [_Process]    added dynamic-list site to curl handle-list");
 							}
 							else
 							{
 								TRACEW("[UpdateThread] [_Process]    *  Dynamic-list site not found by curl!");
 								fclose(data->sink.file);
+                                data->sink.file = nullptr;
 								{
 									try
 									{
@@ -605,7 +704,7 @@ public:
 									}
 								}
 
-								delete data;
+								owned.pop_back();
 								data=NULL;
 								feedsToUpdate[i].FailedUpdate=true;
 							}
@@ -613,7 +712,7 @@ public:
 						else
 						{
 							TRACEW("[UpdateThread] [_Process]    *  Couldn't open data->sink.file!");
-							delete data;
+							owned.pop_back();
 							data=NULL;
 
 							feedsToUpdate[i].FailedUpdate=true;
@@ -628,7 +727,8 @@ public:
 							ListView_InsertItem(list, &lvi);
 
 							lvi.iSubItem=1;
-							lvi.pszText=(LPTSTR)feedsToUpdate[i].Url.c_str();
+							auto displayed = feedsToUpdate[i].DisplayUrl();
+                            lvi.pszText=(LPTSTR)displayed.c_str();
 							ListView_SetItem(list, &lvi);
 
 							const tstring str=LoadString(data?IDS_CONNECTING:IDS_ERRFILEOPEN);
@@ -656,7 +756,8 @@ public:
 							ListView_InsertItem(list, &lvi);
 
 							lvi.iSubItem=1;
-							lvi.pszText=(LPTSTR)feedsToUpdate[i].Url.c_str();
+							auto displayed = feedsToUpdate[i].DisplayUrl();
+                            lvi.pszText=(LPTSTR)displayed.c_str();
 							ListView_SetItem(list, &lvi);
 
 							const tstring str=LoadString(IDS_NOUPDATENEEDED);
@@ -749,68 +850,34 @@ public:
 											try
 											{
 												// Verify that list is useful
-												if (feeds::Install(data->tempfile.file_str(), data->list->DownloadFile().file_str(), feeds::HttpGzip(msg->easy_handle)))
-												{
-													// Overwrite old list-file
-													TRACES("[UpdateThread] [_Process]    Verified newly downloaded list, so overwriting old list");
-													data->list->FailedUpdate=false;
+												auto &item = *data->list;
+                                                auto &candidate = staged[item.Key];
+                                                candidate.row = data->index;
+                                                const auto current = item.File().file_str();
+                                                candidate.original = FileVersion::Read(current);
+                                                candidate.stats = feeds::Inspect(data->tempfile.file_str(),
+                                                    candidate.original.exists ? current : tstring(),
+                                                    feeds::HttpGzip(msg->easy_handle), item.Type == List::Allow);
+                                                curl_off_t modified = -1;
+                                                curl_easy_getinfo(msg->easy_handle, CURLINFO_FILETIME_T, &modified);
+                                                candidate.modified = modified > 0 ? static_cast<time_t>(modified) : 0;
+                                                const auto ready = data->tempfile.file_str() + L".ready";
+                                                if (!MoveFileExW(data->tempfile.file_str().c_str(), ready.c_str(),
+                                                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                                                    throw std::runtime_error("Cannot stage update");
+                                                candidate.file = ready;
+                                                ++changes;
+                                                item.FailedUpdate = false;
+                                            } catch (...) {
+                                                data->list->FailedUpdate = true;
+                                                if (!failure) failure = std::current_exception();
+                                                if (list) {
+                                                    auto msgText = LoadString(IDS_DNLISTFAILEDVERIFY);
+                                                    ListView_SetItemText(list, data->index, 2, const_cast<wchar_t*>(msgText.c_str()));
+                                                }
+                                            }
 
-													time(&data->list->LastUpdate);
-													data->list->CacheByKey = true;
-                                                    curl_off_t modified = -1;
-                                                    curl_easy_getinfo(msg->easy_handle, CURLINFO_FILETIME_T, &modified);
-                                                    data->list->LastDownload = modified > 0 ? static_cast<time_t>(modified) : 0;
-													changes++;
-												}
-												else
-												{
-													data->list->FailedUpdate = true;
-                                                // Failed to verify!
-													TRACEW("[UpdateThread] [_Process]    Newly downloaded list failed verification: has 0 elements!!");
-
-													// copy over to .failed
-													path failedFile;
-													failedFile = data->tempfile.file_str();
-													failedFile = failedFile.file_str().substr(0, failedFile.file_str().find_last_of(L"."));
-													failedFile = failedFile.file_str() + L".failed";
-													path::move(data->tempfile, failedFile, true);
-													tstring strBuf = boost::str(tformat(_T("[UpdateThread] [_Process]    Copied failed-verify list to: [%1%]")) % failedFile.file_str() );
-													TRACEBUFW(strBuf);
-
-													if (list)
-													{
-														const tstring str = LoadString(IDS_DNLISTFAILEDVERIFY);
-														lvi.iItem = data->index;
-														lvi.iSubItem = 2;
-														lvi.pszText = (LPTSTR)str.c_str();
-														ListView_SetItem(list, &lvi);
-														data->list->FailedUpdate = true;
-													}
-												}
-											}
-											catch(exception &ex)
-											{
-												if (!failure) failure = std::current_exception();
-												data->list->FailedUpdate=true;
-
-												try
-												{
-													// copy over to .failed
-													path failedFile;
-													failedFile = data->tempfile.file_str();
-													failedFile = failedFile.file_str().substr(0, failedFile.file_str().find_last_of(L"."));
-													failedFile = failedFile.file_str() + L".failed";
-													path::move(data->tempfile, failedFile, true);
-													tstring strBuf = boost::str(tformat(_T("[UpdateThread] [_Process]    Copied exception-throwing list to: [%1%]")) % failedFile.file_str() );
-													TRACEBUFW(strBuf);
-												}
-												catch(...)
-												{
-													TRACEW("[UpdateThread] [_Process]    Couldn't copy exception-throwing list to .failed");
-												}
-											}
-
-											if(list && !data->list->FailedUpdate)
+                                            if(list && !data->list->FailedUpdate)
 											{
 												TRACEV("[UpdateThread] [_Process]    updating list entry to IDS_FINISHED");
 												const tstring str=LoadString(IDS_FINISHED);
@@ -1111,7 +1178,7 @@ public:
 
 				TRACEI("[UpdateThread] [_Process]    performing cleanup");
 				for(vector<CURL*>::size_type i=0; i<handles.size(); i++) {
-					curl_multi_remove_handle(multi, handles[i]);
+
 
 					HandleData *data;
 					curl_easy_getinfo(handles[i], CURLINFO_PRIVATE, &data);
@@ -1125,31 +1192,10 @@ public:
 						ListView_SetItem(list, &lvi);
 					}
 
-					if(data->sink.file) fclose(data->sink.file);
-
-					if(data->list) {
-						try {
-							if(path::exists(data->tempfile)) path::remove(data->tempfile);
-						}
-						catch(exception &ex) {
-							if (!failure) failure = std::current_exception();
-						}
-					}
-
-					curl_easy_cleanup(handles[i]);
-				}
-				TRACES("[UpdateThread] [_Process]    Done updating.");
-			}
-
-			if(progress) SendMessage(progress, PBM_SETPOS, (int)(total*100), 0);
-
-			curl_multi_cleanup(multi);
-			curl_global_cleanup();
-
-			for (vector<HandleData *>::size_type i = 0; i < hdata.size(); i++) {
-				delete hdata[i];
-			}
-
+					if (data->list && !data->finished) data->list->FailedUpdate = true;
+                }
+            }
+            if (progress) SendMessage(progress, PBM_SETPOS, static_cast<int>(total*100), 0);
         }
         return changes;
     }
@@ -1197,6 +1243,7 @@ static void UpdateLists_OnDone(HWND hwnd) {
         CloseUpdateDialog(hwnd);
         return;
     }
+    if (!g_ut.Aborted()) g_ut.ReviewDownloads();
     g_ut.ShowResults();
     if (!IsWindow(hwnd)) return;
     if (!IsWindowVisible(hwnd) || g_config.UpdateCountdown == 0) {
@@ -1240,9 +1287,9 @@ static void UpdateLists_OnDestroy(HWND hwnd)
         g_updatethread->join_dispatch();
         g_updatethread.reset();
     }
-    g_ut.PublishResults();
+    g_ut.PublishResults(!interrupted && !stoppingUpdates && !g_ut.Aborted());
     // Modal callers apply the combined edits after DialogBox returns.
-    if (!interrupted && !stoppingUpdates && g_filter && !GetParent(hwnd)) {
+    if (!interrupted && !stoppingUpdates && g_filter && g_ut.modeless) {
         if (g_ut.changes > 0) LoadLists(nullptr);
         SendMessage(g_tabs[0].Tab, WM_LOG_HOOK, 0, 0);
     }
@@ -1323,7 +1370,8 @@ static BOOL UpdateLists_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 	TRACEI("[UpdateLists_OnInitDialog]    spawning updatethread");
     stoppingUpdates = false;
     closeAfterUpdate = false;
-	g_ut=UpdateThread(hwnd, list, GetDlgItem(hwnd, IDC_PROGRESS), false);
+	g_ut=UpdateThread(hwnd, list, GetDlgItem(hwnd, IDC_PROGRESS), automaticUpdate);
+    g_ut.modeless = g_updater != (HWND)-1;
 	g_updatethread=boost::shared_ptr<thread>(new thread(boost::ref(g_ut)));
 
 	// Load peerblock icon in the windows titlebar
@@ -1457,7 +1505,7 @@ void StopListUpdates()
     CloseUpdateDialog(g_hUpdateListsDlg);
 }
 
-int UpdateLists(HWND parent)
+int UpdateLists(HWND parent, bool automatic)
 {
 	TRACEI("[UpdateLists]  > Entering routine.");
 
@@ -1469,7 +1517,8 @@ int UpdateLists(HWND parent)
 	}
 	else if(g_updater==NULL)
 	{
-		if(parent)
+		automaticUpdate = !parent || automatic;
+        if(parent)
 		{
 			// Either user-initiated, or else "update at startup"
 			g_updater=(HWND)-1;
