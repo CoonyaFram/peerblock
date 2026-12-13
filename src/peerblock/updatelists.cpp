@@ -1241,7 +1241,11 @@ static void UpdateLists_OnDestroy(HWND hwnd)
         g_updatethread.reset();
     }
     g_ut.PublishResults();
-    if (!interrupted && !stoppingUpdates && g_filter && g_ut.changes > 0) LoadLists(GetParent(hwnd));
+    // Modal callers apply the combined edits after DialogBox returns.
+    if (!interrupted && !stoppingUpdates && g_filter && !GetParent(hwnd)) {
+        if (g_ut.changes > 0) LoadLists(nullptr);
+        SendMessage(g_tabs[0].Tab, WM_LOG_HOOK, 0, 0);
+    }
 
 	TRACEI("[UpdateLists_OnDestroy]    updating list columns");
 	HWND list=GetDlgItem(hwnd, IDC_LIST);

@@ -22,73 +22,39 @@
 #include "stdafx.h"
 using namespace std;
 
-static void PushIps(set<unsigned int> &iplist, const IP_ADDR_STRING *ips) {
-	for(; ips; ips=ips->Next) {
-		if(ips->IpAddress.String[0]) {
-			unsigned short ip1, ip2, ip3, ip4;
-
-			if(sscanf(ips->IpAddress.String, "%hu.%hu.%hu.%hu", &ip1, &ip2, &ip3, &ip4)==4) {
-				union {
-					unsigned int ip;
-					unsigned char ipb[4];
-				};
-
-				ipb[0]=(unsigned char)ip4;
-				ipb[1]=(unsigned char)ip3;
-				ipb[2]=(unsigned char)ip2;
-				ipb[3]=(unsigned char)ip1;
-
-				if(ip) iplist.insert(ip);
-			}
-		}
-	}
-}
-
-void GetLocalIps(set<unsigned int> &ips, unsigned int types) {
-	ULONG buflen=0;
-
-	if(GetAdaptersInfo(NULL, &buflen)==ERROR_BUFFER_OVERFLOW) {
-		IP_ADAPTER_INFO *info=(IP_ADAPTER_INFO*)malloc(buflen);
-
-		if(GetAdaptersInfo(info, &buflen)==ERROR_SUCCESS) {
-			for(IP_ADAPTER_INFO *iter=info; iter!=NULL; iter=iter->Next) {
-				if(types&LOCALIP_GATEWAY) PushIps(ips, &iter->GatewayList);
-				if(iter->DhcpEnabled && types&LOCALIP_DHCP) PushIps(ips, &iter->DhcpServer);
-			}
-		}
-		free(info);
-	}
-
-	if(types&LOCALIP_ADAPTER || types&LOCALIP_DNS) {
-		buflen=0;
-		DWORD flags=GAA_FLAG_SKIP_ANYCAST|GAA_FLAG_SKIP_FRIENDLY_NAME|GAA_FLAG_SKIP_MULTICAST;
-
-		if((types&LOCALIP_ADAPTER) == 0) flags|=GAA_FLAG_SKIP_UNICAST;
-		if((types&LOCALIP_DNS) == 0) flags|=GAA_FLAG_SKIP_DNS_SERVER;
-
-		if(GetAdaptersAddresses(AF_INET, flags, NULL, NULL, &buflen)==ERROR_BUFFER_OVERFLOW) {
-			IP_ADAPTER_ADDRESSES *addresses=(IP_ADAPTER_ADDRESSES*)malloc(buflen);
-
-			if(GetAdaptersAddresses(AF_INET, flags, NULL, addresses, &buflen)==ERROR_SUCCESS) {
-				const IP_ADAPTER_ADDRESSES *iter;
-
-				for(iter=addresses; iter!=NULL; iter=iter->Next) {
-					if(types&LOCALIP_ADAPTER) {
-						const IP_ADAPTER_UNICAST_ADDRESS *i;
-
-						for(i=iter->FirstUnicastAddress; i!=NULL; i=i->Next)
-							ips.insert(ntohl(((const sockaddr_in*)i->Address.lpSockaddr)->sin_addr.s_addr));
-					}
-					if(types&LOCALIP_DNS) {
-						const IP_ADAPTER_DNS_SERVER_ADDRESS *i;
-
-						for(i=iter->FirstDnsServerAddress; i!=NULL; i=i->Next)
-							ips.insert(ntohl(((const sockaddr_in*)i->Address.lpSockaddr)->sin_addr.s_addr));
-					}
-				}
-			}
-
-			free(addresses);
-		}
-	}
+// Collect a single consistent snapshot. A second call can need a larger
+// buffer when a VPN or DHCP lease changes between calls.
+void GetLocalIps(std::set<unsigned int> &ips, unsigned int types) {
+    ULONG length = 15 * 1024;
+    std::vector<unsigned char> data;
+    ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_FRIENDLY_NAME | GAA_FLAG_SKIP_MULTICAST;
+    if (types & LOCALIP_GATEWAY) flags |= GAA_FLAG_INCLUDE_GATEWAYS;
+    if (!(types & LOCALIP_DNS)) flags |= GAA_FLAG_SKIP_DNS_SERVER;
+    auto add = [&](const SOCKET_ADDRESS &address) {
+        if (address.lpSockaddr && address.lpSockaddr->sa_family == AF_INET &&
+            address.iSockaddrLength >= int(sizeof(sockaddr_in))) {
+            const auto ip = ntohl(reinterpret_cast<sockaddr_in*>(address.lpSockaddr)->sin_addr.s_addr);
+            if (ip) ips.insert(ip);
+        }
+    };
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        data.resize(length);
+        auto *first = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(data.data());
+        const auto result = GetAdaptersAddresses(AF_INET, flags, nullptr, first, &length);
+        if (result == ERROR_BUFFER_OVERFLOW) continue;
+        if (result == ERROR_NO_DATA) return;
+        if (result != NO_ERROR) throw std::runtime_error("Cannot read network interface addresses");
+        for (auto *it = first; it; it = it->Next) {
+            if (it->OperStatus != IfOperStatusUp) continue;
+            if (types & LOCALIP_ADAPTER)
+                for (auto *ip = it->FirstUnicastAddress; ip; ip = ip->Next) add(ip->Address);
+            if (types & LOCALIP_DNS)
+                for (auto *ip = it->FirstDnsServerAddress; ip; ip = ip->Next) add(ip->Address);
+            if (types & LOCALIP_GATEWAY)
+                for (auto *ip = it->FirstGatewayAddress; ip; ip = ip->Next) add(ip->Address);
+            if (types & LOCALIP_DHCP) add(it->Dhcpv4Server);
+        }
+        return;
+    }
+    throw std::runtime_error("Network interfaces are changing. Retry the operation.");
 }

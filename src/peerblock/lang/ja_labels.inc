@@ -367,3 +367,4 @@
     {L"Read only - use Export to save a copy in PeerBlock format", L"読み取り専用　エクスポートで PeerBlock 形式のコピーを保存できます"},
     {L"Complete both IPv4 addresses before creating an exception.", L"例外を作成する前に開始 IP と終了 IP を入力してください。"},
     {L"Row %1% needs two complete IPv4 addresses in ascending order. For one IP, enter it twice.", L"%1% 行目の開始 IP と終了 IP を昇順で入力してください。単一 IP は両方に同じ値を入れます。"},
+    {L"Temporary or local rules could not be refreshed. Previous rules remain active. Retrying in 30 seconds. %1%", L"一時ルールまたは接続先の更新に失敗しました。従来のルールが有効です。30 秒後に再試行します。%1%"},

@@ -661,10 +661,9 @@ static BOOL Main_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 
 		{
 			mutex::scoped_lock lock(g_lastupdatelock);
-			UpdateLists(hwnd); // needs internet connection
+			if (UpdateLists(hwnd) > 0) LoadLists(hwnd);
+            else SendMessage(g_tabs[0].Tab, WM_LOG_HOOK, 0, 0);
 		}
-
-		LoadLists(hwnd);
 	}
 
     mainInitialized = true;
@@ -1117,6 +1116,9 @@ INT_PTR CALLBACK Main_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 			HANDLE_MSG(hwnd, WM_NOTIFY, Main_OnNotify);
 			HANDLE_MSG(hwnd, WM_SIZE, Main_OnSize);
 			HANDLE_MSG(hwnd, WM_TIMER, Main_OnTimer);
+            case WM_POWERBROADCAST:
+                if (wParam == PBT_APMRESUMEAUTOMATIC && mainInitialized) RefreshTimedRules();
+                return TRUE;
             case ui::LanguageChanged: {
                 HWND tabs = GetDlgItem(hwnd, IDC_TABS);
                 for (size_t i = 0; i < g_tabcount; ++i) {
@@ -1145,7 +1147,7 @@ INT_PTR CALLBACK Main_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 					return 1;
 				}
 				else if(msg==WM_PB_LOADLISTS) {
-					LoadLists(hwnd);
+					LoadLists(hwnd, false, true);
 					return 1;
 				}
 				return 0;

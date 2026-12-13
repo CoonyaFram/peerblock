@@ -728,7 +728,7 @@ static void CheckForUpdates(HWND hwnd)
 	g_config.Save();
 
 	if(g_filter.get()) {
-		LoadLists(hwnd);
+		LoadLists(hwnd, false, true);
 		UpdateStatus(hwnd);
 	}
 } // End of CheckForUpdates()
@@ -1148,6 +1148,10 @@ static bool ExpireTimedRanges(allowlist_t &timers, p2p::list &active, time_t now
     return true;
 }
 
+void RefreshTimedRules() {
+    if (g_hLogDlg) PostMessageW(g_hLogDlg, WM_TIMER, TIMER_TEMPALLOW, 0);
+}
+
 static void Log_OnTimer(HWND hwnd, UINT id)
 {
 	if (g_log) g_log->Drain();
@@ -1179,7 +1183,21 @@ static void Log_OnTimer(HWND hwnd, UINT id)
             const time_t now = time(NULL);
             bool allowsChanged = ExpireTimedRanges(g_allowlist, g_tempallow, now);
             bool blocksChanged = ExpireTimedRanges(g_blocklist, g_tempblock, now);
-            if (allowsChanged || blocksChanged) LoadLists(NULL);
+            static bool dirty = false, warned = false;
+            dirty = dirty || allowsChanged || blocksChanged;
+            try {
+                if (dirty || RuntimeRefreshNeeded()) {
+                    RefreshRuntimeRules();
+                    dirty = warned = false;
+                }
+            } catch (const std::exception &ex) {
+                    dirty = true;
+                    if (!warned) {
+                        warned = true;
+                        const auto msg = ui::Format(L"Temporary or local rules could not be refreshed. Previous rules remain active. Retrying in 30 seconds. %1%", {ui::Diagnostic(ex.what())});
+                        MessageBoxW(hwnd, msg.c_str(), L"PeerBlock", MB_ICONWARNING);
+                    }
+            }
             break;
         }
 

@@ -120,17 +120,25 @@ struct Input {
     bool remote;
 };
 
-static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited) {
+static std::vector<unsigned> LocalAddresses() {
+    if (g_viewer || !g_config.AllowLocal) return {};
+    std::set<unsigned> ips;
+    GetLocalIps(ips, LOCALIP_ADAPTER | LOCALIP_GATEWAY | LOCALIP_DHCP | LOCALIP_DNS);
+    return {ips.begin(), ips.end()};
+}
+enum class Reload { Normal, ReadLocal, Runtime };
+static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited, Reload mode) {
     const auto previous = ActiveRules();
     auto next = std::make_shared<rules::Index>();
     auto external = g_config.SavedExceptions;
     bool diskChanged = false;
-    if (!g_viewer && !edited) {
+    const bool runtime = mode == Reload::Runtime && previous;
+    if (!runtime && !g_viewer && !edited) {
         external = exception_file::Read(path::base_dir().file_str());
         if (!external && g_config.SavedExceptions) throw std::runtime_error("Cannot read the allow and exclusion list.");
         diskChanged = external && (!g_config.SavedExceptions || *external != *g_config.SavedExceptions);
     }
-    next->exceptions = edited ? *edited : diskChanged ? *external : g_config.Exceptions;
+    next->exceptions = runtime ? previous->exceptions : edited ? *edited : diskChanged ? *external : g_config.Exceptions;
     exception_file::Rows fromDisk;
     if (diskChanged) fromDisk = *external;
     std::vector<Input> inputs;
@@ -142,26 +150,29 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited) {
         source.file = absolute.file_str();
         inputs.push_back({std::move(source), absolute, remote});
     };
-    for (const auto &list : g_config.StaticLists) addInput(list, list.File, list.File.file_str(), false);
-    for (const auto &list : g_config.DynamicLists) addInput(list, list.File(), list.DisplayUrl(), true);
+    if (!runtime) {
+        for (const auto &list : g_config.StaticLists) addInput(list, list.File, list.File.file_str(), false);
+        for (const auto &list : g_config.DynamicLists) addInput(list, list.File(), list.DisplayUrl(), true);
+    }
     auto addRanges = [&](const rules::Source &source, const p2p::list &list) {
         unsigned id = next->AddSource(source);
         for (const auto &r : list) next->Add(id, {r.start.ipl, r.end.ipl}, r.name);
     };
     p2p::list allowed = g_tempallow;
-    if (!g_viewer && g_config.AllowLocal) {
-        std::set<unsigned> ips;
-        GetLocalIps(ips, LOCALIP_ADAPTER|LOCALIP_GATEWAY|LOCALIP_DHCP|LOCALIP_DNS);
-        for (unsigned ip : ips) allowed.insert(p2p::range(L"", ip, ip));
-    }
+    next->localAddresses = LocalAddresses();
+    for (unsigned ip : next->localAddresses) allowed.insert(p2p::range(L"", ip, ip));
     addRanges({L"@allow", L"Local / temporary permits", rules::Kind::OverrideAllow, rules::Both, true}, allowed);
     addRanges({L"@block", L"Temporary blocks", rules::Kind::TemporaryBlock, rules::Both, true}, g_tempblock);
     std::unordered_map<tstring, unsigned> oldSources;
     std::vector<int> reuse;
     if (previous) {
         reuse.resize(previous->sources.size(), -1);
-        for (unsigned i = 0; i < previous->sources.size(); ++i)
-            oldSources.emplace(previous->sources[i].key, i);
+        for (unsigned i = 0; i < previous->sources.size(); ++i) {
+            const auto &old = previous->sources[i];
+            if (runtime && old.key != L"@allow" && old.kind != rules::Kind::TemporaryBlock)
+                reuse[i] = static_cast<int>(next->AddSource(old));
+            else oldSources.emplace(old.key, i);
+        }
     }
     size_t unavailable = 0;
     tstring unavailableSource, firstError;
@@ -185,7 +196,7 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited) {
                 source.bytes = (static_cast<uint64_t>(attr.nFileSizeHigh) << 32) | attr.nFileSizeLow;
             }
             const unsigned id = next->AddSource(source);
-            if (old != oldSources.end()) {
+            if (old != oldSources.end() && (mode != Reload::ReadLocal || input.remote)) {
                 const auto &cached = previous->sources[old->second];
                 if (cached.file == source.file && cached.modified &&
                     ((!exists && input.remote) || (cached.modified == source.modified && cached.bytes == source.bytes))) {
@@ -216,15 +227,12 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited) {
             return true;
         }
         if (step++ == inputs.size()) {
-            if (previous) for (const auto &e : previous->entries) {
-                int id = reuse[e.source];
-                if (id >= 0) next->Add(static_cast<unsigned>(id), e.range, previous->labels[e.label]);
-            }
+
             std::unordered_map<tstring, tstring> sourceNames;
             for (const auto &input : inputs) sourceNames.emplace(input.source.key, input.source.name);
             sourceNames.emplace(L"@block", L"Temporary blocks");
             std::map<std::pair<tstring, unsigned>, unsigned> exceptionSources;
-            for (const auto &ex : next->exceptions) {
+            if (!runtime) for (const auto &ex : next->exceptions) {
                 const bool global = ex.target.empty();
                 auto group = exceptionSources.emplace(std::make_pair(ex.target, ex.direction), 0);
                 if (group.second) {
@@ -235,6 +243,7 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited) {
                 }
                 next->Add(group.first->second, ex.range, global ? L"Global exception" : L"Source exception");
             }
+            if (previous) next->Reuse(*previous, reuse);
             next->Build();
             return true;
         }
@@ -252,7 +261,7 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited) {
         published = true;
     };
     HWND progressOwner = parent ? parent : GetLastActivePopup(g_main);
-    if (parent || (progressOwner && IsWindowVisible(progressOwner))) {
+    if (!runtime && (parent || (progressOwner && IsWindowVisible(progressOwner)))) {
         LoadingData data;
         tstring title = LoadString(IDS_GENCACHE);
         data.Title = title.c_str();
@@ -280,7 +289,7 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited) {
 }
 
 // A modal progress dialog can dispatch another list change while the cache is being built.
-static void ReloadLists(HWND parent, bool requireSuccess, const exception_file::Rows *edited) {
+static void ReloadLists(HWND parent, bool requireSuccess, const exception_file::Rows *edited, Reload mode = Reload::Normal) {
     static std::mutex state;
     static bool loading = false, requested = false;
     std::unique_lock<std::mutex> lock(state);
@@ -293,7 +302,7 @@ static void ReloadLists(HWND parent, bool requireSuccess, const exception_file::
     do {
         requested = false;
         lock.unlock();
-        try { ApplyCurrentLists(parent, edited); }
+        try { ApplyCurrentLists(parent, edited, mode); }
         catch (const std::exception &ex) {
             lock.lock();
             loading = false;
@@ -311,8 +320,19 @@ static void ReloadLists(HWND parent, bool requireSuccess, const exception_file::
     loading = false;
 }
 
-void LoadLists(HWND parent, bool requireSuccess) {
-    ReloadLists(parent, requireSuccess, nullptr);
+void LoadLists(HWND parent, bool requireSuccess, bool readLocal) {
+    ReloadLists(parent, requireSuccess, nullptr, readLocal ? Reload::ReadLocal : Reload::Normal);
+}
+
+bool RuntimeRefreshNeeded() {
+    const auto current = ActiveRules();
+    return current && current->localAddresses != LocalAddresses();
+}
+
+void RefreshRuntimeRules() {
+    // Only replace volatile inputs. A missing or invalid unrelated file must
+    // never prevent a timed permit from expiring.
+    ReloadLists(nullptr, true, nullptr, Reload::Runtime);
 }
 
 std::shared_ptr<const rules::Index> ActiveRules() {

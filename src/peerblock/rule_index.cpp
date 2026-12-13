@@ -62,11 +62,40 @@ unsigned Index::AddSource(Source source) {
     sources.push_back(std::move(source));
     return static_cast<unsigned>(sources.size() - 1);
 }
+unsigned Index::Intern(const std::wstring &name) {
+    auto known = names.find(&name);
+    if (known != names.end()) return known->second;
+    unsigned id = static_cast<unsigned>(labels.size());
+    labels.values.push_back(std::make_shared<const wstring>(name));
+    names.emplace(labels.values.back().get(), id);
+    return id;
+}
+
 void Index::Add(unsigned source, Span range, const wstring &name) {
-    if (entries.size() >= static_cast<size_t>((std::numeric_limits<int>::max)())) throw std::length_error("Too many list entries");
-    auto label = names.emplace(name, static_cast<unsigned>(labels.size()));
-    if (label.second) labels.push_back(name);
-    entries.push_back({range, source, label.first->second, 0});
+    if (entries.size() >= 16000000) throw std::length_error("Too many list entries");
+    entries.push_back({range, source, Intern(name), 0});
+}
+
+void Index::Reuse(const Index &previous, const vector<int> &remap) {
+    // The old table is already interned. Source remapping is one-to-one,
+    // so no two retained rows can acquire the same new source accidentally.
+    vector<unsigned> ids(previous.labels.size(), ~0u);
+    labels.values.reserve(labels.size() + previous.labels.size());
+    size_t count = 0;
+    for (const auto &e : previous.entries) if (remap.at(e.source) >= 0) ++count;
+    if (count > 16000000 - entries.size()) throw std::length_error("Too many list entries");
+    entries.reserve(entries.size() + count);
+    for (const auto &e : previous.entries) {
+        int source = remap.at(e.source);
+        if (source < 0) continue;
+        if (entries.size() >= 16000000) throw std::length_error("Too many list entries");
+        auto &id = ids[e.label];
+        if (id == ~0u) {
+            id = static_cast<unsigned>(labels.size());
+            labels.values.push_back(previous.labels.values[e.label]);
+        }
+        entries.push_back({e.range, static_cast<unsigned>(source), id, 0});
+    }
 }
 
 static bool Before(Span a, Span b) {
@@ -88,8 +117,8 @@ static vector<Span>::const_iterator FirstEndingAt(const vector<Span> &v, unsigne
 struct Change {
     std::uint64_t at;
     Kind kind;
-    unsigned direction;
-    int delta;
+    std::uint8_t direction;
+    std::int8_t delta;
 };
 
 void Index::Build() {
@@ -106,11 +135,12 @@ void Index::Build() {
                 if (ex.direction & (1u << d)) exclusions[it->second][d].push_back(ex.range);
     }
     for (auto &source : exclusions) for (auto &spans : source) Union(spans);
-    std::sort(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+    const auto order = [](const Entry &a, const Entry &b) {
         if (Before(a.range, b.range)) return true;
         if (Before(b.range, a.range)) return false;
         return a.source < b.source || (a.source == b.source && a.label < b.label);
-    });
+    };
+    if (!std::is_sorted(entries.begin(), entries.end(), order)) std::sort(entries.begin(), entries.end(), order);
     entries.erase(std::unique(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
         return a.range.first == b.range.first && a.range.last == b.range.last && a.source == b.source && a.label == b.label;
     }), entries.end());
@@ -120,16 +150,16 @@ void Index::Build() {
     vector<Change> changes;
     auto add = [&](std::uint64_t first, unsigned last, Kind kind, unsigned direction) {
         if (first > last) return;
-        changes.push_back({first, kind, direction, 1});
-        changes.push_back({static_cast<std::uint64_t>(last) + 1, kind, direction, -1});
+        if (changes.size() >= 32000000) throw std::length_error("Too many policy boundaries");
+        changes.push_back({first, kind, static_cast<std::uint8_t>(direction), 1});
+        changes.push_back({static_cast<std::uint64_t>(last) + 1, kind, static_cast<std::uint8_t>(direction), -1});
     };
-    for (const Entry &e : entries) {
+    auto emit = [&](const Entry &e) {
         const Source &source = sources[e.source];
-        if (!source.enabled || source.kind == Kind::Exception) continue;
         const auto &except = exclusions[e.source];
         if (except[0].empty() && except[1].empty()) {
             add(e.range.first, e.range.last, source.kind, source.direction);
-            continue;
+            return;
         }
         for (unsigned d = 0; d < 2; ++d) {
             unsigned dir = 1u << d;
@@ -141,7 +171,26 @@ void Index::Build() {
             }
             add(start, e.range.last, source.kind, dir);
         }
+    };
+    // Entries are already sorted by address. Merge within one source before
+    // subtracting holes, retaining the unmerged entries for explanations.
+    vector<Entry> pending(sources.size());
+    vector<bool> present(sources.size(), false);
+    for (const auto &entry : entries) {
+        const auto id = entry.source;
+        if (!sources[id].enabled || sources[id].kind == Kind::Exception) continue;
+        auto &current = pending[id];
+        if (present[id]) {
+            if (std::uint64_t(current.range.last)+1 >= entry.range.first) {
+                current.range.last = (std::max)(current.range.last, entry.range.last);
+                continue;
+            }
+            emit(current);
+        }
+        present[id] = true;
+        current = entry;
     }
+    for (size_t i = 0; i < sources.size(); ++i) if (present[i]) emit(pending[i]);
     std::sort(changes.begin(), changes.end(), [](const Change &a, const Change &b) { return a.at < b.at; });
     int counts[2][4] = {};
     policy.clear();

@@ -28,7 +28,9 @@
 #include "ui_language.h"
 #include "exception_file.h"
 
-void LoadLists(HWND parent, bool requireSuccess = false);
+void LoadLists(HWND parent, bool requireSuccess = false, bool readLocal = false);
+bool RuntimeRefreshNeeded();
+void RefreshRuntimeRules();
 bool LoadList(path file, p2p::list &list);
 void SaveList(const std::wstring &file, const p2p::list &rows, p2p::list::file_type format);
 void AddPermanent(const p2p::list &entries, bool allow);

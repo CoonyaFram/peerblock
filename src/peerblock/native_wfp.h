@@ -25,7 +25,7 @@ public:
     NativeWfp(const NativeWfp&) = delete;
     NativeWfp& operator=(const NativeWfp&) = delete;
     void setblock(bool enabled);
-    void setpolicy(std::shared_ptr<const rules::Index> policy);
+    bool setpolicy(std::shared_ptr<const rules::Index> policy);
     std::shared_ptr<const rules::Index> currentPolicy() const;
     void setports(std::set<USHORT> local, std::set<USHORT> remote);
     void setUpdateAddresses(const p2p::list &ranges);

@@ -2,6 +2,7 @@
 #include <chrono>
 #include <iostream>
 #include <random>
+#include "../src/peerblock/filter_plan.h"
 #include <set>
 
 using namespace rules;
@@ -41,6 +42,31 @@ int main() {
     CHECK(!ParseEditorRange(L"192.0.2.1", L"192.0.2.256", entered));
     CHECK(!ParseEditorRange(L"192.0.2.1", L"0.0.0.0", entered));
     CHECK(ParseEditorRange(L"192.0.2.1", L"192.0.2.1", entered) && entered.first == entered.last);
+    Index split;
+    split.policy = {{Both, 1, 10}, {Inbound, 11, 20}, {Outbound, 21, 30}};
+    auto before = MakePlan(&split);
+    CHECK(before.size() == 3 && before[0].ip.last == 20);
+    split.policy[2].start++;
+    unsigned removed = 0, added = 0, kept = 0;
+    ComparePlans(before, MakePlan(&split), [&](size_t){++removed;}, [&](Segment){++added;}, [&](size_t){++kept;});
+    CHECK(removed == 1 && added == 1 && kept == 2);
+    ComparePlans(before, before, [&](size_t){++removed;}, [&](Segment){++added;}, [&](size_t){++kept;});
+    CHECK(removed == 1 && added == 1 && kept == 5);
+    Index overlap;
+    auto source = overlap.AddSource({L"overlap",L"rows", Kind::Block,Both,true});
+    for (unsigned i = 0; i < 1000; ++i) {
+        overlap.Add(source, {0, 4095}, std::to_wstring(i));
+        overlap.exceptions.push_back({L"overlap", {2*i+1, 2*i+1}, Both});
+    }
+    overlap.Build();
+    CHECK(overlap.policy.size()==1001 && overlap.addressCount==3096);
+    CHECK(overlap.Explain(2, Inbound).hits.size()==1000 && overlap.Explain(1, Outbound).hits.empty());
+    Index reused;
+    reused.AddSource(overlap.sources[0]);
+    reused.exceptions = overlap.exceptions;
+    reused.Reuse(overlap, {0});
+    reused.Build();
+    CHECK(&reused.labels[0] == &overlap.labels[0] && reused.addressCount == overlap.addressCount);
     unsigned ip;
     CHECK(ParseIP(L"255.255.255.255", ip) && ip == ~0u && FormatIP(ip) == L"255.255.255.255");
     CHECK(!ParseIP(L"192.0.2", ip) && !ParseIP(L"192.0.2.1.", ip));

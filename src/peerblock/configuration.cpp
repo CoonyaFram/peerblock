@@ -837,9 +837,6 @@ void Configuration::Save(const TCHAR * _filename)
     static ::mutex writer;
     ::mutex::scoped_lock guard(writer);
 
-	if (TempAllowingHttpShort || TempAllowingHttpLong)
-		SetBlockHttp(this->PortSet.AllowHttp);	// make sure we don't accidentally startup allowed
-
 	TiXmlDocument doc;
 	doc.InsertEndChild(TiXmlDeclaration("1.0", "UTF-8", "yes"));
 
@@ -1015,7 +1012,7 @@ void Configuration::Save(const TCHAR * _filename)
 	{
 		TiXmlElement *portset = InsertChild(root, "PortSet");
 
-		InsertChild(portset, "AllowHttp", this->PortSet.AllowHttp);
+		InsertChild(portset, "AllowHttp", this->PortSet.AllowHttp && !TempAllowingHttpShort && !TempAllowingHttpLong);
 		InsertChild(portset, "AllowFtp", this->PortSet.AllowFtp);
 		InsertChild(portset, "AllowSmtp", this->PortSet.AllowSmtp);
 		InsertChild(portset, "AllowPop3", this->PortSet.AllowPop3);

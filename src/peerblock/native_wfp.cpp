@@ -2,6 +2,7 @@
 #define NOMINMAX
 #define INITGUID
 #include "native_wfp.h"
+#include "filter_plan.h"
 #include <fwpmu.h>
 #include <algorithm>
 #include <mutex>
@@ -117,25 +118,34 @@ void AddAddress(HANDLE engine, const Layer &layer, rules::Span ip, FWP_BYTE_BLOB
         install(AddressForm::SixToFour);
     } else install(AddressForm::IPv4);
 }
-Ids Blocks(HANDLE engine, const rules::Index *index) {
-    Ids ids;
-    if (!index) return ids;
-    for (const auto &layer : Layers) {
-        bool pending = false;
-        rules::Span span{};
-        for (const auto &row : index->policy) {
-            if (!(row.label & layer.direction)) continue;
-            if (pending && std::uint64_t(span.last) + 1 == row.start) span.last = row.end;
-            else {
-                if (pending) AddAddress(engine, layer, span, nullptr, ids);
-                span = {row.start, row.end};
-                pending = true;
-            }
-        }
-        if (pending) AddAddress(engine, layer, span, nullptr, ids);
-    }
-    std::sort(ids.begin(), ids.end()); // Attribution is by the Windows filter ID, never a scan of the user's lists.
+struct Installed {
+    rules::Plan plan;
+    Ids handles; // Three consecutive filter IDs per segment, in plan order.
+};
+Installed Reconcile(HANDLE engine, const Installed &old, rules::Plan next, FWP_BYTE_BLOB *app = nullptr) {
+    Installed result;
+    result.plan = std::move(next);
+    result.handles.reserve(3 * result.plan.size());
+    rules::ComparePlans(old.plan, result.plan, [&](size_t i) {
+        for (size_t n = 3*i; n < 3*i+3; ++n)
+            Check(FwpmFilterDeleteById0(engine, old.handles[n]), "FwpmFilterDeleteById0");
+    }, [&](const rules::Segment &segment) {
+        for (const auto &layer : Layers)
+            if (layer.direction == segment.direction)
+                AddAddress(engine, layer, segment.ip, app, result.handles);
+    }, [&](size_t i) {
+        auto first = old.handles.begin()+3*i;
+        result.handles.insert(result.handles.end(), first, first+3);
+    });
+    return result;
+}
+Ids Sorted(const Installed &blocks) {
+    auto ids = blocks.handles;
+    if (!std::is_sorted(ids.begin(), ids.end())) std::sort(ids.begin(), ids.end());
     return ids;
+}
+ULONGLONG Ticks(const FILETIME &stamp) {
+    return (ULONGLONG(stamp.dwHighDateTime) << 32) | stamp.dwLowDateTime;
 }
 Ids Ports(HANDLE engine, const std::set<USHORT> &ports, const GUID &field) {
     Ids ids;
@@ -165,12 +175,6 @@ Ids Ports(HANDLE engine, const std::set<USHORT> &ports, const GUID &field) {
     }
     return ids;
 }
-Ids UpdatePermits(HANDLE engine, FWP_BYTE_BLOB *image, const std::vector<rules::Span> &addresses) {
-    Ids ids;
-    for (const auto &layer : Layers) if (layer.direction == rules::Outbound)
-        for (auto ip : addresses) AddAddress(engine, layer, ip, image, ids);
-    return ids;
-}
 }
 
 struct NativeWfp::Impl {
@@ -183,8 +187,10 @@ struct NativeWfp::Impl {
     struct Generation { std::shared_ptr<const rules::Index> index; Ids ids; };
     Generation active, retired;
     std::set<USHORT> localPorts, remotePorts;
-    std::vector<rules::Span> updateAddresses;
-    Ids localIds, remoteIds, updateIds, pauseIds;
+    Installed blocks, updater;
+    rules::Plan updateAddresses;
+    FILETIME published{};
+    Ids localIds, remoteIds, pauseIds;
     bool hasInstalledPolicy() const { return enabled || !pauseIds.empty(); }
 
     void open() {
@@ -248,7 +254,8 @@ struct NativeWfp::Impl {
             std::lock_guard<std::mutex> guard(state);
             if (drop) {
                 auto id = event.classifyDrop->filterId;
-                for (auto *gen : {&active, &retired})
+                const bool earlier = Ticks(h.timeStamp) && Ticks(h.timeStamp) < Ticks(published);
+                for (auto *gen : {earlier ? &retired : &active, earlier ? &active : &retired})
                     if (std::binary_search(gen->ids.begin(), gen->ids.end(), id)) { index = gen->index; break; }
                 if (!index) return; // Never attribute another firewall's block to PeerBlock.
             } else if (!enabled) return;
@@ -320,17 +327,26 @@ std::uint64_t NativeWfp::blockcount() const {
     auto index = currentPolicy();
     return index ? index->addressCount : 0;
 }
-void NativeWfp::setpolicy(std::shared_ptr<const rules::Index> index) {
+bool NativeWfp::setpolicy(std::shared_ptr<const rules::Index> index) {
+    auto plan = rules::MakePlan(index.get());
     std::lock_guard<std::mutex> guard(impl->state);
+    if (impl->active.index == index) return false;
+    const bool changed = impl->hasInstalledPolicy() && impl->blocks.plan != plan;
     if (impl->hasInstalledPolicy()) {
-        Transaction tx(impl->engine);
-        Remove(impl->engine, impl->active.ids);
-        auto ids = Blocks(impl->engine, index.get());
-        tx.commit();
+        Ids ids;
+        if (changed) {
+            Transaction tx(impl->engine);
+            auto next = Reconcile(impl->engine, impl->blocks, std::move(plan));
+            ids = Sorted(next);
+            tx.commit();
+            impl->blocks = std::move(next);
+        } else ids = impl->active.ids;
+        GetSystemTimePreciseAsFileTime(&impl->published);
         impl->retired = std::move(impl->active);
         impl->active.ids.swap(ids);
     }
     impl->active.index = std::move(index);
+    return changed;
 }
 void NativeWfp::setblock(bool enable) {
     std::lock_guard<std::mutex> guard(impl->state);
@@ -350,13 +366,15 @@ void NativeWfp::setblock(bool enable) {
     } else {
         auto local = Ports(impl->engine, impl->localPorts, FWPM_CONDITION_IP_LOCAL_PORT);
         auto remote = Ports(impl->engine, impl->remotePorts, FWPM_CONDITION_IP_REMOTE_PORT);
-        auto update = UpdatePermits(impl->engine, impl->appId, impl->updateAddresses);
-        auto blocks = Blocks(impl->engine, impl->active.index.get());
+        auto update = Reconcile(impl->engine, {}, impl->updateAddresses, impl->appId);
+        auto blocks = Reconcile(impl->engine, {}, rules::MakePlan(impl->active.index.get()));
+        auto ids = Sorted(blocks);
         tx.commit();
-        impl->active.ids.swap(blocks);
+        impl->active.ids.swap(ids);
+        impl->blocks = std::move(blocks);
         impl->localIds.swap(local);
         impl->remoteIds.swap(remote);
-        impl->updateIds.swap(update);
+        impl->updater = std::move(update);
     }
     impl->enabled = enable;
 }
@@ -383,15 +401,16 @@ void NativeWfp::setports(std::set<USHORT> local, std::set<USHORT> remote) {
     impl->remotePorts.swap(remote);
 }
 void NativeWfp::setUpdateAddresses(const p2p::list &list) {
-    std::vector<rules::Span> ranges;
-    for (const auto &r : list) ranges.push_back({r.start.ipl, r.end.ipl});
+    rules::Plan ranges;
+    for (const auto &r : list) ranges.push_back({{r.start.ipl, r.end.ipl}, rules::Outbound});
+    std::sort(ranges.begin(), ranges.end());
     std::lock_guard<std::mutex> guard(impl->state);
+    if (impl->updateAddresses == ranges) return;
     if (impl->hasInstalledPolicy()) {
         Transaction tx(impl->engine);
-        Remove(impl->engine, impl->updateIds);
-        auto next = UpdatePermits(impl->engine, impl->appId, ranges);
+        auto next = Reconcile(impl->engine, impl->updater, ranges, impl->appId);
         tx.commit();
-        impl->updateIds.swap(next);
+        impl->updater = std::move(next);
     }
     impl->updateAddresses.swap(ranges);
 }

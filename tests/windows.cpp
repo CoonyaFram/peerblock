@@ -107,6 +107,9 @@ void Run() {
         auto index = Policy();
         filter.setpolicy(index);
         filter.setblock(true);
+        auto renamed = Policy();
+        renamed->sources[0].name = L"New name";
+        Require(!filter.setpolicy(renamed) && filter.currentPolicy()==renamed, "Metadata-only change reinstalled filters");
         Require(!server.connectFrom(Base+1), "Outbound block missing");
         Require(!neutral.connectFrom(Base+8), "Inbound block missing");
         Require(neutral.connectFrom(Base+3) && sourceException.connectFrom(Base+1), "Direction was broadened");
