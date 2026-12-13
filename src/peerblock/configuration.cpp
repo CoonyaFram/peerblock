@@ -23,6 +23,7 @@
 #include "stdafx.h"
 #include "viewer.h"
 #include <io.h>
+#include <cstring>
 #include "resource.h"
 #include "versioninfo.h"
 #include "rpc.h"
@@ -519,7 +520,9 @@ bool Configuration::Load()
 		GetChild(logging, "Cleanup", this->CleanupType);
 		if(const TiXmlElement *c=logging->FirstChildElement("Cleanup")) {
 			int i=0;
-			if(c->QueryIntAttribute("Interval", &i) == TIXML_SUCCESS && i >= 1 && i <= 9999)
+			const char *value = c->Attribute("Interval");
+            if (value && *value && std::strlen(value) <= 4 && std::strspn(value, "0123456789") == std::strlen(value)
+                && c->QueryIntAttribute("Interval", &i) == TIXML_SUCCESS && i >= 1 && i <= 9999)
 				this->CleanupInterval=(unsigned short)i;
 		}
 

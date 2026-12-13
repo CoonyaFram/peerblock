@@ -711,6 +711,72 @@ def live_traffic(exe):
             close_filter(proc, main)
 
 
+def live_history(exe):
+    with package_directory("history-recovery") as root:
+        app = root/"peerblock.exe"
+        shutil.copy2(exe, app)
+        conf = root/"peerblock.conf"
+        conf.write_text("""<PeerBlock>
+        <Settings><LastVersionRun>65535</LastVersionRun><RecentBlockWarntime>0</RecentBlockWarntime><AllowLocal>no</AllowLocal></Settings>
+        <Updates><UpdateAtStartup>no</UpdateAtStartup><UpdateLists>no</UpdateLists><UpdatePeerBlock>no</UpdatePeerBlock></Updates>
+        <Logging><LogBlocked>yes</LogBlocked><LogAllowed>no</LogAllowed><MaxHistorySize>0</MaxHistorySize>
+        <Cleanup Interval="7">ArchiveDelete</Cleanup><ArchivePath>archives</ArchivePath></Logging>
+        <Lists><List><File>sample.ipset</File><Type>block</Type><Direction>2</Direction></List></Lists></PeerBlock>""")
+        (root/"sample.ipset").write_bytes(b"127.77.0.3\n")
+        folder = root/"archives"
+        folder.write_text("occupied")
+        dbfile = root/"history.db"
+        with closing(sqlite3.connect(dbfile)) as db:
+            db.executescript("""
+                create table t_names(id integer primary key,name text unique);
+                create table t_history(time real,nameid integer,source integer,sourceport integer,
+                    destination integer,destport integer,protocol integer,action integer);
+                insert into t_names values(1,'old'),(2,'new');
+                insert into t_history values(julianday('now','-8 days'),1,1,123,2,443,6,1);
+                insert into t_history values(julianday('now'),2,3,234,4,443,6,1);
+            """)
+        def wait_until(test, message):
+            end = time.monotonic()+15
+            while time.monotonic() < end:
+                if test():
+                    return
+                time.sleep(.1)
+            raise AssertionError(message)
+
+        with running(app, "--filter") as proc:
+            main = wait_filter(proc)
+            message(main, 0x0113, 2)  # Normal maintenance timer
+            wait_until(lambda: "History save or cleanup failed" in dialog_text(main), "No history error status")
+            close_filter(proc, main)
+        with closing(sqlite3.connect(dbfile)) as db:
+            assert db.execute("select count(*) from t_history").fetchone()[0] == 2
+        folder.rename(root/"occupied")
+        with running(app, "--filter") as proc:
+            main = wait_filter(proc)
+            message(main, 0x0113, 2)
+            wait_until(lambda: list(folder.glob("????-??-??-*.log")), "Could not recover pending archive")
+            close_filter(proc, main)
+        files = list(folder.glob("????-??-??-*.log"))
+        assert len(files)==1 and "; old; " in files[0].read_text() and "; new; " not in files[0].read_text()
+        with closing(sqlite3.connect(dbfile)) as db:
+            assert list(db.execute("select name from t_names")) == [("new",)]
+            assert list(db.execute("select nameid from t_history")) == [(2,)]
+        with running(app, "--filter") as proc:
+            main = wait_filter(proc)
+            assert not connects("127.77.0.1", "127.77.0.3")
+            history = next(h for h, _, _, cid in controls(main) if cid == 1082)
+            assert user.PostMessageW(history, 0x00F5, 0, 0)
+            dialog = wait_dialog(proc, "History")
+            command(dialog, 40023)
+            command(wait_dialog(proc, "Clearing Database"), 6)  # Yes
+            wait_until(lambda: "Clearing Database" not in process_windows(proc.pid), "Clear confirmation did not close")
+            message(dialog, 0x0010)
+            close_filter(proc, main)
+        with closing(sqlite3.connect(dbfile)) as db:
+            for table in ("t_history", "t_names", "t_origins"):
+                assert db.execute(f"select count(*) from {table}").fetchone()[0] == 0, table
+
+
 def live_update(exe):
     """Use the GUI and a local HTTP origin, including a rejected valid response."""
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -882,6 +948,8 @@ if __name__ == "__main__":
             print("PASS offline viewer, overlap, local/cached lists, directions, session changes, locked and legacy history, unchanged files")
             exception_list_test(exe)
             print("PASS managed exception list editing, scoped ranges, explicit save, restarts, deleted entries and stale writers")
+            live_history(exe)
+            print("PASS failed archive, restart, matching deletion and clearing pending events")
             live_update(exe)
             print("PASS GUI download, protection change, restart, guarded shrink and retained cache")
             live_traffic(exe)

@@ -108,8 +108,10 @@ INT_PTR CALLBACK SettingsFirst_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                         if (HIWORD(wParam) != EN_KILLFOCUS) break;
                         const auto id = LOWORD(wParam);
                         const bool days = id == IDC_CLEANUPTIME;
+                        const auto input = GetDlgItemText(hwnd, id);
                         BOOL ok = FALSE;
                         auto value = GetDlgItemInt(hwnd, id, &ok, FALSE);
+                        if (input.find_first_not_of(L"0123456789") != tstring::npos) ok = FALSE;
                         if (!ok || value > 9999 || (days && !value)) {
                             MessageBeep(MB_ICONWARNING);
                             SetDlgItemInt(hwnd, id, days ? g_config.CleanupInterval :
