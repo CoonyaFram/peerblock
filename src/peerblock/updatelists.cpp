@@ -57,24 +57,12 @@ extern TraceLog g_tlog;
 #define BUILDSTR STRINGIFY(BUILDTYPE) STRINGIFY(BUILDDATE) STRINGIFY(PB_VER_BUILDNUM)
 
 static const char *g_agent="PeerBlock/" STRINGIFY(PB_VER_MAJOR) "." STRINGIFY(PB_VER_MINOR) "." STRINGIFY(PB_VER_BUGFIX) "." STRINGIFY(PB_VER_BUILDNUM);
-static const LPCTSTR g_updateserver=_T("https://www.peerblock.com");	// displayed in Update UI
+static const LPCTSTR g_updateserver = L"https://github.com/CoonyaFram/peerblock";
 const unsigned long long g_build=boost::lexical_cast<unsigned long long>(BUILDSTR);
-
-#ifdef PB_RELTYPE_STABLE
-static const char *g_updateurl="https://update.peerblock.com/pb_update.php?build=" BUILDSTR;
-static const LPCTSTR g_homepage=_T("https://update.peerblock.com/latest-release");		// displayed in web-browser if new program version is found
-#endif
-#ifdef PB_RELTYPE_BETA
-static const char *g_updateurl="https://update.peerblock.com/pb_update_ir.php?build=" BUILDSTR;
-static const LPCTSTR g_homepage=_T("https://update.peerblock.com/latest-interim-release");
-#endif
-#ifdef PB_RELTYPE_TEST
-static const char *g_updateurl="https://update.peerblock.com/pb_update_test.php?build=" BUILDSTR;
-static const LPCTSTR g_homepage=_T("https://update.peerblock.com/latest-test-release");
-#endif
-#ifdef PB_RELTYPE_DEV
-static const char *g_updateurl="https://update.peerblock.com/pb_update_dev.php?build=" BUILDSTR;
-static const LPCTSTR g_homepage=_T("https://www.peerblock.com");
+static const char *g_updateurl = "https://api.github.com/repos/CoonyaFram/peerblock/commits/windows11-x64";
+static const LPCTSTR g_homepage = L"https://github.com/CoonyaFram/peerblock/actions?query=branch%3Awindows11-x64+event%3Apush";
+#ifndef PB_SOURCE_REVISION
+#define PB_SOURCE_REVISION ""
 #endif
 
 static const UINT TIMER_COUNTDOWN=1;
@@ -324,7 +312,7 @@ public:
 		, maxprogress(0.0)
 	{
 		feedsToUpdate = g_config.DynamicLists;
-        updateApp = g_config.UpdatePeerBlock;
+        updateApp = g_config.UpdatePeerBlock && sizeof(PB_SOURCE_REVISION) == 41;
         updateFeeds = g_config.UpdateLists;
         proxyType = g_config.UpdateProxyType;
         proxyAddress = g_config.UpdateProxy;
@@ -440,6 +428,9 @@ public:
 			const string proxy=TSTRING_UTF8(proxyAddress);
 
 			string build;
+            std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> appHeaders(
+                curl_slist_append(nullptr, "Accept: application/vnd.github.sha"), &curl_slist_free_all);
+            if (!appHeaders) throw std::bad_alloc();
 			vector<CURL*> handles;
 
 			LVITEM lvi={0};
@@ -505,6 +496,7 @@ public:
 					curl_easy_setopt(site, CURLOPT_NOPROGRESS, 0);
 					curl_easy_setopt(site, CURLOPT_USERAGENT, g_agent);
 					curl_easy_setopt(site, CURLOPT_URL, g_updateurl);
+                    curl_easy_setopt(site, CURLOPT_HTTPHEADER, appHeaders.get());
 #if LIBCURL_VERSION_NUM >= 0x075500
                     curl_easy_setopt(site, CURLOPT_REDIR_PROTOCOLS_STR, "https");
 #else
@@ -890,52 +882,18 @@ public:
 										}
 										else
 										{
-											TRACEV("[UpdateThread] [_Process]    data is not a list, must be program update");
-											try
-											{
-												unsigned long long b=boost::lexical_cast<unsigned long long>(build);
-
-												if(list)
-												{
-													if (b > g_build)
-													{
-														TRACES("[UpdateThread] [_Process]    found list var; new program version found");
-														updatepb = true;
-													}
-													else
-													{
-														TRACEI("[UpdateThread] [_Process]    found list var; no new program version found");
-														updatepb = false;
-													}
-													const tstring str=LoadString((b>g_build)?IDS_UPDATEAVAILABLE:IDS_NONEAVAILABLE);
-
-													lvi.iItem=data->index;
-													lvi.iSubItem=2;
-													lvi.pszText=(LPTSTR)str.c_str();
-													ListView_SetItem(list, &lvi);
-												}
-												else
-												{
-													if (b > g_build)
-													{
-														TRACES("[UpdateThread] [_Process]    no list var; new program version found");
-														updatepb = true;
-													}
-													else
-													{
-														TRACEI("[UpdateThread] [_Process]    no list var; no new program version found");
-														updatepb = false;
-													}
-												}
-											}
-											catch(...)
-											{
-												TRACEW("[UpdateThread] [_Process]    *  caught exception; ignoring");
-												// keep going...
-											}
-										}
-									}
-									else if(code==304 && data->list && path::exists(data->list->File()))
+											boost::trim(build);
+                                            const bool valid = build.size() == 40 &&
+                                                build.find_first_not_of("0123456789abcdef") == string::npos;
+                                            updatepb = valid && build != PB_SOURCE_REVISION;
+                                            if (list) {
+                                                const auto status = valid ? LoadString(updatepb ? IDS_UPDATEAVAILABLE : IDS_NONEAVAILABLE)
+                                                                          : LoadString(IDS_DNLISTFAILEDVERIFY);
+                                                ListView_SetItemText(list, data->index, 2, const_cast<wchar_t*>(status.c_str()));
+                                            }
+                                        }
+                                    }
+                                    else if(code==304 && data->list && path::exists(data->list->File()))
 									{
 										TRACEI("[UpdateThread] [_Process]    NO UPDATE AVAILABLE; code:[304]");
 										if(data->list)
@@ -1125,31 +1083,12 @@ public:
 										}
 									}
 								} // end if CURLE_OK
-								else if(data->list)
-								{
-									tstring strBuf = boost::str(tformat(_T("[UpdateThread] [_Process]    *  failed update, !CURLE_OK, result:[%1%]")) % msg->data.result );
-									TRACEBUFE(strBuf);
-									data->list->FailedUpdate=true;
-
-									if(list) {
-										tstring str;
-
-										if(data->errbuf[0])
-										{
-											tstring strBuf = boost::str(tformat(
-												_T("[UpdateThread] [_Process]    ERROR CONTACTING URL, result:[%1%] err:[%2%]"))
-												% msg->data.result % data->errbuf );
-											TRACEBUFE(strBuf);
-											str=boost::str(tformat(LoadString(IDS_ERRORCONTACTINGWHY))%data->errbuf);
-										}
-										else
-										{
-											tstring strBuf = boost::str(tformat(_T("[UpdateThread] [_Process]    ERROR CONTACTING URL, result:[%1%]")) % msg->data.result );
-											TRACEBUFE(strBuf);
-											str=boost::str(tformat(LoadString(IDS_ERRORCONTACTINGWHY))%msg->data.result);
-										}
-
-										lvi.iItem=data->index;
+								else
+                                {
+                                    if (data->list) data->list->FailedUpdate = true;
+                                    if(list) {
+                                        const auto str = boost::str(tformat(LoadString(IDS_ERRORCONTACTINGWHY)) % msg->data.result);
+                                        lvi.iItem=data->index;
 										lvi.iSubItem=2;
 										lvi.pszText=(LPTSTR)str.c_str();
 										ListView_SetItem(list, &lvi);

@@ -650,25 +650,18 @@ static void UpdateStatus(HWND hwnd)
 
 	{
 		unsigned int lists=(unsigned int)(g_config.StaticLists.size()+g_config.DynamicLists.size());
-		unsigned int uptodate=(unsigned int)g_config.StaticLists.size();
-		unsigned int failed=0;
-		unsigned int disabled=0;
-
-		TRACEV("[LogProc] [UpdateStatus]    counting num disabled static lists");
-		for(vector<StaticList>::size_type i=0; i<g_config.StaticLists.size(); i++)
-			if(!g_config.StaticLists[i].Enabled) disabled++;
-
-		TRACEV("[LogProc] [UpdateStatus]    counting dynamic lists");
-		for(vector<DynamicList>::size_type i=0; i<g_config.DynamicLists.size(); i++) {
-			bool exists=path::exists(g_config.DynamicLists[i].File());
-
-			if(exists && time(NULL)-g_config.DynamicLists[i].LastUpdate < 604800)
-				uptodate++;
-			if(!exists || !g_config.DynamicLists[i].Enabled) disabled++;
-			if(g_config.DynamicLists[i].FailedUpdate) failed++;
-		}
-
-		update=boost::str(tformat(LoadString(IDS_UPDATESTATUS)) % lists % uptodate % failed % disabled);
+		unsigned int uptodate=0, failed=0, disabled=0;
+        for (const auto &item : g_config.StaticLists) {
+            if (!item.Enabled) ++disabled;
+            else if (!path::exists(item.File.has_root() ? item.File : path::base_dir()/item.File)) ++failed;
+            else ++uptodate;
+        }
+        for (const auto &item : g_config.DynamicLists) {
+            if (!item.Enabled) ++disabled;
+            else if (item.FailedUpdate || !path::exists(item.File())) ++failed;
+            else if (item.LastUpdate && time(nullptr)-item.LastUpdate < 604800) ++uptodate;
+        }
+        update=boost::str(tformat(LoadString(IDS_UPDATESTATUS)) % lists % uptodate % failed % disabled);
 		TRACEV("[LogProc] [UpdateStatus]    done generating list metrics");
 	}
 

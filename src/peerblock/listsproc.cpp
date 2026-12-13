@@ -127,13 +127,23 @@ static tstring UpdateState(const List &item) {
     const auto *feed = dynamic_cast<const DynamicList*>(&item);
     if (!feed) return ui::Text(L"Local file");
     bool cached = path::exists(feed->File());
-    if (feed->FailedUpdate) return cached ? ui::Text(L"Update failed; using saved list") : ui::Text(L"Update failed; no saved list");
+    tstring applied;
+    if (!feed->Enabled) return ui::Text(L"Disabled");
+    if (auto index = ActiveRules()) {
+        for (const auto &source : index->sources) {
+            if (source.key != feed->Key || !source.modified || !source.enabled) continue;
+            applied = ui::Format(IsViewerMode() ? L"Loaded %1%" : L"Applied %1%", {std::to_wstring(source.rowCount)}) + L"  ";
+            break;
+        }
+    }
+    if (!cached && !applied.empty()) return applied + ui::Text(L"Missing on disk");
+    if (feed->FailedUpdate) return applied + (cached ? ui::Text(L"Update failed or on hold") : ui::Text(L"Update failed; no saved list"));
     if (!cached) return IsViewerMode() ? ui::Text(L"No cached download") : ui::Text(L"Awaiting download");
     tm checked{};
     wchar_t time[48]{};
     if (feed->LastUpdate && localtime_s(&checked, &feed->LastUpdate) == 0 &&
-        wcsftime(time, 48, L"%Y-%m-%d %H:%M", &checked)) return ui::Format(L"Checked %1%", {time});
-    return ui::Text(L"Saved list");
+        wcsftime(time, 48, L"%Y-%m-%d %H:%M", &checked)) return applied + ui::Format(L"Checked %1%", {time});
+    return applied + ui::Text(L"Saved list");
 }
 
 static void InsertItem(HWND list, int index, List *plist)
@@ -145,10 +155,14 @@ static void InsertItem(HWND list, int index, List *plist)
 	lvi.iSubItem=0;
 	lvi.lParam=(LPARAM)plist;
 
+	tstring displayed;
 	if(StaticList *l=dynamic_cast<StaticList*>(plist))
 		lvi.pszText=(LPTSTR)l->File.c_str();
 	else if(DynamicList *l=dynamic_cast<DynamicList*>(plist))
-		lvi.pszText=(LPTSTR)l->Url.c_str();
+		{
+        displayed = l->DisplayUrl();
+        lvi.pszText=(LPTSTR)displayed.c_str();
+    }
 
 	ListView_InsertItem(list, &lvi);
 
@@ -349,12 +363,21 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 
                 HWND list=GetDlgItem(hwnd, IDC_LIST);
 
-				LVFINDINFO lvfi;
-				lvfi.flags=LVFI_STRING;
-				lvfi.psz=s.c_str();
-
-				int index=ListView_FindItem(list, -1, &lvfi);
-				if(index==-1)
+				int index = -1;
+                for (int pos = 0; pos < ListView_GetItemCount(list); ++pos) {
+                    LVITEM row{};
+                    row.iItem = pos;
+                    row.mask = LVIF_PARAM;
+                    if (!ListView_GetItem(list, &row)) continue;
+                    auto *existing = reinterpret_cast<List*>(row.lParam);
+                    auto *remote = dynamic_cast<DynamicList*>(existing);
+                    auto *local = dynamic_cast<StaticList*>(existing);
+                    if ((remote && remote->Url == s) || (local && local->File.file_str() == s)) {
+                        index = pos;
+                        break;
+                    }
+                }
+                if(index==-1)
 				{
 					InsertItem(list, ListView_GetItemCount(list), l);
 
@@ -416,7 +439,8 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 					}
 					else if(DynamicList *l=dynamic_cast<DynamicList*>(plist))
 					{
-						ListView_SetItemText(list, index, 0, (LPTSTR)l->Url.c_str());
+						const auto displayed = l->DisplayUrl();
+                        ListView_SetItemText(list, index, 0, (LPTSTR)displayed.c_str());
 
 						if(!path::exists(l->File()))
 							g_ret|=LISTS_NEEDUPDATE;

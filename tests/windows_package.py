@@ -699,13 +699,13 @@ def startup(exe, state):
     key = "f60b92cf-f566-4ff8-a5b7-1d60cfc087c5"
     if state == "list-settings":
         lists = f"""<Lists><List><File>legacy.p2b</File><Type>block</Type></List>
-            <List><Key>{key}</Key><Url>https://example.invalid/feed</Url><Description>受信リスト</Description>
+            <List><Key>{key}</Key><Url>https://example.invalid/feed?token=private-sample</Url><Description>受信リスト</Description>
             <CacheByKey>yes</CacheByKey><Type>block</Type><Direction>1</Direction><LastDownload>2300000000</LastDownload></List>
             <Exception><Target>{key}</Target><First>3221225985</First><Last>3221225985</Last><Direction>1</Direction></Exception>
             <Exception><Target/><First>3221226000</First><Last>3221226015</Last><Direction>2</Direction></Exception></Lists>"""
         ports = b'<PortSet><Profiles><Profile><Name>Last TCP ports</Name><Enabled>yes</Enabled><Type>Both</Type>' \
                 b'<Ports><Range Start="65534" End="65535"/></Ports></Profile></Profiles></PortSet>'
-        config = config.replace(b"</PeerBlock>", lists.encode() + ports + b"</PeerBlock>")
+        config = config.replace(b"</PeerBlock>", lists.encode() + ports + b"<I-Blocklist><Username>private-user</Username><PIN>private-pin</PIN></I-Blocklist></PeerBlock>")
     config = config.replace(b"</PeerBlock>", b"<Updates><UpdateAtStartup>no</UpdateAtStartup><UpdateLists>no</UpdateLists>"
                             b"<UpdatePeerBlock>no</UpdatePeerBlock></Updates></PeerBlock>").ljust(4096, b" ")
     with package_directory(state) as root:
@@ -744,6 +744,9 @@ def startup(exe, state):
                 feed = next(e for e in lists.findall("List") if e.find("Url") is not None)
                 assert old.findtext("Direction") == "3" and len(old.findtext("Key")) == 36
                 assert feed.findtext("Key") == key and feed.findtext("Direction") == "1"
+                assert feed.findtext("Url") == "https://example.invalid/feed" and feed.findtext("ProtectedUrl")
+                assert saved.findtext("./I-Blocklist/ProtectedPIN") and saved.findtext("./I-Blocklist/ProtectedUsername")
+                assert b"private-" not in primary.read_bytes() and b"private-" not in backup.read_bytes()
                 assert feed.findtext("Description") == "受信リスト" and feed.findtext("LastDownload") == "2300000000"
                 assert lists.find("Exception") is None, "Successful migration left a second copy in the configuration"
                 assert exception_rows(root) == [

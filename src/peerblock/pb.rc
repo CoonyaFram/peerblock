@@ -444,7 +444,7 @@ BEGIN
     LTEXT           "Username:",IDC_STATIC,15,148,35,12
     EDITTEXT        IDC_IBLUSER,53,147,160,12,ES_AUTOHSCROLL
     LTEXT           "PIN:",IDC_STATIC,232,148,18,12
-    EDITTEXT        IDC_IBLPIN,250,147,80,12,ES_AUTOHSCROLL
+    EDITTEXT        IDC_IBLPIN,250,147,80,12,ES_PASSWORD | ES_AUTOHSCROLL
     LTEXT           "Text:",IDC_STATIC,19,47,18,8
     LTEXT           "Background:",IDC_STATIC,19,58,41,8
     LTEXT           "Text:",IDC_STATIC,113,47,18,8
@@ -918,14 +918,14 @@ BEGIN
     IDS_PBDISABLED          "PeerBlock is Disabled"
     IDS_UPDATEPB            "PeerBlock Update"
     IDS_UPDATINGLISTS       "Updating Lists..."
-    IDS_LISTSUPTODATE       "Last Updated %1%"
+    IDS_LISTSUPTODATE       "Last checked %1%"
     IDS_PGALREADYRUNNING    "PeerGuardian2 is already running!"
     IDS_PGALREADYRUNNINGTEXT "PeerGuardian2 is currently running on your system.  Running both PG2 and PeerBlock at the same time is not supported, and is really just a bad idea in general.  Please close PeerGuardian2 and run PeerBlock again."
 END
 
 STRINGTABLE
 BEGIN
-    IDS_LISTSNOTUPTODATE    "Lists haven't been updated in %1% days"
+    IDS_LISTSNOTUPTODATE    "Checked %1% days ago"
     IDS_ALLOWXFOR15MIN      "Allow %1% for 15 minutes"
     IDS_ALLOWXPERM          "Allow %1% in permallow.p2b (both directions, below temporary blocks)"
     IDS_STARTIP             "Starting IP"
@@ -944,7 +944,7 @@ END
 
 STRINGTABLE
 BEGIN
-    IDS_UPDATEAVAILABLE     "Update available, see http://www.peerblock.com"
+    IDS_UPDATEAVAILABLE     "GitHub revision differs"
     IDS_ALLOWXFORONEHOUR    "Allow %1% for one hour"
     IDS_DOWNLOADINGPCNT     "Downloading - %1%%%"
     IDS_PERMALLOWS          "Permanent Allows"
@@ -979,7 +979,7 @@ BEGIN
     IDS_UNCAUGHTTEXT        "An uncaught exception occurred:\r\n\r\nBuild Number: %1%\r\nFile: %2%\r\nLine: %3%\r\nType: %4%\r\nMessage: %5%\r\n\r\nPlease visit http://www.peerblock.com/error for more information and to see what can be done to fix this problem."
     IDS_UNCAUGHT            "Uncaught exception"
     IDS_PBUPDATE            "Update Available"
-    IDS_PBUPDATETEXT        "There is an update available for PeerBlock.\r\nWould you like to go there now?"
+    IDS_PBUPDATETEXT        "The GitHub branch differs from this build.\r\nOpen the Windows builds on GitHub Actions?"
     IDS_LISTUPDATEERRORS    "Error detected during list-update"
     IDS_LISTUPDATEERRORSTEXT
                             "We discovered one or more errors while updating lists: %1%."
@@ -991,7 +991,7 @@ BEGIN
     IDS_PROTOCOL            "Protocol"
     IDS_ALL                 "All"
     IDS_HTTPIS              "Remote TCP 80/443 is %1%"
-    IDS_UPDATESTATUS        "%1% Lists: %2% up-to-date - %3% failed updating - %4% disabled"
+    IDS_UPDATESTATUS        "%1% lists, %2% current, %3% failed or held, %4% off"
     IDS_DISABLE             "Disable"
     IDS_ENABLE              "Enable"
     IDS_BLOCKHTTP           "Block HTTP"

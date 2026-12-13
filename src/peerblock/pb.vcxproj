@@ -364,7 +364,9 @@
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Create</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="tracelog.cpp" />
-    <ClCompile Include="updatelists.cpp" />
+    <ClCompile Include="updatelists.cpp">
+      <PreprocessorDefinitions Condition="'$(PeerBlockRevision)'!=''">PB_SOURCE_REVISION=&quot;$(PeerBlockRevision)&quot;;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <ClCompile Include="zipfile.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
   </ItemGroup>
   <ItemGroup>

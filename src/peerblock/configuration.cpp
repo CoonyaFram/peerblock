@@ -26,6 +26,8 @@
 #include "resource.h"
 #include "versioninfo.h"
 #include "rpc.h"
+#include <wincrypt.h>
+#pragma comment(lib, "crypt32.lib")
 
 using namespace std;
 
@@ -370,6 +372,51 @@ static void InsertAttribute(TiXmlElement *root, PortRange pr) {
 ///   and will run through the startup-wizard.
 /// </remarks>
 //
+namespace {
+// User-scoped DPAPI. Leave ordinary public URLs readable in portable configurations.
+struct PrivateBytes {
+    DATA_BLOB blob{};
+    ~PrivateBytes() {
+        if (blob.pbData) {
+            SecureZeroMemory(blob.pbData, blob.cbData);
+            LocalFree(blob.pbData);
+        }
+    }
+};
+static std::string ProtectSetting(const tstring &value) {
+    if (value.size() > MAXDWORD / sizeof(wchar_t)) throw runtime_error("Setting too long");
+    DATA_BLOB in{static_cast<DWORD>(value.size()*sizeof(wchar_t)), reinterpret_cast<BYTE*>(const_cast<wchar_t*>(value.data()))};
+    PrivateBytes out;
+    if (!CryptProtectData(&in, L"PeerBlock", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out.blob))
+        throw runtime_error("Windows could not protect private settings");
+    constexpr char digit[] = "0123456789ABCDEF";
+    std::string encoded;
+    encoded.reserve(2ULL*out.blob.cbData);
+    for (DWORD i=0; i<out.blob.cbData; ++i) {
+        const BYTE b = out.blob.pbData[i];
+        encoded += digit[b >> 4];
+        encoded += digit[b & 15];
+    }
+    return encoded;
+}
+static tstring UnprotectSetting(const std::string &encoded) {
+    if (encoded.empty() || encoded.size() % 2 || encoded.size() > MAXDWORD) throw runtime_error("Invalid private setting");
+    std::vector<BYTE> bytes(encoded.size()/2);
+    const auto hex = [](char c) {
+        if (c >= '0' && c <= '9') return c-'0';
+        if (c >= 'A' && c <= 'F') return c-'A'+10;
+        throw runtime_error("Invalid private setting");
+    };
+    for (size_t i=0; i<bytes.size(); ++i) bytes[i] = static_cast<BYTE>(16*hex(encoded[2*i])+hex(encoded[2*i+1]));
+    DATA_BLOB in{static_cast<DWORD>(bytes.size()), bytes.data()};
+    PrivateBytes out;
+    if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out.blob)
+        || out.blob.cbData % sizeof(wchar_t))
+        throw runtime_error("Cannot read protected settings. Use the original Windows account.");
+    return tstring(reinterpret_cast<const wchar_t*>(out.blob.pbData), out.blob.cbData/sizeof(wchar_t));
+}
+}
+
 bool Configuration::Load()
 {
 	TRACEI("[Configuration] [Load]  > Entering routine.");
@@ -691,6 +738,11 @@ bool Configuration::Load()
 
 			GetChild(list, "File", file);
 			GetChild(list, "Url", url);
+            std::string protectedUrl;
+            if (GetChild(list, "ProtectedUrl", protectedUrl)) {
+                try { url = UnprotectSetting(protectedUrl); }
+                catch (...) { if (!IsViewerMode()) throw; }
+            }
 			GetChild(list, "Type", type);
 			GetChild(list, "Description", description);
 			GetChild(list, "LastUpdate", lastupdate);
@@ -728,6 +780,7 @@ bool Configuration::Load()
 
 				l.Type=(type=="allow")?List::Allow:List::Block;
 				l.Url=url;
+                if (protectedUrl.empty() && l.DisplayUrl() != url) isDirty = true;
 				l.Description=description;
 				l.Enabled=enabled;
                 l.Direction = direction;
@@ -802,8 +855,13 @@ bool Configuration::Load()
 
 	TRACEI("[Configuration] [Load]    parsing I-Blocklist Subscription element");
 	if(const TiXmlElement *ibl=root->FirstChildElement("I-Blocklist")) {
-		GetChild(ibl, "Username", this->IblUsername);
-		GetChild(ibl, "PIN", this->IblPin);
+		if (!IsViewerMode()) {
+            std::string username, pin;
+            if (GetChild(ibl, "ProtectedUsername", username)) IblUsername = UnprotectSetting(username);
+            else if (GetChild(ibl, "Username", IblUsername) && !IblUsername.empty()) isDirty = true;
+            if (GetChild(ibl, "ProtectedPIN", pin)) IblPin = UnprotectSetting(pin);
+            else if (GetChild(ibl, "PIN", IblPin) && !IblPin.empty()) isDirty = true;
+        }
 	}
 
     if (isDirty && !IsViewerMode()) {
@@ -1055,7 +1113,10 @@ void Configuration::Save(const TCHAR * _filename)
 		for(vector<DynamicList>::size_type i=0; i<this->DynamicLists.size(); i++) {
 			TiXmlElement *list=InsertChild(lists, "List");
 
-			InsertChild(list, "Url", this->DynamicLists[i].Url);
+			const auto &feed = this->DynamicLists[i];
+            const auto displayed = feed.DisplayUrl();
+            InsertChild(list, "Url", displayed);
+            if (displayed != feed.Url) InsertChild(list, "ProtectedUrl", ProtectSetting(feed.Url));
 			InsertChild(list, "Type", (this->DynamicLists[i].Type==List::Allow)?"allow":"block");
 			InsertChild(list, "Description", this->DynamicLists[i].Description);
 			InsertChild(list, "Enabled", this->DynamicLists[i].Enabled);
@@ -1081,8 +1142,8 @@ void Configuration::Save(const TCHAR * _filename)
 	{
 		TiXmlElement *ibl=InsertChild(root, "I-Blocklist");
 
-		InsertChild(ibl, "Username", this->IblUsername);
-		InsertChild(ibl, "PIN", this->IblPin);
+		if (!IblUsername.empty()) InsertChild(ibl, "ProtectedUsername", ProtectSetting(IblUsername));
+        if (!IblPin.empty()) InsertChild(ibl, "ProtectedPIN", ProtectSetting(IblPin));
 	}
 
 	// First save to a temp-file

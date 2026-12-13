@@ -380,3 +380,7 @@
     {L"List shrank from %1% to %2% entries. Apply this list?", L"リストが %1% 件から %2% 件に減少しました。反映しますか？"},
     {L"Verified %1% entries", L"%1% 件を検証済み"},
     {L"On hold. Review with manual update.", L"保留中。手動更新で確認してください。"},
+    {L"Loaded %1%", L"読込 %1%件"},
+    {L"Applied %1%", L"反映 %1%件"},
+    {L"Missing on disk", L"保存ファイルなし"},
+    {L"Update failed or on hold", L"更新失敗または保留"},
