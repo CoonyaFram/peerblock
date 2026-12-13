@@ -45,7 +45,7 @@ static const UINT TIMER_TEMPALLOWHTTP=3; // used to "Allow HTTP for X Minutes"
 bool g_trayactive;
 NOTIFYICONDATA g_nid={0};
 static bool g_trayblink=false;
-DWORD g_blinkstart=0;
+ULONGLONG g_blinkstart=0;
 
 extern TraceLog g_tlog;
 
@@ -356,8 +356,8 @@ static void Main_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 			TRACEI("[mainproc] [Main_OnCommand]    user clicked tray-icon right-click menu 'Exit' item");
 
 			// Check "last block time", so we can warn the user if we were blocking recently
-			DWORD lastBlockTime = 0;
-			DWORD exitTime = GetTickCount();
+			ULONGLONG lastBlockTime = 0;
+			const ULONGLONG exitTime = GetTickCount64();
 			bool exitProg = true;	// should we really exit the program?
 
 			{
@@ -366,7 +366,7 @@ static void Main_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 			}
 
 			if (!g_config.Block || !g_config.RecentBlockWarntime || !lastBlockTime ||
-                static_cast<ULONGLONG>(exitTime - lastBlockTime) >= 1000ULL * g_config.RecentBlockWarntime)
+                exitTime - lastBlockTime >= 1000ULL * g_config.RecentBlockWarntime)
 			{
 				TRACEI("[mainproc] [Main_OnCommand]    sufficient time has passed since last block, exiting program");
 			}
@@ -710,7 +710,7 @@ static void Main_OnTimer(HWND hwnd, UINT id)
     }
 #endif
 	if(id==TIMER_BLINKTRAY && g_trayactive) {
-		if(g_config.BlinkOnBlock!=Never && (GetTickCount()-6000) < g_blinkstart) {
+		if(g_config.BlinkOnBlock!=Never && g_blinkstart && GetTickCount64() - g_blinkstart < 6000) {
 			if((g_trayblink=!g_trayblink)) {
 				HICON icon=g_nid.hIcon;
 

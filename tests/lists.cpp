@@ -90,6 +90,18 @@ int main(int argc, char **argv)
     CHECK(!ExpireTimedRanges(timers, timed, 109));
     CHECK(ExpireTimedRanges(timers, timed, 110) && timed.size() == 0 && timers.empty());
     CHECK(!ExpireTimedRanges(timers, timed, 111));
+    AddTimedRanges(timers, timed, temporary, 125, []{});
+    CHECK(timed.size() == 1 && timers.size() == 1);
+    bool attempted = false;
+    try {
+        AddTimedRanges(timers, timed, allowed, 150, [&] {
+            attempted = timed.size() == 2;
+            throw std::runtime_error("policy failed");
+        });
+        return 1;
+    } catch (const std::runtime_error &) {}
+    CHECK(attempted && timed.size() == 1 && timers.size() == 1 && timed.begin()->name == L"temporary");
+    CHECK(ExpireTimedRanges(timers, timed, 125) && !timed.size() && timers.empty());
     p2p::list disjoint;
     disjoint.insert(p2p::range(L"", 2, 3));
     disjoint.insert(p2p::range(L"", 5, 5));

@@ -43,20 +43,12 @@ extern TraceLog g_tlog;
 static const UINT TIMER_TEMPALLOW=2;
 static const UINT HistoryCleaned = WM_APP+141, HistoryError = WM_APP+142;
 static const UINT TIMER_COMMITLOG=3;
-static const UINT ID_LIST_ALLOWFOR15MIN=201;
-static const UINT ID_LIST_ALLOWFORONEHOUR=202;
-static const UINT ID_LIST_ALLOWPERM=203;
-static const UINT ID_LIST_BLOCKFOR15MIN=204;
-static const UINT ID_LIST_BLOCKFORONEHOUR=205;
-static const UINT ID_LIST_BLOCKPERM=206;
-static const UINT ID_LIST_COPYIP=207;
-
 static const int MAX_SIZE_IP = 32;
 
-allowlist_t g_allowlist, g_blocklist;
+static allowlist_t g_allowlist, g_blocklist;
 threaded_sqlite3_connection g_con;
 int g_numlogged = 0;	// used to make sure we log at least a few allowed-packets before stopping, so that the user sees some activity
-DWORD g_lastblocktime;	// tracks time we last blocked something, for exit warning purposes, in msec resolution
+ULONGLONG g_lastblocktime;	// tracks time we last blocked something, for exit warning purposes, in msec resolution
 ::mutex g_lastblocklock;	// lock to protect g_lastblocktime accesses
 ::mutex g_lastupdatelock;	// lock to protect against checking g_config.LastUpdate while we're in the process of updating
 
@@ -64,6 +56,34 @@ HWND g_hLogDlg = NULL;
 
 // Status-only rows retain the original 0/1/2 color values.
 struct LiveOrigin { LPARAM color; std::shared_ptr<const rules::Trace> trace; unsigned remote; };
+void ApplyHistoryCommand(HWND owner, UINT command, const p2p::list &selection) {
+    if (!selection.size()) return;
+    if (command == ID_LIST_COPYIP) {
+        std::wstring text;
+        for (const auto &r : selection) text += rules::FormatIP(r.start.ipl) + L"\r\n";
+        const auto bytes = (text.size() + 1) * sizeof(wchar_t);
+        HGLOBAL buffer = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (!buffer) throw std::bad_alloc();
+        void *data = GlobalLock(buffer);
+        if (!data) { GlobalFree(buffer); throw std::bad_alloc(); }
+        CopyMemory(data, text.c_str(), bytes);
+        GlobalUnlock(buffer);
+        if (!OpenClipboard(owner)) { GlobalFree(buffer); throw std::runtime_error("Cannot open clipboard"); }
+        const bool copied = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, buffer);
+        CloseClipboard();
+        if (!copied) { GlobalFree(buffer); throw std::runtime_error("Cannot copy IP addresses"); }
+    } else if (command == ID_LIST_ALLOWPERM || command == ID_LIST_BLOCKPERM) {
+        AddPermanent(selection, command == ID_LIST_ALLOWPERM);
+        LoadLists(owner, false, true);
+    } else {
+        const bool allow = command == ID_LIST_ALLOWFOR15MIN || command == ID_LIST_ALLOWFORONEHOUR;
+        if (!allow && command != ID_LIST_BLOCKFOR15MIN && command != ID_LIST_BLOCKFORONEHOUR) return;
+        const bool hour = command == ID_LIST_ALLOWFORONEHOUR || command == ID_LIST_BLOCKFORONEHOUR;
+        AddTimedRanges(allow ? g_allowlist : g_blocklist, allow ? g_tempallow : g_tempblock,
+                       selection, time(nullptr) + (hour ? 3600 : 900), RefreshRuntimeRules);
+    }
+}
+
 static LiveOrigin *Origin(LPARAM value) {
     return static_cast<UINT_PTR>(value) > 2 ? reinterpret_cast<LiveOrigin*>(value) : nullptr;
 }
@@ -86,7 +106,7 @@ private:
     struct Pending {
         pbfilter::action packet;
         time_t time;
-        DWORD tick;
+        ULONGLONG tick;
     };
     typedef std::unique_ptr<void, decltype(&CloseHandle)> handle;
     static const LONG capacity = 128;
@@ -143,7 +163,7 @@ private:
     std::condition_variable ready;
     std::thread worker;
     bool closing = false, wakeWriter = false, backoff = false;
-    size_t queuedBytes = 0;
+    size_t queuedBytes = 0, queuedRows = 0;
     std::atomic<unsigned> lost{0};
 
 public:
@@ -200,7 +220,7 @@ public:
     void operator()(const pbfilter::action &action)
     {
         const time_t arrival = time(NULL);
-        const DWORD tick = GetTickCount();
+        const ULONGLONG tick = GetTickCount64();
         HANDLE events[] = {stopping.get(), filterStop, space.get()};
         const DWORD rc = WaitForMultipleObjects(3, events, FALSE, 0);
         if (rc != WAIT_OBJECT_0 + 2) {
@@ -235,7 +255,7 @@ public:
         }
     }
 
-    void Record(const pbfilter::action &action, time_t arrival, DWORD tick)
+    void Record(const pbfilter::action &action, time_t arrival, ULONGLONG tick)
 	{
 		TRACEV("[LogFilterAction] [operator()]  > Entering routine.");
 		unsigned int sourceip, destip;
@@ -308,12 +328,20 @@ public:
 					a.Blocked=action.type == pbfilter::action::blocked;
 
 					std::lock_guard<std::mutex> guard(gate);
-                    const auto bytes = sizeof(a) + a.Name.size();
-                    if (dbqueue.size() >= 16384 || queuedBytes + bytes > 32 * 1024 * 1024) {
+                    // Charge the batch being written until commit. Repeated
+                    // events often share the same immutable list of sources.
+                    size_t bytes = sizeof(a) + a.Name.capacity();
+                    if (a.trace && (dbqueue.empty() || dbqueue.back().trace != a.trace)) {
+                        bytes += sizeof(rules::Trace) + a.trace->hits.capacity() * sizeof(rules::Hit);
+                        for (const auto &hit : a.trace->hits)
+                            bytes += (hit.key.capacity() + hit.source.capacity() + hit.label.capacity()) * sizeof(wchar_t);
+                    }
+                    if (queuedRows >= 16384 || queuedBytes + bytes > 32 * 1024 * 1024) {
                         ++lost;
                     } else {
                         dbqueue.push_back(std::move(a));
                         queuedBytes += bytes;
+                        ++queuedRows;
                         if (!backoff && dbqueue.size() >= 256) {
                             wakeWriter = true;
                             ready.notify_one();
@@ -565,6 +593,7 @@ private:
             Options opt;
             bool finish;
             std::list<Action> batch;
+            size_t batchBytes = 0;
             {
                 std::lock_guard<std::mutex> guard(gate);
                 finish = closing;
@@ -572,12 +601,17 @@ private:
                 options.days = 0;
                 wakeWriter = false;
                 batch.splice(batch.end(), dbqueue);
-                queuedBytes = 0;
+                batchBytes = queuedBytes;
             }
             try {
                 if (!batch.empty()) {
                     WriteBatch(batch);
                     inserted += static_cast<unsigned>(batch.size());
+                    {
+                        std::lock_guard<std::mutex> guard(gate);
+                        queuedRows -= batch.size();
+                        queuedBytes -= batchBytes;
+                    }
                     batch.clear();
                 }
                 if (opt.days || (opt.budget && inserted >= opt.interval)) {
@@ -596,7 +630,6 @@ private:
                 backoff = false;
             } catch (...) {
                 std::lock_guard<std::mutex> guard(gate);
-                for (auto &a : batch) queuedBytes += sizeof(a) + a.Name.size();
                 dbqueue.splice(dbqueue.begin(), batch);
                 if (!backoff) PostMessage(hwnd, HistoryError, 0, 0);
                 backoff = true;
@@ -627,7 +660,7 @@ public:
         history::Clear(g_con.native_handle());
         std::lock_guard<std::mutex> guard(gate);
         dbqueue.clear();
-        queuedBytes = 0;
+        queuedRows = queuedBytes = 0;
         options.days = 0;
     }
 };
@@ -984,90 +1017,22 @@ static INT_PTR Log_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 			lvi.iItem=nmia->iItem;
 			ListView_GetItem(nmh->hwndFrom, &lvi);
 
-			UINT ret = CreateListViewPopUpMenu(hwnd, nmh, nmia, lvi);
-			if(ret != 0)
-			{
-				tstring sClipBoardData;
-				int nListItemsProcessedCounter = 0;
-                p2p::list permanent;
-
-				int nListViewItemPosition = ListView_GetNextItem(nmh->hwndFrom, -1, LVNI_SELECTED);
-				while(nListViewItemPosition != -1)
-				{
-					TCHAR name[256];
-                    LVITEM selected{};
-                    selected.mask = LVIF_PARAM;
-                    selected.iItem = nListViewItemPosition;
-                    if (!ListView_GetItem(nmh->hwndFrom, &selected) || !Origin(selected.lParam)) return TRUE;
-                    const auto allowip = Origin(selected.lParam)->remote;
-                    const auto text = rules::FormatIP(allowip);
-                    ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 1, name, 256);
-
-					wstring name_wchar=TSTRING_WCHAR(name);
-					p2p::range r(name_wchar, allowip, allowip);
-
-					++nListItemsProcessedCounter;
-
-					switch(ret) {
-						case ID_LIST_ALLOWFOR15MIN:
-							g_tempallow.insert(r);
-							g_allowlist.push_back(make_pair(time(NULL)+900, r));
-							break;
-						case ID_LIST_ALLOWFORONEHOUR:
-							g_tempallow.insert(r);
-							g_allowlist.push_back(make_pair(time(NULL)+3600, r));
-							break;
-						case ID_LIST_ALLOWPERM: permanent.insert(r); break;
-						case ID_LIST_BLOCKFOR15MIN:
-							g_tempblock.insert(r);
-							g_blocklist.push_back(make_pair(time(NULL)+900, r));
-							break;
-						case ID_LIST_BLOCKFORONEHOUR:
-							g_tempblock.insert(r);
-							g_blocklist.push_back(make_pair(time(NULL)+3600, r));
-							break;
-						case ID_LIST_BLOCKPERM: permanent.insert(r); break;
-						case ID_LIST_COPYIP:
-							if(OpenClipboard(hwnd)) {
-
-								tstring sTempClipboardData(text);
-								sTempClipboardData += _T("\r\n");
-
-								if(nListItemsProcessedCounter < (int)ListView_GetSelectedCount(nmh->hwndFrom))
-								{
-									sClipBoardData += sTempClipboardData;
-								}
-								else
-								{
-									sClipBoardData += sTempClipboardData;
-
-									size_t len = sClipBoardData.size()*sizeof(TCHAR);
-
-									HGLOBAL buf=GlobalAlloc(GMEM_MOVEABLE, len);
-
-									CopyMemory(GlobalLock(buf), sClipBoardData.c_str(), len);
-									GlobalUnlock(buf);
-
-									EmptyClipboard();
-
-									SetClipboardData(CF_UNICODETEXT, buf);
-								}
-
-								CloseClipboard();
-							}
-							break;
-					} // End Switch
-
-					// Obtain next selected item in list
-					nListViewItemPosition = ListView_GetNextItem(nmh->hwndFrom, nListViewItemPosition, LVNI_SELECTED);
-
-				} // End While
-                if (permanent.size()) AddPermanent(permanent, ret == ID_LIST_ALLOWPERM);
-			} // End If which checks if a menu item was selected
-
-			// Optimize refreshing of list (only do it once at the end)
-			if(ret != 0 && ret != ID_LIST_COPYIP)
-				LoadLists(hwnd);
+            // New events can arrive while the popup is open. Resolve the
+            // selected endpoints first so an unrelated new row is never acted on.
+            p2p::list selection;
+            for (int i = ListView_GetNextItem(nmh->hwndFrom, -1, LVNI_SELECTED); i >= 0;
+                    i = ListView_GetNextItem(nmh->hwndFrom, i, LVNI_SELECTED)) {
+                LVITEM selected{};
+                selected.mask = LVIF_PARAM;
+                selected.iItem = i;
+                if (!ListView_GetItem(nmh->hwndFrom, &selected) || !Origin(selected.lParam)) return TRUE;
+                const auto ip = Origin(selected.lParam)->remote;
+                wchar_t name[256]{};
+                ListView_GetItemText(nmh->hwndFrom, i, 1, name, 256);
+                selection.insert(p2p::range(name, ip, ip));
+            }
+            const UINT ret = CreateListViewPopUpMenu(hwnd, nmh, nmia, lvi);
+            if (ret) ApplyHistoryCommand(hwnd, ret, selection);
 		}
 	}
 	else
@@ -1208,13 +1173,6 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia, LVITEM
 	// Obtain current ip
 	// Native IPv6 and informational rows are not IPv4 exception targets.
     if (!Origin(lvi.lParam)) return 0;
-    for (int i = ListView_GetNextItem(nmh->hwndFrom, -1, LVNI_SELECTED); i >= 0;
-            i = ListView_GetNextItem(nmh->hwndFrom, i, LVNI_SELECTED)) {
-        LVITEM selected{};
-        selected.mask = LVIF_PARAM;
-        selected.iItem = i;
-        if (!ListView_GetItem(nmh->hwndFrom, &selected) || !Origin(selected.lParam)) return 0;
-    }
     int nListViewItemPosition = ListView_GetNextItem(nmh->hwndFrom, -1, LVNI_SELECTED);
 
 	if(nListViewItemPosition != -1)

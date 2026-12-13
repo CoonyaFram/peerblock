@@ -806,45 +806,15 @@ static INT_PTR List_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 
 					switch(ret)
 					{
-						case ID_CONTEXT_ALLOWFOR15MINUTES:
-						{
-							TRACEI("[listproc] [List_OnNotify]    + allow for 15 minutes");
-							g_tempallow.insert(l);
-
-							time_t t=time(NULL)+900;
-
-							for(p2p::list::const_iterator iter=l.begin(); iter!=l.end(); ++iter)
-								g_allowlist.push_back(make_pair(t, *iter));
-
-							LoadLists(hwnd);
-
-						} break; // End of case ID_CONTEXT_ALLOWFOR15MINUTES
-
-
-						case ID_CONTEXT_ALLOWFORONEHOUR:
-						{
-							TRACEI("[listproc] [List_OnNotify]    + allow for one hour");
-							g_tempallow.insert(l);
-
-							time_t t=time(NULL)+3600;
-
-							for(p2p::list::const_iterator iter=l.begin(); iter!=l.end(); ++iter)
-								g_allowlist.push_back(make_pair(t, *iter));
-
-							LoadLists(hwnd);
-
-						} break; // End of case ID_CONTEXT_ALLOWFORONEHOUR
-
-
-						case ID_CONTEXT_ALLOWPERMANENTLY:
-						{
-							TRACEI("[listproc] [List_OnNotify]    + allow permanently");
-							AddPermanent(l, true);
-                            LoadLists(hwnd);
-
-						} break; // End of case ID_CONTEXT_ALLOWPERMANENTLY
-
-
+                        case ID_CONTEXT_ALLOWFOR15MINUTES:
+                            ApplyHistoryCommand(hwnd, ID_LIST_ALLOWFOR15MIN, l);
+                            break;
+                        case ID_CONTEXT_ALLOWFORONEHOUR:
+                            ApplyHistoryCommand(hwnd, ID_LIST_ALLOWFORONEHOUR, l);
+                            break;
+                        case ID_CONTEXT_ALLOWPERMANENTLY:
+                            ApplyHistoryCommand(hwnd, ID_LIST_ALLOWPERM, l);
+                            break;
 						case ID_CONTEXT_REMOVE:
 						{
 							TRACEI("[listproc] [List_OnNotify]    + remove");

@@ -37,14 +37,6 @@ using namespace sqlite3x;
 #endif
 #define IDC_LIST 100
 
-static const UINT ID_LIST_ALLOWFOR15MIN=201;
-static const UINT ID_LIST_ALLOWFORONEHOUR=202;
-static const UINT ID_LIST_ALLOWPERM=203;
-static const UINT ID_LIST_BLOCKFOR15MIN=204;
-static const UINT ID_LIST_BLOCKFORONEHOUR=205;
-static const UINT ID_LIST_BLOCKPERM=206;
-static const UINT ID_LIST_COPYIP=207;
-
 static const int MAX_SIZE_IP = 32;
 
 struct HistoryRow {
@@ -640,89 +632,17 @@ static INT_PTR History_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh) {
 			set<unsigned int> ips;
 			GetLocalIps(ips, LOCALIP_ADAPTER);
 
-			UINT ret = CreateListViewPopUpMenu(hwnd, nmh, nmia);
-			if(ret != 0)
-			{
-				tstring sClipBoardData;
-				int nListItemsProcessedCounter = 0;
-                p2p::list permanent;
-
-				int nListViewItemPosition = ListView_GetNextItem(nmh->hwndFrom, -1, LVNI_SELECTED);
-				while(nListViewItemPosition != -1)
-				{
-					TCHAR name[256];
-                    const auto &row = RowAt(nListViewItemPosition);
-                    if (!row.id) return TRUE;
-                    const auto allowip = Remote(row, ips);
-                    const auto text = rules::FormatIP(allowip);
-                    ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 1, name, 256);
-
-					wstring name_wchar=TSTRING_WCHAR(name);
-					p2p::range r(name_wchar, allowip, allowip);
-
-					++nListItemsProcessedCounter;
-
-					// The appropriate action will be taken depending on which menu item was selected
-					switch(ret) {
-						case ID_LIST_ALLOWFOR15MIN:
-							g_tempallow.insert(r);
-							g_allowlist.push_back(make_pair(time(NULL)+900, r));
-							break;
-						case ID_LIST_ALLOWFORONEHOUR:
-							g_tempallow.insert(r);
-							g_allowlist.push_back(make_pair(time(NULL)+3600, r));
-							break;
-						case ID_LIST_ALLOWPERM: permanent.insert(r); break;
-						case ID_LIST_BLOCKFOR15MIN:
-							g_tempblock.insert(r);
-							g_blocklist.push_back(make_pair(time(NULL)+900, r));
-							break;
-						case ID_LIST_BLOCKFORONEHOUR:
-							g_tempblock.insert(r);
-							g_blocklist.push_back(make_pair(time(NULL)+3600, r));
-							break;
-						case ID_LIST_BLOCKPERM: permanent.insert(r); break;
-						case ID_LIST_COPYIP:
-							if(OpenClipboard(hwnd)) {
-
-								tstring sTempClipboardData(text);
-								sTempClipboardData += _T("\r\n");
-
-								if(nListItemsProcessedCounter < (int)ListView_GetSelectedCount(nmh->hwndFrom))
-								{
-									sClipBoardData += sTempClipboardData;
-								}
-								else
-								{
-									sClipBoardData += sTempClipboardData;
-
-									size_t len = sClipBoardData.size()*sizeof(TCHAR);
-
-									HGLOBAL buf=GlobalAlloc(GMEM_MOVEABLE, len);
-
-									CopyMemory(GlobalLock(buf), sClipBoardData.c_str(), len);
-									GlobalUnlock(buf);
-
-									EmptyClipboard();
-
-									SetClipboardData(CF_UNICODETEXT, buf);
-								}
-
-								CloseClipboard();
-							}
-							break;
-					} // End Switch
-
-					// Obtain next selected item in list
-					nListViewItemPosition = ListView_GetNextItem(nmh->hwndFrom, nListViewItemPosition, LVNI_SELECTED);
-
-				} // End While
-                if (permanent.size()) AddPermanent(permanent, ret == ID_LIST_ALLOWPERM);
-			} // End If which checks if a menu item was selected
-
-			// Optimize refreshing of list (only do it once at the end)
-			if(ret != 0 && ret != ID_LIST_COPYIP)
-				LoadLists(hwnd);
+            const UINT ret = CreateListViewPopUpMenu(hwnd, nmh, nmia);
+            if (!ret) return TRUE;
+            p2p::list selection;
+            for (int i = ListView_GetNextItem(nmh->hwndFrom, -1, LVNI_SELECTED); i >= 0;
+                    i = ListView_GetNextItem(nmh->hwndFrom, i, LVNI_SELECTED)) {
+                const auto &row = RowAt(i);
+                if (!row.id) return TRUE;
+                const auto ip = Remote(row, ips);
+                selection.insert(p2p::range(row.name, ip, ip));
+            }
+            ApplyHistoryCommand(hwnd, ret, selection);
 		}
 	}
 

@@ -49,11 +49,11 @@ void Shutdown();
 
 extern TabData g_tabs[];
 extern boost::shared_ptr<pbfilter> g_filter;
-extern DWORD g_blinkstart;
+extern ULONGLONG g_blinkstart;
 extern HWND g_main;
 
 extern bool g_trayactive;
 extern NOTIFYICONDATA g_nid;
 extern mutex g_lastblocklock;
-extern DWORD g_lastblocktime;
+extern ULONGLONG g_lastblocktime;
 extern mutex g_lastupdatelock;

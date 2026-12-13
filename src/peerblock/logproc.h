@@ -24,7 +24,7 @@
 
 #include <list>
 #include <utility>
-#include <p2p/range.hpp>
+#include <p2p/list.hpp>
 #include <windows.h>
 #include "threaded_sqlite3x.hpp"
 
@@ -46,9 +46,15 @@ INT_PTR CALLBACK Log_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 typedef std::list<std::pair<time_t,p2p::range> > allowlist_t;
 
-extern allowlist_t g_allowlist;
-extern allowlist_t g_blocklist;
+static const UINT ID_LIST_ALLOWFOR15MIN=201;
+static const UINT ID_LIST_ALLOWFORONEHOUR=202;
+static const UINT ID_LIST_ALLOWPERM=203;
+static const UINT ID_LIST_BLOCKFOR15MIN=204;
+static const UINT ID_LIST_BLOCKFORONEHOUR=205;
+static const UINT ID_LIST_BLOCKPERM=206;
+static const UINT ID_LIST_COPYIP=207;
 
+void ApplyHistoryCommand(HWND owner, UINT command, const p2p::list &selection);
 extern threaded_sqlite3_connection g_con;
 void RefreshTimedRules();
 void ScheduleHistoryCleanup();
