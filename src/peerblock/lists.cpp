@@ -36,8 +36,10 @@ extern TraceLog g_tlog;
 
 p2p::list g_tempallow, g_tempblock;
 
-void SaveList(const std::wstring &file, const p2p::list &rows, p2p::list::file_type format) {
+void SaveList(const std::wstring &file, const p2p::list &rows, p2p::list::file_type format, const FileVersion *expected) {
     SafeOutput staged(file);
+    if (expected && !(FileVersion::Read(file) == *expected))
+        throw std::runtime_error("The file changed on disk. Reopen it before saving.");
     {
         std::ofstream out;
         out.exceptions(std::ios::badbit | std::ios::failbit);
@@ -59,13 +61,14 @@ void AddPermanent(const p2p::list &entries, bool allow) {
     const auto file = path::base_dir()/relative;
     const auto dir = path::base_dir()/L"lists";
     if (!path::exists(dir)) path::create_directory(dir);
+    const auto original = FileVersion::Read(file.file_str());
     p2p::list list;
     LoadList(file, list);
     std::set<std::pair<unsigned, unsigned>> seen;
     for (const auto &r : list) seen.emplace(r.start.ipl, r.end.ipl);
     for (const auto &r : entries)
         if (seen.emplace(r.start.ipl, r.end.ipl).second) list.insert(r);
-    SaveList(file.file_str(), list, p2p::list::file_p2b);
+    SaveList(file.file_str(), list, p2p::list::file_p2b, &original);
     auto &sources = g_config.StaticLists;
     if (std::none_of(sources.begin(), sources.end(), [&](const StaticList &s) { return s.File == relative; })) {
         StaticList source;

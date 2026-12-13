@@ -32,7 +32,8 @@ void LoadLists(HWND parent, bool requireSuccess = false, bool readLocal = false)
 bool RuntimeRefreshNeeded();
 void RefreshRuntimeRules();
 bool LoadList(path file, p2p::list &list);
-void SaveList(const std::wstring &file, const p2p::list &rows, p2p::list::file_type format);
+struct FileVersion;
+void SaveList(const std::wstring &file, const p2p::list &rows, p2p::list::file_type format, const FileVersion *expected = nullptr);
 void AddPermanent(const p2p::list &entries, bool allow);
 void ReplaceRuleExceptions(HWND owner, exception_file::Rows rows, bool saveToDisk);
 void ShowExceptionList(HWND owner, const std::vector<const List*> &lists);

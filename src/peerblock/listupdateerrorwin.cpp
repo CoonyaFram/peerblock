@@ -191,10 +191,6 @@ static void ListUpdateErrorWin_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT c
 
 		case IDC_IBLRENEW: {
             tstring strUrl(_T("https://www.iblocklist.com/peerblock_renew?src=pbw"));
-            if (!g_config.IblUsername.empty()) {
-                // append username, so that iblocklist.com can prepopulate this field
-                strUrl += (tformat(_T("&username=%1%")) % g_config.IblUsername).str();
-            }
             ShellExecute(NULL, NULL, strUrl.c_str(), NULL, NULL, SW_SHOW);
 		} break;
 

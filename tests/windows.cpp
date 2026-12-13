@@ -130,6 +130,11 @@ void Run() {
         p2p::list updater;
         updater.insert(p2p::range(L"test",Base+3,Base+3));
         filter.setUpdateAddresses(updater);
+        filter.addUpdateAddress(Base+3);
+        filter.addUpdateAddress(Base+2);
+        filter.addUpdateAddress(Base+8);
+        Require(!neutral.connectFrom(Base+8), "Updater permit leaked into inbound filtering");
+        Require(!external.connectFrom(Base+1), "Updater permit bypassed independent firewall");
         Require(server.connectFrom(Base+1) && !neutral.connectFrom(Base+8), "Scoped updater exception failed");
         filter.setUpdateAddresses({});
         Require(!server.connectFrom(Base+1), "Expired updater exception still permits");

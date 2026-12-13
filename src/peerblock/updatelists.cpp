@@ -140,37 +140,23 @@ private:
 	/// </summary>
 	//
 	static void preconnect_func(void *clientp, sockaddr *addr, int addrlen) {
+        if (addrlen < sizeof(sockaddr_in) || addr->sa_family != AF_INET || !g_filter) return;
+        const auto ip = ntohl(reinterpret_cast<sockaddr_in*>(addr)->sin_addr.s_addr);
+        auto &targets = *static_cast<std::set<unsigned>*>(clientp);
+        auto added = targets.insert(ip);
+        if (!added.second) return;
+        try { g_filter->addUpdateAddress(ip); }
+        catch (...) { targets.erase(added.first); throw; }
+    }
+    static tstring QueryValue(const tstring &value) {
+        const auto encoded = TSTRING_UTF8(value);
+        std::unique_ptr<char, decltype(&curl_free)> escaped(
+            curl_easy_escape(nullptr, encoded.c_str(), static_cast<int>(encoded.size())), &curl_free);
+        if (!escaped) throw std::bad_alloc();
+        const std::string ascii(escaped.get());
+        return tstring(ascii.begin(), ascii.end());
+    }
 
-		TRACEV("[UpdateThread] [preconnect_func]  > Entering routine.");
-
-		if(addrlen >= sizeof(sockaddr_in) && addr->sa_family == AF_INET) {
-			unsigned int ip = htonl(((sockaddr_in*)addr)->sin_addr.s_addr);
-
-			set<unsigned int> &allowed = *(set<unsigned int>*)clientp;
-
-			set<unsigned int>::iterator iter = allowed.lower_bound(ip);
-			if(iter == allowed.end() || *iter != ip) {
-				allowed.insert(iter, ip);
-
-				if(g_filter) {
-					p2p::list allow;
-
-					for(iter = allowed.begin(); iter != allowed.end(); ++iter) {
-						allow.insert(p2p::range(L"Auto-allow for updating", *iter, *iter));
-					}
-
-					allow.optimize(true);
-
-					if(g_filter) {
-						g_filter->setUpdateAddresses(allow);
-					}
-				}
-			}
-		}
-
-		TRACEV("[UpdateThread] [preconnect_func]  < Leaving routine.");
-
-	} // End of preconnect_func()
     static curl_socket_t OpenUpdateSocket(void *context, curlsocktype purpose, curl_sockaddr *address) {
         if (purpose != CURLSOCKTYPE_IPCXN) return CURL_SOCKET_BAD;
         try {
@@ -615,16 +601,16 @@ public:
                             url.find(_T("username=")) == tstring::npos && url.find(_T("id=")) == tstring::npos &&
                             url.find(_T("pin=")) == tstring::npos) {
                             url += url.find(_T('?')) == tstring::npos ? _T("?") : _T("&");
-                            url += _T("username=") + subscriber + _T("&pin=") + pin;
+                            url += _T("username=") + QueryValue(subscriber) + _T("&pin=") + QueryValue(pin);
                         }
 
                         if (provider)
                         {
                             if (string::npos != url.find(_T("?")))
                             {
-                                url += _T("&uid=") + providerId;
+                                url += _T("&uid=") + QueryValue(providerId);
                             } else {
-                                url += _T("?uid=") + providerId;
+                                url += _T("?uid=") + QueryValue(providerId);
                             }
 
                             if (!fileExists || fileSize == 0)

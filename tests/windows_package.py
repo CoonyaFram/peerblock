@@ -711,6 +711,80 @@ def live_traffic(exe):
             close_filter(proc, main)
 
 
+def live_update(exe):
+    """Use the GUI and a local HTTP origin, including a rejected valid response."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+
+    first = b"127.77.0.3\n"
+    second = b"".join(f"127.77.0.{n}\n".encode() for n in range(20, 40))
+    requests = []
+
+    class Origin(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            requests.append(self.path)
+            body = second if len(requests) == 1 else first
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    def wait_for(proc, condition):
+        end = time.monotonic() + 20
+        while proc.poll() is None and time.monotonic() < end:
+            if condition():
+                return
+            time.sleep(.1)
+        windows = {n:dialog_text(h)[:180] for n,h in process_windows(proc.pid).items()}
+        raise AssertionError(f"Feed update timed out. Requests {requests}, windows {windows}")
+
+    with package_directory("update") as root, ThreadingHTTPServer(("127.0.0.1", 0), Origin) as server:
+        key = "20a38fd0-7f92-47ba-a5e4-630005edf040"
+        url = f"http://127.0.0.1:{server.server_port}/example"
+        (root/"lists").mkdir()
+        path = root/"lists"/(key+".list")
+        path.write_bytes(first)
+        conf = root/"peerblock.conf"
+        conf.write_text(f"""<PeerBlock>
+        <Settings><LastVersionRun>65535</LastVersionRun><RecentBlockWarntime>0</RecentBlockWarntime><AllowLocal>no</AllowLocal></Settings>
+        <Updates><UpdateAtStartup>no</UpdateAtStartup><UpdateInterval>0</UpdateInterval><UpdateCountdown>0</UpdateCountdown>
+        <UpdateLists>yes</UpdateLists><UpdatePeerBlock>no</UpdatePeerBlock></Updates>
+        <Lists><List><Key>{key}</Key><Type>block</Type><Direction>2</Direction><CacheByKey>yes</CacheByKey>
+        <Description>Local test</Description><Url>{url}?token=sample</Url></List></Lists></PeerBlock>""")
+        app = root/"peerblock.exe"
+        shutil.copy2(exe, app)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for cycle in range(2):
+                with running(app, "--filter") as proc:
+                    main = wait_filter(proc)
+                    update = next(h for h, _, _, cid in controls(main) if cid == 1003)
+                    if not cycle:
+                        assert not connects("127.77.0.1", "127.77.0.3")
+                        assert user.PostMessageW(update, 0x00F5, 0, 0)
+                        wait_for(proc, lambda: path.read_bytes() == second and
+                            connects("127.77.0.1", "127.77.0.3"))
+                        assert path.with_suffix(".list.previous").read_bytes() == first
+                    else:
+                        assert user.PostMessageW(update, 0x00F5, 0, 0)
+                        prompt = wait_dialog(proc, url, "20")
+                        assert "token=" not in dialog_text(prompt)
+                        command(prompt, 7)  # No
+                        wait_for(proc, lambda: ET.parse(conf).findtext("./Lists/List/FailedUpdate") == "yes")
+                    assert path.read_bytes() == second
+                    assert not connects("127.77.0.1", "127.77.0.20")
+                    assert b"token=sample" not in conf.read_bytes()
+                    close_filter(proc, main)
+            assert requests == ["/example?token=sample"]*2, requests
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def startup(exe, state):
     config = b"<PeerBlock><Settings><LastVersionRun>65535</LastVersionRun></Settings><Logging><LogSize>173</LogSize></Logging></PeerBlock>"
     key = "f60b92cf-f566-4ff8-a5b7-1d60cfc087c5"
@@ -808,6 +882,8 @@ if __name__ == "__main__":
             print("PASS offline viewer, overlap, local/cached lists, directions, session changes, locked and legacy history, unchanged files")
             exception_list_test(exe)
             print("PASS managed exception list editing, scoped ranges, explicit save, restarts, deleted entries and stale writers")
+            live_update(exe)
+            print("PASS GUI download, protection change, restart, guarded shrink and retained cache")
             live_traffic(exe)
             check_driver_absent()
             print("PASS live IPv4 TCP and UDP, both GUI toggles, exceptions, provenance, restart and crash cleanup")

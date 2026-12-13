@@ -444,6 +444,34 @@ void NativeWfp::setports(std::set<USHORT> local, std::set<USHORT> remote) {
     impl->localPorts.swap(local);
     impl->remotePorts.swap(remote);
 }
+void NativeWfp::addUpdateAddress(unsigned ip) {
+    std::lock_guard<std::mutex> guard(impl->transactions);
+    const rules::Segment segment{{ip,ip},rules::Outbound};
+    auto &addresses = impl->updateAddresses;
+    auto at = std::lower_bound(addresses.begin(), addresses.end(), segment);
+    if (at != addresses.end() && *at == segment) return;
+    const auto pos = at-addresses.begin();
+    auto &installed = impl->updater;
+    const auto grow = [](auto &v, size_t extra) {
+        if (v.size() + extra > v.capacity()) v.reserve(2 * (v.size() + extra));
+    };
+    // Reserve storage before committing. Existing handles stay in their sorted
+    // positions relative to the plan, including when a download is redirected.
+    grow(addresses, 1);
+    if (impl->hasInstalledPolicy()) {
+        grow(installed.plan, 1);
+        grow(installed.handles, 3);
+        Ids ids;
+        Transaction tx(impl->engine);
+        for (const auto &layer : Layers)
+            if (layer.direction == segment.direction)
+                AddAddress(impl->engine, layer, segment.ip, impl->appId, ids);
+        tx.commit();
+        installed.plan.insert(installed.plan.begin()+pos, segment);
+        installed.handles.insert(installed.handles.begin()+3*pos, ids.begin(), ids.end());
+    }
+    addresses.insert(addresses.begin()+pos, segment);
+}
 void NativeWfp::setUpdateAddresses(const p2p::list &list) {
     rules::Plan ranges;
     for (const auto &r : list) ranges.push_back({{r.start.ipl, r.end.ipl}, rules::Outbound});

@@ -31,6 +31,7 @@
 #include "stdafx.h"
 #include "resource.h"
 #include "safe_output.h"
+#include "zipfile.h"
 #include <boost/algorithm/string/predicate.hpp>
 using namespace std;
 
@@ -86,6 +87,7 @@ static bool CanEdit(const path &file) {
     format = boost::iends_with(name, L".p2b") ? p2p::list::file_p2b : p2p::list::file_p2p;
     opened = FileVersion::Read(name);
     if (!opened.exists || !opened.bytes) return true;
+    if (opened.bytes > feeds::MaxBytes) return false;
     std::ifstream input(name.c_str(), std::ios::binary);
     char magic[8]{};
     input.read(magic, sizeof(magic));
@@ -356,9 +358,7 @@ static void List_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
             const auto *sl = dynamic_cast<StaticList*>(reinterpret_cast<List*>(GetWindowLongPtr(hwnd, DWLP_USER)));
             if (!sl) return;
             path p=sl->File.has_root()?sl->File:(path::base_dir()/sl->File);
-            if (!(FileVersion::Read(p.file_str()) == opened))
-                throw runtime_error("The file changed on disk. Reopen it before saving.");
-            SaveList(p.file_str(), l, format);
+            SaveList(p.file_str(), l, format, &opened);
 			EndDialog(hwnd, IDOK);
 
 		} break; // End of case IDC_OK
