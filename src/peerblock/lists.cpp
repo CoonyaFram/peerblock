@@ -194,6 +194,11 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited, R
         if (step < inputs.size()) {
             Input &input = inputs[step++];
             auto &source = input.source;
+            if (!source.enabled && !g_viewer) {
+                source.deferred = true;
+                next->AddSource(source);
+                return true;
+            }
             WIN32_FILE_ATTRIBUTE_DATA attr{};
             const auto old = oldSources.find(source.key);
             const bool exists = GetFileAttributesExW(input.file.c_str(), GetFileExInfoStandard, &attr) != FALSE;
@@ -362,6 +367,18 @@ void RefreshRuntimeRules() {
     // Only replace volatile inputs. A missing or invalid unrelated file must
     // never prevent a timed permit from expiring.
     ReloadLists(nullptr, true, nullptr, Reload::Runtime);
+}
+
+// Called only by the browser worker, on a private copy of the active index.
+bool LoadDisabledRows(rules::Index &view, unsigned source) {
+    const auto &meta = view.sources.at(source);
+    if (meta.enabled || !meta.deferred) return true;
+    p2p::list rows;
+    try { feeds::Read(meta.file, rows); }
+    catch (const std::bad_alloc &) { throw; }
+    catch (const std::exception &) { return false; }
+    for (const auto &r : rows) view.Add(source, {r.start.ipl, r.end.ipl}, r.name);
+    return true;
 }
 
 std::shared_ptr<const rules::Index> ActiveRules() {

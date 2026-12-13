@@ -92,6 +92,7 @@ struct Result {
     std::vector<unsigned> rows;
     std::array<std::vector<unsigned>, 2> contributors;
     bool identity = false, byIP = false;
+    size_t unavailable = 0;
     unsigned ip = 0;
 };
 struct Browser {
@@ -135,6 +136,8 @@ struct Browser {
     }
     void Work() {
         unsigned last = 0;
+        std::shared_ptr<const Index> owner, expanded;
+        size_t unavailable = 0;
         while (!closing) {
             Query q;
             {
@@ -146,6 +149,28 @@ struct Browser {
             last = q.version;
             try {
                 Result result;
+                // Disabled data never enters the WFP policy. Load once per active
+                // generation and release it when this window closes.
+                if (q.index && (q.state == 0 || q.state == 4)) {
+                    if (owner != q.index) {
+                        std::shared_ptr<Index> view;
+                        size_t failed = 0;
+                        for (unsigned id=0; id<q.index->sources.size(); ++id) {
+                            const auto &source = q.index->sources[id];
+                            if (source.enabled || !source.deferred ||
+                                (!sourceKey.empty() && source.key != sourceKey)) continue;
+                            if (closing) return;
+                            if (!view) view = std::make_shared<Index>(*q.index);
+                            if (!LoadDisabledRows(*view, id)) ++failed;
+                        }
+                        if (view) view->SortForLookup();
+                        expanded = std::move(view);
+                        owner = q.index;
+                        unavailable = failed;
+                    }
+                    if (expanded) q.index = expanded;
+                    result.unavailable = unavailable;
+                }
                 result.query = q;
                 result.byIP = ParseIP(q.text, result.ip);
                 result.identity = q.text.empty() && !q.dir && !q.state && sourceKey.empty();
@@ -207,7 +232,10 @@ struct Browser {
         ListView_SetItemState(list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
         ListView_SetItemCountEx(list, static_cast<int>(count), 0);
         InvalidateRect(list, nullptr, FALSE);
-        SetDlgItemTextW(hwnd, IDC_RULE_COUNT, ui::Format(L"%1% entries", {std::to_wstring(count)}).c_str());
+        const auto text = (!event && shown.unavailable) ?
+            ui::Format(L"%1% entries, %2% disabled lists unavailable", {std::to_wstring(count), std::to_wstring(shown.unavailable)}) :
+            ui::Format(L"%1% entries", {std::to_wstring(count)});
+        SetDlgItemTextW(hwnd, IDC_RULE_COUNT, text.c_str());
     }
     const Entry &At(size_t row) const {
         return shown.query.index->entries[shown.identity ? row : shown.rows[row]];

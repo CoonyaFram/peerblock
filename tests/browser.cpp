@@ -13,6 +13,10 @@ static std::vector<Exception> saved;
 static DWORD uiThread;
 bool IsViewerMode() { return false; }
 std::shared_ptr<const Index> ActiveRules() { return index; }
+bool LoadDisabledRows(Index &view, unsigned id) {
+    view.Add(id, {0xe0000020,0xe0000021}, L"Dormant");
+    return true;
+}
 void SaveRuleException(HWND, const Exception &ex, bool remove) {
     if (!remove) saved.push_back(ex);
 }
@@ -68,6 +72,8 @@ int wmain(int argc, wchar_t **argv) {
     index->Add(a,{ip-7,ip+8},L"Network");
     index->Add(b,{ip,ip},L"Named host");
     for (unsigned i=0; i<250000; ++i) index->Add(b,{i*4,i*4+2},L"Background");
+    auto disabled = index->AddSource({L"off",L"Unused",Kind::Block,Both,false});
+    index->sources[disabled].deferred = true;
     index->Build();
     Trace event = index->Explain(ip, Inbound);
     CHECK(event.hits.size() == 2);
@@ -81,7 +87,8 @@ int wmain(int argc, wchar_t **argv) {
         WaitRows(h,2);
         CHECK(Cell(h,1,1) == L"Named host");
         SetDlgItemTextW(h,IDC_RULE_SEARCH,L"");
-        WaitRows(h,250002);
+        WaitRows(h,250003);
+        CHECK(index->entries.size() == 250002);
         SetDlgItemTextW(h,IDC_RULE_SEARCH,L"scanner");
         WaitRows(h,1);
         CHECK(Cell(h,0,4) == (japanese ? L"受信" : L"Inbound"));

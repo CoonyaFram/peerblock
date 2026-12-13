@@ -120,10 +120,10 @@ struct PortProfile
 struct PortSet
 {
 	// allow common protocols for destination
-	bool AllowHttp;		// 80, 443
-	bool AllowFtp;		// 21
-	bool AllowSmtp;		// 25
-	bool AllowPop3;		// 110
+	bool AllowHttp = false;		// 80, 443
+	bool AllowFtp = false;		// 21
+	bool AllowSmtp = false;		// 25
+	bool AllowPop3 = false;		// 110
 
 	std::set<USHORT> DestinationPorts;
 	std::set<USHORT> SourcePorts;

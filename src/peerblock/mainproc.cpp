@@ -38,6 +38,8 @@ static const UINT TRAY_ID=1;
 static const UINT TIMER_BLINKTRAY=1;
 static const UINT TIMER_PROCESSDB=2;
 static const UINT TIMER_WFP_HEALTH=4;
+static ULONGLONG httpDeadline = 0;
+static bool httpRetryWarning = false;
 static const UINT TIMER_TEMPALLOWHTTP=3; // used to "Allow HTTP for X Minutes"
 
 bool g_trayactive;
@@ -206,6 +208,13 @@ void SetBlockHttp(bool _block, unsigned int _time)
     ports.Merge();
     g_filter->setports(ports.SourcePorts, ports.DestinationPorts);
     g_config.PortSet = std::move(ports);
+    httpDeadline = !_block && _time ? GetTickCount64() + 60000ULL * _time : 0;
+    httpRetryWarning = false;
+    g_config.TempAllowingHttpShort = httpDeadline && _time < 30;
+    g_config.TempAllowingHttpLong = httpDeadline && _time >= 30;
+    if (httpDeadline) SetTimer(g_main, TIMER_TEMPALLOWHTTP, _time * 60000u, nullptr);
+    else KillTimer(g_main, TIMER_TEMPALLOWHTTP);
+
 
 	// set icon to match our new state
 	if (g_config.Block)
@@ -220,33 +229,7 @@ void SetBlockHttp(bool _block, unsigned int _time)
 	SendDialogIconRefreshMessage();
 
 	// temp-allow related stuff
-	if (_time > 0)
-	{
-		tstring strBuf = boost::str(tformat(_T("[mainproc] [SetBlockHttp]    setting temp-http timer to [%1%] minutes")) % _time );
-		TRACEBUFI(strBuf);
-		SetTimer(g_main, TIMER_TEMPALLOWHTTP, _time * 60 * 1000, NULL); // _time minutes
-		if (_time < 30)
-		{
-			g_config.TempAllowingHttpShort = true;
-			g_config.TempAllowingHttpLong = false;
-		}
-		else
-		{
-			g_config.TempAllowingHttpLong = true;
-			g_config.TempAllowingHttpShort = false;
-		}
 
-	}
-
-	if (_time <= 0 || _block)
-	{
-		TRACEI("[mainproc] [SetBlockHttp]    cancelling temp-http timer");
-		KillTimer(g_main, TIMER_TEMPALLOWHTTP);
-		g_config.TempAllowingHttpShort = false;
-		g_config.TempAllowingHttpLong = false;
-	}
-
-	// cleanup
 	SendMessage(g_tabs[0].Tab, WM_LOG_HOOK, 0, 0);
 	SendMessage(g_tabs[3].Tab, WM_PORTSETTINGSCHANGE, 0, 0);
 	TRACEV("[mainproc] [SetBlockHttp]  < Leaving routine.");
@@ -743,11 +726,19 @@ static void Main_OnTimer(HWND hwnd, UINT id)
 		}
 	}
 	else if(id==TIMER_PROCESSDB) ScheduleHistoryCleanup();
-	else if(id==TIMER_TEMPALLOWHTTP)
-	{
-		TRACEI("[mainproc] [Main_OnTimer]    temp-allow-http timer expired, resetting http-blocking");
-		SetBlockHttp(!g_config.PortSet.IsHttpBlocked());
-	}
+    // Stale WM_TIMER messages must never toggle a later decision. The
+    // regular health timer also retries an expired exception after a failure.
+    else if ((id == TIMER_TEMPALLOWHTTP || id == TIMER_WFP_HEALTH) &&
+             httpDeadline && GetTickCount64() >= httpDeadline) {
+        try { SetBlockHttp(true); }
+        catch (const std::exception &ex) {
+            SetTimer(hwnd, TIMER_TEMPALLOWHTTP, 15000, nullptr);
+            if (!httpRetryWarning) {
+                httpRetryWarning = true;
+                ExceptionBox(hwnd, ex, __FILE__, __LINE__);
+            }
+        }
+    }
 }
 
 
@@ -950,7 +941,10 @@ INT_PTR CALLBACK Main_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 			HANDLE_MSG(hwnd, WM_SIZE, Main_OnSize);
 			HANDLE_MSG(hwnd, WM_TIMER, Main_OnTimer);
             case WM_POWERBROADCAST:
-                if (wParam == PBT_APMRESUMEAUTOMATIC && mainInitialized) RefreshTimedRules();
+                if (wParam == PBT_APMRESUMEAUTOMATIC && mainInitialized) {
+                    RefreshTimedRules();
+                    PostMessage(hwnd, WM_TIMER, TIMER_WFP_HEALTH, 0);
+                }
                 return TRUE;
             case ui::LanguageChanged: {
                 HWND tabs = GetDlgItem(hwnd, IDC_TABS);

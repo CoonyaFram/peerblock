@@ -639,7 +639,9 @@ def live_traffic(exe):
         (root / "peerblock.conf").write_text(f"""<PeerBlock>
             <Settings><LastVersionRun>65535</LastVersionRun><AllowLocal>no</AllowLocal><RecentBlockWarntime>0</RecentBlockWarntime></Settings>
             <Updates><UpdateAtStartup>no</UpdateAtStartup><UpdateLists>no</UpdateLists><UpdatePeerBlock>no</UpdatePeerBlock></Updates>
-            <Logging><LogAllowed>no</LogAllowed><LogBlocked>yes</LogBlocked></Logging>
+            <Logging><LogAllowed>no</LogAllowed><LogBlocked>yes</LogBlocked>
+            <Cleanup Interval="0">Delete</Cleanup><MaxHistorySize>9999000000</MaxHistorySize></Logging>
+            <PortSet><AllowHttp>no</AllowHttp></PortSet>
             <Lists><List><Key>{out}</Key><File>out.netset</File><Description>Outgoing feed</Description><Direction>2</Direction></List>
             <List><Key>{incoming}</Key><File>in.netset</File><Description>Incoming feed</Description><Direction>1</Direction></List>
             <List><File>overlap.ipset</File><Description>Overlap feed</Description><Direction>1</Direction></List></Lists></PeerBlock>""")
@@ -654,7 +656,21 @@ def live_traffic(exe):
             assert tcp(3,15) and tcp(1,8), "Reverse connections or their replies were blocked"
             assert tcp(1,4) and tcp(9,15) and not tcp(10,15), "Global/source exceptions or overlapping feeds failed"
             button = next(h for h, _, _, cid in controls(main) if cid == 1105)
+            def web_status():
+                return next(title for _, _, title, cid in controls(main) if cid == 1101)
+            blocked_web = web_status()
+            message(main, 0x0111, 40029)  # Temporarily allow remote TCP 80 and 443
+            allowed_web = web_status()
+            assert blocked_web and blocked_web != allowed_web
+            message(main, 0x0113, 3)  # A queued timer for an earlier deadline
+            assert web_status() == allowed_web, "Stale timer ended a new permit"
             message(button, 0x00F5)  # BM_CLICK on the Log tab
+            saved = ET.parse(root / "peerblock.conf")
+            assert saved.findtext("./PortSet/AllowHttp") == "no", "A temporary permit became permanent"
+            assert int(saved.find("./Logging/Cleanup").get("Interval")) >= 1
+            assert saved.findtext("./Logging/MaxHistorySize") == "9999000000"
+            message(main, 0x0111, 40029)
+            assert web_status() == blocked_web, "Cancel failed after settings save"
             assert tcp(1,3) and tcp(8,15), "Main window Disable left filters behind"
             assert udp_delivered(1,3) and udp_delivered(8,15), "Main window Disable did not release UDP"
             message(button, 0x00F5)
@@ -674,6 +690,7 @@ def live_traffic(exe):
             message(main, 0x0111, 40003)
             close_filter(proc, main)
         with closing(sqlite3.connect(root / "history.db")) as db:
+            assert not db.execute("select 1 from t_history where remoteip is null limit 1").fetchone()
             names = dict(db.execute("select n.name,count(*) from t_history h join t_names n on n.id=h.nameid "
                                     "where h.action=1 and h.originid is not null group by n.name"))
             assert all(any(feed in name for name in names) for feed in ("Outgoing feed","Incoming feed","Overlap feed")), names

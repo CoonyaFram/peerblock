@@ -28,6 +28,7 @@ struct Source {
     std::wstring file;
     std::uint64_t modified = 0, bytes = 0;
     size_t rowCount = 0;
+    bool deferred = false;
 };
 struct Entry {
     Span range;
@@ -76,6 +77,7 @@ public:
     void Add(unsigned source, Span range, const std::wstring &name);
     void Reuse(const Index &previous, const std::vector<int> &remap);
     void Build();
+    void SortForLookup();
     std::vector<unsigned> Containing(unsigned ip) const;
     std::vector<unsigned> Contributors(unsigned ip, unsigned direction) const;
     Trace Explain(unsigned ip, unsigned direction) const;

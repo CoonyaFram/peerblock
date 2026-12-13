@@ -121,6 +121,21 @@ struct Change {
     std::int8_t delta;
 };
 
+void Index::SortForLookup() {
+    const auto order = [](const Entry &a, const Entry &b) {
+        if (Before(a.range, b.range)) return true;
+        if (Before(b.range, a.range)) return false;
+        return a.source < b.source || (a.source == b.source && a.label < b.label);
+    };
+    if (!std::is_sorted(entries.begin(), entries.end(), order)) std::sort(entries.begin(), entries.end(), order);
+    entries.erase(std::unique(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
+        return a.range.first == b.range.first && a.range.last == b.range.last && a.source == b.source && a.label == b.label;
+    }), entries.end());
+    names.clear();
+    names.rehash(0);
+    if (!entries.empty()) BuildTree(0, entries.size());
+}
+
 void Index::Build() {
     exclusions.clear();
     exclusions.resize(sources.size());
@@ -135,18 +150,7 @@ void Index::Build() {
                 if (ex.direction & (1u << d)) exclusions[it->second][d].push_back(ex.range);
     }
     for (auto &source : exclusions) for (auto &spans : source) Union(spans);
-    const auto order = [](const Entry &a, const Entry &b) {
-        if (Before(a.range, b.range)) return true;
-        if (Before(b.range, a.range)) return false;
-        return a.source < b.source || (a.source == b.source && a.label < b.label);
-    };
-    if (!std::is_sorted(entries.begin(), entries.end(), order)) std::sort(entries.begin(), entries.end(), order);
-    entries.erase(std::unique(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
-        return a.range.first == b.range.first && a.range.last == b.range.last && a.source == b.source && a.label == b.label;
-    }), entries.end());
-    names.clear();
-    names.rehash(0);
-    if (!entries.empty()) BuildTree(0, entries.size());
+    SortForLookup();
     vector<Change> changes;
     auto add = [&](std::uint64_t first, unsigned last, Kind kind, unsigned direction) {
         if (first > last) return;
