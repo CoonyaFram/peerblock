@@ -39,8 +39,14 @@ static void SettingsProc_OnSize(HWND hwnd, UINT state, int cx, int cy)
 }
 
 INT_PTR CALLBACK SettingsFirst_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		switch(msg) {
+            case ui::LanguageChanged:
+                ui::SetChoices(GetDlgItem(hwnd, IDC_LOGALLOWED), {LoadString(IDS_LOGNONE), LoadString(IDS_LOGALLOWED),
+                    LoadString(IDS_LOGBLOCKED), LoadString(IDS_LOGBOTH)});
+                ui::SetChoices(GetDlgItem(hwnd, IDC_CLEANUP), {LoadString(IDS_DONOTHING), LoadString(IDS_REMOVE), LoadString(IDS_ARCHIVEREMOVE)});
+                return TRUE;
 			case WM_COMMAND:
 				switch(LOWORD(wParam)) {
 					case IDC_LOGSIZE:
@@ -98,9 +104,23 @@ INT_PTR CALLBACK SettingsFirst_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 							g_config.ArchivePath=GetDlgItemText(hwnd, IDC_ARCHIVETO);
 						break;
 					case IDC_CLEANUPTIME:
-						g_config.CleanupInterval=(unsigned short)GetDlgItemInt(hwnd, IDC_CLEANUPTIME, NULL, FALSE);
-						break;
-					case IDC_BROWSE: {
+                    case IDC_MAXHISTORYSIZE: {
+                        if (HIWORD(wParam) != EN_KILLFOCUS) break;
+                        const auto id = LOWORD(wParam);
+                        const bool days = id == IDC_CLEANUPTIME;
+                        const auto input = GetDlgItemText(hwnd, id);
+                        BOOL ok = FALSE;
+                        auto value = GetDlgItemInt(hwnd, id, &ok, FALSE);
+                        if (input.find_first_not_of(L"0123456789") != tstring::npos) ok = FALSE;
+                        if (!ok || value > 9999 || (days && !value)) {
+                            MessageBeep(MB_ICONWARNING);
+                            SetDlgItemInt(hwnd, id, days ? g_config.CleanupInterval :
+                                static_cast<UINT>(g_config.MaxHistorySize / 1000000LL), FALSE);
+                        } else if (days) g_config.CleanupInterval = static_cast<unsigned short>(value);
+                        else g_config.MaxHistorySize = value * 1000000LL;
+                        break;
+                    }
+                    case IDC_BROWSE: {
 						BROWSEINFO bi={0};
 						bi.hwndOwner=hwnd;
 						bi.ulFlags=BIF_USENEWUI;
@@ -118,9 +138,6 @@ INT_PTR CALLBACK SettingsFirst_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 							ILFree(id);
 						}
 					} break;
-					case IDC_MAXHISTORYSIZE:
-						g_config.MaxHistorySize=((unsigned short)GetDlgItemInt(hwnd, IDC_MAXHISTORYSIZE, NULL, FALSE)) * 1000000;
-						break;
 					case IDC_SAVE:
 						TRACEI("[settingsproc] [SettingsFirst_DlgProc]    saving configuration, at user request");
 						g_config.Save();
@@ -138,7 +155,7 @@ INT_PTR CALLBACK SettingsFirst_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 				SendDlgItemMessage(hwnd, IDC_LOGSIZESPIN, UDM_SETBUDDY, (WPARAM)GetDlgItem(hwnd, IDC_LOGSIZE), 0);
 				SendDlgItemMessage(hwnd, IDC_LOGSIZESPIN, UDM_SETRANGE, 0, (LPARAM)MAKELONG(9999, 1));
 
-				SendDlgItemMessage(hwnd, IDC_CLEANUPTIME, EM_SETLIMITTEXT, 2, 0);
+				SendDlgItemMessage(hwnd, IDC_CLEANUPTIME, EM_SETLIMITTEXT, 4, 0);
 				SendDlgItemMessage(hwnd, IDC_CLEANUPTIMESPIN, UDM_SETBUDDY, (WPARAM)GetDlgItem(hwnd, IDC_CLEANUPTIME), 0);
 				SendDlgItemMessage(hwnd, IDC_CLEANUPTIMESPIN, UDM_SETRANGE, 0, (LPARAM)MAKELONG(9999, 1));
 
@@ -267,8 +284,12 @@ INT_PTR CALLBACK SettingsFirst_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
 }
 
 INT_PTR CALLBACK SettingsSecond_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		switch(msg) {
+            case ui::LanguageChanged:
+                ui::SetChoices(GetDlgItem(hwnd, IDC_NOTIFYON), {LoadString(IDS_HTTPBLOCKS), LoadString(IDS_ALLBLOCKS)});
+                return TRUE;
 			case WM_COMMAND:
 				switch(LOWORD(wParam)) {
 					case IDC_STARTWITHWINDOWS: {

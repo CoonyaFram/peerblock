@@ -24,6 +24,7 @@
 #include "updatelists.h"
 #include "exceptionfilter.h"
 #include "versioninfo.h"
+#include "viewer.h"
 
 using namespace std;
 
@@ -52,13 +53,17 @@ static bool CheckOS() {
 	if(!GetVersionEx((OSVERSIONINFO *)&osv)) return false;
 
 	SYSTEM_INFO si;
-	GetSystemInfo(&si);
+	GetNativeSystemInfo(&si);
 
 	//TODO: save version info
 
 	tstring strOsName;
 
-	if ( osv.dwMajorVersion == 6 && osv.dwMinorVersion == 3 && osv.wProductType == VER_NT_WORKSTATION )
+	if (osv.dwMajorVersion == 10 && osv.wProductType == VER_NT_WORKSTATION)
+        strOsName = osv.dwBuildNumber >= 22000 ? _T("Windows 11") : _T("Windows 10");
+    else if (osv.dwMajorVersion == 10)
+        strOsName = _T("Windows Server");
+    else if ( osv.dwMajorVersion == 6 && osv.dwMinorVersion == 3 && osv.wProductType == VER_NT_WORKSTATION )
 		strOsName = _T("Windows 8.1");
 	else if ( osv.dwMajorVersion == 6 && osv.dwMinorVersion == 2 && osv.wProductType == VER_NT_WORKSTATION )
 		strOsName = _T("Windows 8");
@@ -111,6 +116,25 @@ static bool CheckOS() {
 
 
 
+static int StartElevatedFilter(int show) {
+    std::wstring exe(32768, L'\0');
+    DWORD length = GetModuleFileNameW(nullptr, &exe[0], static_cast<DWORD>(exe.size()));
+    if (!length || length >= exe.size()) return ERROR_BAD_PATHNAME;
+    exe.resize(length);
+    SHELLEXECUTEINFOW launch{};
+    launch.cbSize = sizeof(launch);
+    launch.fMask = SEE_MASK_NOASYNC;
+    launch.lpVerb = L"runas";
+    launch.lpFile = exe.c_str();
+    launch.lpParameters = L"--filter";
+    launch.nShow = show;
+    if (ShellExecuteExW(&launch)) return 0;
+    DWORD error = GetLastError();
+    MessageBoxW(nullptr, ui::Text(L"Filtering did not start. Open PeerBlock with --view to browse without administrator access."),
+                ui::Text(L"PeerBlock - Filtering inactive"), MB_OK | MB_ICONINFORMATION);
+    return static_cast<int>(error);
+}
+
 //================================================================================================
 //
 //  _tWinMain()
@@ -125,22 +149,31 @@ static bool CheckOS() {
 //
 int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE, LPTSTR, int nCmdShow)
 {
+	int exitCode = 0;
 	hPeerBlockInstance = hInstance;
+    ui::InitializeLanguage();
+
+    int argc = 0;
+    LPWSTR *args = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!args) return static_cast<int>(GetLastError());
+    bool view = false;
+    for (int i = 1; i < argc; ++i) {
+        if (!_wcsicmp(args[i], L"--view")) view = true;
+    }
+    LocalFree(args);
+    if (view) return RunViewer(hInstance);
+    if (!IsUserAnAdmin()) return StartElevatedFilter(nCmdShow);
 
 	// If PeerBlock is already running, bring it to the forefront and exit this new instance.
-	HANDLE pbmutex = OpenMutex(MUTEX_ALL_ACCESS, FALSE, g_pbmutex_name);
-	if (pbmutex)
-	{
-		UINT msg = RegisterWindowMessage(_T("PeerBlockSetVisible"));
-		if (msg) {
-            SendNotifyMessage(HWND_BROADCAST, msg, 0, TRUE);
-        }
-		CloseHandle(pbmutex);
-		return 0;
-	}
-	else
-        CreateMutex(NULL, FALSE, g_pbmutex_name);
-
+    using MutexHandle = std::unique_ptr<void, decltype(&CloseHandle)>;
+    MutexHandle pbmutex(CreateMutex(NULL, FALSE, g_pbmutex_name), &CloseHandle);
+    DWORD mutexStatus = GetLastError();
+    if (!pbmutex) return static_cast<int>(mutexStatus);
+    if (mutexStatus == ERROR_ALREADY_EXISTS) {
+        UINT msg = RegisterWindowMessage(_T("PeerBlockSetVisible"));
+        if (msg) SendNotifyMessage(HWND_BROADCAST, msg, 0, TRUE);
+        return 0;
+    }
 
 	path pathLog = path::base_dir()/L"peerblock.log";	// TODO: This should be a config-string!
 	g_tlog.SetLogfile(pathLog.c_str());
@@ -151,8 +184,6 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE, LPTSTR, int nCmdShow)
 	swprintf_s(buf, _countof(buf), L"%S", PB_BLDSTR);
 	TRACEBUFC(buf);
 
-	g_tlog.ProcessMessages();
-	TRACES("Flushed tracelog");
 
 	if(!CheckOS())
 	{
@@ -160,30 +191,17 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE, LPTSTR, int nCmdShow)
 		return -1;
 	}
 
-	// PeerBlock requires Admin Mode in order to load the pbfilter.sys driver
-	if(!IsUserAnAdmin())
-	{
-		TRACEE("ERROR:  User not running as Admin!");
-		MessageBox(NULL, IDS_NEEDADMINTEXT, IDS_NEEDADMIN, MB_ICONERROR|MB_OK);
-		return -1;
-	}
-	TRACES("User running as Admin");
-
 	// If PeerGuardian2 is already running, warn the user and then exit.
-	HANDLE pgmutex = OpenMutex(MUTEX_ALL_ACCESS, FALSE, g_pgmutex_name);
-	if (pgmutex)
-	{
-		TRACEW("PeerGuardian already running!  Warning user and exiting.");
-		MessageBox(NULL, IDS_PGALREADYRUNNINGTEXT, IDS_PGALREADYRUNNING, MB_ICONWARNING|MB_OK);
-		CloseHandle(pgmutex);
-		return 0;
-	}
-	else
-        CreateMutex(NULL, FALSE, g_pgmutex_name);
+    MutexHandle pgmutex(CreateMutex(NULL, FALSE, g_pgmutex_name), &CloseHandle);
+    mutexStatus = GetLastError();
+    if (!pgmutex) return static_cast<int>(mutexStatus);
+    if (mutexStatus == ERROR_ALREADY_EXISTS) {
+        MessageBox(NULL, IDS_PGALREADYRUNNINGTEXT, IDS_PGALREADYRUNNING, MB_ICONWARNING|MB_OK);
+        return 0;
+    }
 
-	TRACES("Created program mutex");
-
-	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    const HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (FAILED(com)) return static_cast<int>(com);
 
 	{
 		INITCOMMONCONTROLSEX icx={0};
@@ -197,62 +215,59 @@ int WINAPI _tWinMain(HINSTANCE hInstance, HINSTANCE, LPTSTR, int nCmdShow)
 	RegisterColorPicker(hInstance);
 	TRACES("Registered color picker");
 
-	{
-		WSADATA data;
-		WSAStartup(WINSOCK_VERSION, &data);
-	}
-	TRACES("Initialized winsock");
-
-	SetUnhandledExceptionFilter( PeerblockExceptionFilter );
-	BOOL bRet = PreventSetUnhandledExceptionFilter();
-	if (bRet)
-	{
-		TRACES("Successfully PreventSetUnhandledExceptionFilter()");
-	}
-	else
-	{
-		TRACEW("Could NOT PreventSetUnhandledExceptionFilter()");
-	}
+    WSADATA data;
+    int winsock = WSAStartup(WINSOCK_VERSION, &data);
+    if (winsock) {
+        CoUninitialize();
+        return winsock;
+    }
+    InstallCrashHandler();
 
 	try
 	{
 		// Spawn a new thread to handle the UI Dialog; this thread becomes the main workhorse of the program
 		TRACEI("Creating main UI window");
-		HWND hwnd=CreateDialog(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_MAIN), NULL, Main_DlgProc);
-		TRACES("Created main UI window");
-
-		// Save copy of peerblock.conf as "last known good" peerblock.conf.bak
-		g_config.Save(_T("peerblock.conf.bak"));
-
-		// Set main window caption to version-string from versioninfo.h
-		TCHAR * chBuf;
-		chBuf = (TCHAR *)malloc(256 * sizeof(*chBuf));
-		swprintf_s(chBuf, 256, L"%S", PB_BLDSTR);
-		SetWindowText(hwnd, chBuf);
-		free(chBuf);
-
-		TRACES("Starting message-loop");
-		MSG msg;
-		while(GetMessage(&msg, NULL, 0, 0)>0)
-		{
-			TranslateMessage(&msg);
-			DispatchMessage(&msg);
-		}
+        int initError = ERROR_GEN_FAILURE;
+        HWND hwnd = CreateDialogParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_MAIN), NULL,
+                                      Main_DlgProc, reinterpret_cast<LPARAM>(&initError));
+        if (!hwnd) {
+            DWORD error = GetLastError();
+            exitCode = error ? static_cast<int>(error) : initError;
+        } else if (initError) {
+            exitCode = initError;
+            DestroyWindow(hwnd);
+        } else {
+            g_config.Save(_T("peerblock.conf.bak"));
+            TCHAR caption[256];
+            swprintf_s(caption, _countof(caption), L"%S", PB_BLDSTR);
+            SetWindowText(hwnd, caption);
+            MSG msg = {};
+            BOOL result;
+            while ((result = GetMessage(&msg, NULL, 0, 0)) > 0) {
+                TranslateMessage(&msg);
+                DispatchMessage(&msg);
+            }
+            exitCode = result < 0 ? static_cast<int>(GetLastError()) : static_cast<int>(msg.wParam);
+        }
 		TRACES("Message loop ended, shutting down PeerBlock");
 	}
 	catch(exception &ex)
 	{
+		exitCode = 1;
 		UncaughtExceptionBox(NULL, ex, __FILE__, __LINE__);
 	}
 	catch(...)
 	{
+		exitCode = 1;
 		UncaughtExceptionBox(NULL, __FILE__, __LINE__);
 	}
 
 
 	Shutdown();
+	WSACleanup();
+	CoUninitialize();
 
 	TRACES("PeerBlock is now exiting, due to user request.  Have a nice day!");
-	return 0;
+	return exitCode;
 
 } // End of _tWinMain()

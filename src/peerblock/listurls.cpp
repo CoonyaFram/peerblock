@@ -105,9 +105,7 @@ LISTFLAGS ListUrls::CheckUrl(wstring _url, LISTNAME _num, HWND _listman)
 {
 	TRACEI("[ListUrls] [CheckUrl]  > Entering routine.");
 
-	tstring strBuf = boost::str(tformat(_T("[ListUrls] [CheckUrl]    checking url: [%1%]")) % _url.c_str() );
-	TRACEBUFI(strBuf);
-
+	tstring strBuf;
 	if (_num == LISTNAME_COUNT)
 		_num = FindListNum(_url);
 

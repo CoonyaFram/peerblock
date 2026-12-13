@@ -178,13 +178,13 @@ void PerformPrevRelUpdates(HWND _hwnd)
 					if (newList.Url.compare(list->Url) == 0)
 					{
 						tstring strBuf = boost::str(tformat(_T("[mainproc] [PerformPrevRelUpdates]    - found no better list url than [%1%]"))
-							% list->Url.c_str() );
+							% list->DisplayUrl().c_str() );
 						TRACEBUFW(strBuf);
 					}
 					else
 					{
 						tstring strBuf = boost::str(tformat(_T("[mainproc] [PerformPrevRelUpdates]    - migrated list from [%1%] to [%2%]"))
-							% list->Url.c_str() % newList.Url.c_str() );
+							% list->DisplayUrl().c_str() % newList.DisplayUrl().c_str() );
 						TRACEBUFW(strBuf);
 					}
 				}
@@ -195,7 +195,7 @@ void PerformPrevRelUpdates(HWND _hwnd)
 				else
 				{
 					tstring strBuf = boost::str(tformat(_T("[mainproc] [PerformPrevRelUpdates]    - found unknown list url [%1%], copying over as-is"))
-						% list->Url.c_str() );
+						% list->DisplayUrl().c_str() );
 					TRACEBUFW(strBuf);
 					DynamicList newList = *list;
 					tempList.push_back(newList);

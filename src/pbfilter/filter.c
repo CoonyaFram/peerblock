@@ -119,24 +119,24 @@ static PF_FORWARD_ACTION filter_cb(unsigned char *header, unsigned char *packet,
 		KeAcquireSpinLock(&g_internal->rangeslock, &irq);
 
 		//TODO: test allowed ranges.
-		if(g_internal->allowedcount) {
-			range = inranges(g_internal->allowedranges, g_internal->allowedcount, src);
-			if(!range) range = inranges(g_internal->allowedranges, g_internal->allowedcount, dest);
+		if(g_internal->policy.allowed.count) {
+			range = inranges(g_internal->policy.allowed.ranges, g_internal->policy.allowed.count, src);
+			if(!range) range = inranges(g_internal->policy.allowed.ranges, g_internal->policy.allowed.count, dest);
 
 			if(range) {
 				pbn.label = range->label;
-				pbn.labelsid = g_internal->allowedlabelsid;
+				pbn.labelsid = g_internal->policy.allowed.labelsid;
 				pbn.action = 1;
 			}
 		}
 
-		if(!range && g_internal->blockedcount) {
-			range=inranges(g_internal->blockedranges, g_internal->blockedcount, src);
-			if(!range) range=inranges(g_internal->blockedranges, g_internal->blockedcount, dest);
+		if(!range && g_internal->policy.blocked.count) {
+			range=inranges(g_internal->policy.blocked.ranges, g_internal->policy.blocked.count, src);
+			if(!range) range=inranges(g_internal->policy.blocked.ranges, g_internal->policy.blocked.count, dest);
 
 			if(range) {
 				pbn.label = range->label;
-				pbn.labelsid = g_internal->blockedlabelsid;
+				pbn.labelsid = g_internal->policy.blocked.labelsid;
 				pbn.action = 0;
 			}
 		}
@@ -169,7 +169,8 @@ static PF_FORWARD_ACTION filter_cb(unsigned char *header, unsigned char *packet,
 
 static NTSTATUS drv_create(PDEVICE_OBJECT device, PIRP irp)
 {
-	DbgPrint("pbfilter:  > Entering drv_create()\n");
+	if (IoGetCurrentIrpStackLocation(irp)->MajorFunction == IRP_MJ_CREATE)
+		OpenNotificationQueue(&((PBINTERNAL *)device->DeviceExtension)->queue);
 	irp->IoStatus.Status=STATUS_SUCCESS;
 	irp->IoStatus.Information=0;
 
@@ -185,6 +186,8 @@ static NTSTATUS drv_cleanup(PDEVICE_OBJECT device, PIRP irp)
 	setfilter(NULL);
 	SetRanges(NULL, 0);
 	SetRanges(NULL, 1);
+	SetSourcePorts(NULL, 0);
+	SetDestinationPorts(NULL, 0);
 
 	DestroyNotificationQueue(&g_internal->queue);
 
@@ -236,10 +239,10 @@ static NTSTATUS drv_control(PDEVICE_OBJECT device, PIRP irp)
 		ranges = irp->AssociatedIrp.SystemBuffer;
 		inputlen = irpstack->Parameters.DeviceIoControl.InputBufferLength;
 
-		if(inputlen >= offsetof(PBRANGES, ranges[0]) && inputlen >= offsetof(PBRANGES, ranges[ranges->count]))
+		if(inputlen >= offsetof(PBRANGES, ranges[0]) && ranges->count <= (inputlen - offsetof(PBRANGES, ranges)) / sizeof(PBIPRANGE))
 		{
 			DbgPrint("pbfilter:    calling SetRanges()\n");
-			SetRanges(ranges, ranges->block);
+			irp->IoStatus.Status = SetRanges(ranges, ranges->block);
 		}
 		else
 		{
@@ -262,7 +265,7 @@ static NTSTATUS drv_control(PDEVICE_OBJECT device, PIRP irp)
 		ports = irp->AssociatedIrp.SystemBuffer;
 		count = irpstack->Parameters.DeviceIoControl.InputBufferLength;
 
-		SetDestinationPorts(ports, (USHORT) (count / sizeof(USHORT)));
+		irp->IoStatus.Status = count % sizeof(USHORT) ? STATUS_INVALID_PARAMETER : SetDestinationPorts(ports, count / sizeof(USHORT));
 		DbgPrint("pbfilter:    < IOCTL_PEERBLOCK_SETDESTINATIONPORTS\n");
 
 	}
@@ -277,7 +280,7 @@ static NTSTATUS drv_control(PDEVICE_OBJECT device, PIRP irp)
 		ports = irp->AssociatedIrp.SystemBuffer;
 		count = irpstack->Parameters.DeviceIoControl.InputBufferLength;
 
-		SetSourcePorts(ports, (USHORT) (count / sizeof(USHORT)));
+		irp->IoStatus.Status = count % sizeof(USHORT) ? STATUS_INVALID_PARAMETER : SetSourcePorts(ports, count / sizeof(USHORT));
 		DbgPrint("pbfilter:    < IOCTL_PEERBLOCK_SETSOURCEPORTS\n");
 
 	}
@@ -343,15 +346,11 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT driver, PUNICODE_STRING registrypath)
 
 		DbgPrint("pbfilter:    ... initializing lock and queue\n");
 		KeInitializeSpinLock(&g_internal->rangeslock);
-		KeInitializeSpinLock(&g_internal->destinationportslock);
-		KeInitializeSpinLock(&g_internal->sourceportslock);
 		InitNotificationQueue(&g_internal->queue);
 
 		DbgPrint("pbfilter:    ... resetting counters\n");
-		g_internal->blockedcount = 0;
-		g_internal->allowedcount = 0;
-		g_internal->destinationportcount = 0;
-		g_internal->sourceportcount = 0;
+		g_internal->policy.blocked.count = 0;
+		g_internal->policy.allowed.count = 0;
 
 		DbgPrint("pbfilter:    internal data initted\n");
 	}

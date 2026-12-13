@@ -71,6 +71,7 @@ static BOOL About_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam) {
 }
 
 INT_PTR CALLBACK About_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		switch(msg) {
 			HANDLE_MSG(hwnd, WM_CLOSE, About_OnClose);

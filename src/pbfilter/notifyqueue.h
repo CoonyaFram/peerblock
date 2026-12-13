@@ -25,17 +25,21 @@
 
 #include <ntddk.h>
 
+#define PB_NOTIFICATION_CAPACITY 64
 typedef struct _irp_queue {
-	KSPIN_LOCK lock;
-	LIST_ENTRY irp_list;
-	LIST_ENTRY notification_list;
-	NPAGED_LOOKASIDE_LIST lookaside;
-	unsigned int queued;
+    KSPIN_LOCK lock;
+    LIST_ENTRY readers;
+    PBNOTIFICATION notifications[PB_NOTIFICATION_CAPACITY];
+    ULONG head, count;
+    ULONGLONG blockedEnqueued;
+    BOOLEAN open;
 } NOTIFICATION_QUEUE;
 
 void InitNotificationQueue(NOTIFICATION_QUEUE *queue);
+void OpenNotificationQueue(NOTIFICATION_QUEUE *queue);
 void DestroyNotificationQueue(NOTIFICATION_QUEUE *queue);
-
+PIRP Notification_Queue(NOTIFICATION_QUEUE *queue, const PBNOTIFICATION *notification);
+void Notification_Finish(PIRP reader);
 void Notification_Send(NOTIFICATION_QUEUE *queue, const PBNOTIFICATION *notification);
 NTSTATUS Notification_Recieve(NOTIFICATION_QUEUE *queue, PIRP irp);
 

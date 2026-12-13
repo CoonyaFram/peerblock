@@ -22,6 +22,10 @@
 
 #pragma once
 
+#if _WIN32_WINNT >= 0x0A00
+#include "native_wfp.h"
+using pbfilter = NativeWfp;
+#else
 #include "wfp.hpp"
 #include "pbfilter_base.h"
 
@@ -36,3 +40,5 @@ private:
 
 	wfp_session m_session;
 };
+
+#endif

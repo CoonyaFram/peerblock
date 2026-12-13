@@ -33,6 +33,7 @@
 #endif
 
 #include "win32_error.h"
+#include "wfp_rules.h"
 
 class wfp_session {
 public:
@@ -44,7 +45,7 @@ public:
 	}
 
 	void open(const FWPM_SESSION0 &session) {
-		if(m_session) throw std::exception("session already open", 0);
+		if(m_session) throw std::logic_error("session already open");
 
 		DWORD err = FwpmEngineOpen0(0, RPC_C_AUTHN_WINNT, 0, &session, &m_session);
 		if (err == 1753)
@@ -60,50 +61,16 @@ public:
 		}
 	}
 
-	void add(const FWPM_CALLOUT0 &callout) {
-		DWORD err = FwpmCalloutAdd0(m_session, &callout, 0, 0);
-		if (err != ERROR_SUCCESS && err != FWP_E_ALREADY_EXISTS) throw win32_error("FwpmCalloutAdd0", err);
-	}
-
-	void add(const FWPM_SUBLAYER0 &sublayer) {
-		DWORD err = FwpmSubLayerAdd0(m_session, &sublayer, 0);
-		if(err != ERROR_SUCCESS) throw win32_error("FwpmSubLayerAdd0", err);
-	}
-
-	void add(const FWPM_FILTER0 &filter) {
-		DWORD err = FwpmFilterAdd0(m_session, &filter, 0, 0);
-		if(err != ERROR_SUCCESS) throw win32_error("FwpmFilterAdd0", err);
-	}
-
-	void remove_callout(const GUID &guid) {
-		DWORD err = FwpmCalloutDeleteByKey0(m_session, &guid);
-		if(err != ERROR_SUCCESS) throw win32_error("FwpmCalloutDeleteByKey0", err);
-	}
-
-	void remove_sublayer(const GUID &guid) {
-		DWORD err = FwpmSubLayerDeleteByKey0(m_session, &guid);
-		if(err != ERROR_SUCCESS) throw win32_error("FwpmSubLayerDeleteByKey0", err);
-	}
-
-	void remove_filter(const GUID &guid) {
-		DWORD err = FwpmFilterDeleteByKey0(m_session, &guid);
-		if(err != ERROR_SUCCESS) throw win32_error("FwpmFilterDeleteByKey0", err);
-	}
-
-	void begin() {
-		DWORD err = FwpmTransactionBegin0(m_session, 0);
-		if(err != ERROR_SUCCESS) throw win32_error("FwpmTransactionBegin0", err);
-	}
-
-	void rollback() {
-		DWORD err = FwpmTransactionAbort0(m_session);
-		if(err != ERROR_SUCCESS) throw win32_error("FwpmTransactionAbort0", err);
-	}
-
-	void commit() {
-		DWORD err = FwpmTransactionCommit0(m_session);
-		if(err != ERROR_SUCCESS) throw win32_error("FwpmTransactionCommit0", err);
-	}
+    void installRules() {
+        DWORD error = FwpmTransactionBegin0(m_session, 0);
+        if (error) throw win32_error("FwpmTransactionBegin0", error);
+        error = AddPeerBlockRules(m_session);
+        if (!error) error = FwpmTransactionCommit0(m_session);
+        if (error) {
+            FwpmTransactionAbort0(m_session);
+            throw win32_error("Install PeerBlock WFP rules", error);
+        }
+    }
 
 private:
 	HANDLE m_session;

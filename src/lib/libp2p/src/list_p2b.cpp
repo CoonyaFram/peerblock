@@ -68,11 +68,12 @@ void list::_load_p2b(istream &stream) {
                 throw p2p_error(ss.str().c_str());
             }
 
-			range r;
+			if (size() >= max_file_ranges || name.size() > 65536) throw p2p_error("P2B list limit exceeded");
+            range r;
 
 			r.name.reserve(name.length());
 			if(version==1) { // P2B v1 is expected to be ISO-8859-1 encoded.
-				copy(name.begin(), name.end(), back_inserter(r.name));
+				for (unsigned char ch : name) r.name.push_back(ch);
 			}
 			else if(version==2) utf8_wchar(name, r.name);
 
@@ -98,12 +99,13 @@ void list::_load_p2b(istream &stream) {
             throw p2p_error(ss.str().c_str());
         }
 		namecount=ntohl(namecount);
+        if (namecount > max_file_ranges) throw p2p_error("Too many P2B names");
 
-		boost::scoped_array<wstring> names(new wstring[namecount]);
+		vector<wstring> names;
 
 		for(unsigned int i=0; i<namecount; i++) {
 			string name;
-			if(!getline(stream, name, '\0')) {
+			if(!getline(stream, name, '\0') || stream.eof()) {
                 std::stringstream ss;
                 ss << "invalid p2b stream (name expected for name "<< i << " of " << namecount << 
                     ") while parsing V3 stream for loading";
@@ -113,7 +115,10 @@ void list::_load_p2b(istream &stream) {
                 throw p2p_error(ss.str().c_str());
             }
 
-			utf8_wchar(name, names[i]);
+			if (name.size() > 65536) throw p2p_error("Oversized P2B name");
+            names.emplace_back();
+			utf8_wchar(name, names.back());
+			boost::trim(names.back());
 		}
 
 		unsigned int rangecount;
@@ -126,6 +131,8 @@ void list::_load_p2b(istream &stream) {
             throw p2p_error(ss.str().c_str());
         }
 		rangecount=ntohl(rangecount);
+        if (rangecount > max_file_ranges) throw p2p_error("Too many P2B entries");
+        size_t remainingLabelUnits = 64u * 1024 * 1024;
 
 		unsigned int name, start, end;
 
@@ -148,11 +155,14 @@ void list::_load_p2b(istream &stream) {
 			start=ntohl(start);
 			end=ntohl(end);
 
-			range r(names[name], min(start,end), max(start,end));
-			boost::trim(r.name);
+			if (name >= names.size()) throw p2p_error("unknown P2B label index");
+			if (names[name].size() > remainingLabelUnits) throw p2p_error("Expanded P2B names exceed list size limit");
+            remainingLabelUnits -= names[name].size();
+            range r(names[name], min(start,end), max(start,end));
 
 			this->insert(r);
 		}
+        if (stream.peek() != std::char_traits<char>::eof()) throw p2p_error("Unexpected trailing P2B data");
 	}
 	else {
         std::stringstream ss;
@@ -180,7 +190,7 @@ void list::_load_p2b(istream &stream) {
 void list::_save_p2b(ostream &stream) const {
 	stream.write("\xFF\xFF\xFF\xFFP2B\x03", 8);
 
-	stdext::hash_map<wstring,unsigned int> names;
+	std::unordered_map<wstring,unsigned int> names;
 	unsigned int i=0;
 
 	{

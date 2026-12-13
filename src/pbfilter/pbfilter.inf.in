@@ -1,0 +1,38 @@
+[Version]
+Signature="$Windows NT$"
+Class=WFPCALLOUTS
+ClassGuid={57465043-616C-6C6F-7574-5F636C617373}
+Provider=%Provider%
+DriverVer=@DriverVer@
+CatalogFile=pbfilter.cat
+PnpLockdown=1
+
+[DefaultInstall.NTamd64]
+CopyFiles=DriverFiles
+
+[DefaultInstall.NTamd64.Services]
+AddService=PeerBlockFilter11,,FilterService
+
+[FilterService]
+DisplayName=%ServiceName%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\pbfilter.sys
+
+[DestinationDirs]
+DriverFiles=13
+
+[DriverFiles]
+pbfilter.sys
+
+[SourceDisksFiles]
+pbfilter.sys=1
+
+[SourceDisksNames]
+1=%DiskName%,,,
+
+[Strings]
+Provider="CoonyaFram"
+ServiceName="PeerBlock Windows 11 WFP Filter"
+DiskName="PeerBlock x64 driver"

@@ -168,6 +168,7 @@ static BOOL HistoryFind_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam) {
 }
 
 INT_PTR CALLBACK HistoryFind_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		switch(msg) {
 			HANDLE_MSG(hwnd, WM_COMMAND, HistoryFind_OnCommand);

@@ -28,7 +28,7 @@
 namespace p2p {
 class p2p_error : public std::runtime_error {
 public:
-	p2p_error(const char *msg) : runtime_error(msg) {}
+	explicit p2p_error(const std::string &msg) : runtime_error(msg) {}
 };
 }
 

@@ -46,6 +46,16 @@ void sqlite3_connection::open(const wchar_t *db) {
 		throw database_error("unable to open database");
 }
 
+void sqlite3_connection::open_readonly(const std::string &filename) {
+    if (db) throw database_error("database is already open");
+    if (sqlite3_open_v2(filename.c_str(), &db, SQLITE_OPEN_READONLY, NULL) != SQLITE_OK) {
+        database_error error(sqlite3_errmsg(db));
+        sqlite3_close(db);
+        db = NULL;
+        throw error;
+    }
+}
+
 void sqlite3_connection::close() {
 	if(this->db) {
 		if(sqlite3_close(this->db)!=SQLITE_OK)

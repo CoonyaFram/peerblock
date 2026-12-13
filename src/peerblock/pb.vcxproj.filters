@@ -15,6 +15,10 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="ui_language.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="exception_file.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="exception_editor.cpp"><Filter>Source Files</Filter></ClCompile>
+    <ClCompile Include="viewer.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="aboutproc.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -87,6 +91,7 @@
     <ClCompile Include="pb.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="native_wfp.cpp"><Filter>Source Files</Filter></ClCompile>
     <ClCompile Include="pbfilter_base.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -209,6 +214,7 @@
     <ClInclude Include="pathx.hpp">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="native_wfp.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="pbfilter_base.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -227,6 +233,9 @@
     <ClInclude Include="prevrel.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="ui_language.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="exception_file.h"><Filter>Header Files</Filter></ClInclude>
+    <ClInclude Include="viewer.h"><Filter>Header Files</Filter></ClInclude>
     <ClInclude Include="resource.h">
       <Filter>Header Files</Filter>
     </ClInclude>

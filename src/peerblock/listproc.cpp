@@ -30,6 +30,9 @@
 
 #include "stdafx.h"
 #include "resource.h"
+#include "safe_output.h"
+#include "zipfile.h"
+#include <boost/algorithm/string/predicate.hpp>
 using namespace std;
 
 #define IDC_SUBCTRL 200
@@ -73,6 +76,37 @@ static HWND g_subctrl=NULL;
 static int g_item, g_subitem;
 static bool g_cansub=false;
 static vector<ListRow> g_rows;
+static bool editable;
+static FileVersion opened;
+static p2p::list::file_type format;
+
+// Only rewrite native P2B or plain PeerGuardian rows. Keep external formats,
+// comments and compressed containers intact for export from List Manager.
+static bool CanEdit(const path &file) {
+    const auto name = file.file_str();
+    format = boost::iends_with(name, L".p2b") ? p2p::list::file_p2b : p2p::list::file_p2p;
+    opened = FileVersion::Read(name);
+    if (!opened.exists || !opened.bytes) return true;
+    if (opened.bytes > feeds::MaxBytes) return false;
+    std::ifstream input(name.c_str(), std::ios::binary);
+    char magic[8]{};
+    input.read(magic, sizeof(magic));
+    if (input.gcount() == sizeof(magic) && !memcmp(magic, "\xff\xff\xff\xffP2B", 7)) {
+        format = p2p::list::file_p2b;
+        return true;
+    }
+    if (!boost::iends_with(name, L".p2p")) return false;
+    input.clear();
+    input.seekg(0);
+    string line;
+    while (getline(input, line)) {
+        if (line.empty() || line.front() == '#' || line.front() == ';' || line.compare(0,2,"//")==0 ||
+            line.find('-') == string::npos || line.find(',') != string::npos ||
+            (line.find(':') == string::npos && line.find(" # ") == string::npos)) return false;
+    }
+    format = p2p::list::file_p2p;
+    return input.eof() && !input.bad();
+}
 
 HWND g_hListDlg = NULL;
 
@@ -98,26 +132,20 @@ static LRESULT CALLBACK ListView_SubProc(HWND hwnd, UINT msg, WPARAM wParam, LPA
 	if(msg==WM_COMMAND && LOWORD(wParam)==IDC_SUBCTRL && HIWORD(wParam)==EN_KILLFOCUS)
 	{
 		TRACEV("[listproc] [ListView_SubProc]    kill focus");
-		TCHAR buf[256];
-		GetWindowText(g_subctrl, buf, 256);
-
-		if(_tcslen(buf)>0)
-		{
-			TRACEV("[listproc] [ListView_SubProc]    no subctrl text");
-			ListRow &r=g_rows[g_item];
-
-			switch(g_subitem) {
-				case 0:
-					r.name=buf;
-					break;
-				case 1:
-					r.start=buf;
-					break;
-				case 2:
-					r.end=buf;
-					break;
-			}
-		}
+        ListRow &r = g_rows[g_item];
+        if (g_subitem) {
+            DWORD ip = 0;
+            const bool complete = SendMessage(g_subctrl, IPM_GETADDRESS, 0, (LPARAM)&ip) == 4;
+            auto &text = g_subitem == 1 ? r.start : r.end;
+            auto &value = g_subitem == 1 ? r.lstart : r.lend;
+            text = complete ? rules::FormatIP(ip) : L"";
+            value = complete ? ip : 0;
+        }
+        else if (GetWindowTextLength(g_subctrl)) {
+            vector<wchar_t> buf(GetWindowTextLength(g_subctrl)+1);
+            GetWindowTextW(g_subctrl, buf.data(), static_cast<int>(buf.size()));
+            r.name = buf.data();
+        }
 		else if(g_subitem==0 && g_item==ListView_GetItemCount(hwnd)-1)
 		{
 			TRACEV("[listproc] [ListView_SubProc]    no subitem; removing item");
@@ -314,27 +342,23 @@ static void List_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 		case IDOK:
 		{
 			TRACEI("[listproc] [List_OnCommand]    user clicked OK");
-			p2p::list l;
-
-			for(vector<ListRow>::size_type i=0; i<g_rows.size(); i++)
-			{
-				p2p::range r;
-
-				r.name=TSTRING_WCHAR(g_rows[i].name);
-				r.start=ParseIp(g_rows[i].start.c_str());
-				r.end=ParseIp(g_rows[i].end.c_str());
-
-				l.insert(r);
-			}
-
-			l.optimize();
-
-			StaticList *sl=(StaticList*)(LONG_PTR)GetWindowLongPtr(hwnd, DWLP_USER);
-
-			path p=sl->File.has_root()?sl->File:(path::base_dir()/sl->File);
-
-			l.save(TSTRING_MBS(p.file_str()), p2p::list::file_p2p);
-
+            if (!editable) return;
+            p2p::list l;
+            for (size_t i = 0; i < g_rows.size(); ++i) {
+                const auto &row = g_rows[i];
+                rules::Span range{};
+                if (!rules::ParseEditorRange(row.start, row.end, range)) {
+                    ListView_EnsureVisible(GetDlgItem(hwnd, IDC_LIST), static_cast<int>(i), FALSE);
+                    MessageBoxW(hwnd, ui::Format(L"Row %1% needs two complete IPv4 addresses in ascending order. For one IP, enter it twice.", {std::to_wstring(i+1)}).c_str(),
+                                L"PeerBlock", MB_ICONWARNING);
+                    return;
+                }
+                l.insert(p2p::range(row.name, range.first, range.last));
+            }
+            const auto *sl = dynamic_cast<StaticList*>(reinterpret_cast<List*>(GetWindowLongPtr(hwnd, DWLP_USER)));
+            if (!sl) return;
+            path p=sl->File.has_root()?sl->File:(path::base_dir()/sl->File);
+            SaveList(p.file_str(), l, format, &opened);
 			EndDialog(hwnd, IDOK);
 
 		} break; // End of case IDC_OK
@@ -516,21 +540,17 @@ static BOOL List_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 
 	path p;
 
-	if(DynamicList *dl=dynamic_cast<DynamicList*>(lp))
-	{
-		DestroyWindow(GetDlgItem(hwnd, IDC_ADD));
-		DestroyWindow(GetDlgItem(hwnd, IDC_REMOVE));
-		DestroyWindow(GetDlgItem(hwnd, IDOK));
-
-		SetDlgItemText(hwnd, IDCANCEL, LoadString(IDS_CLOSE).c_str());
-		p=dl->File();
-	}
-	else if(StaticList *sl=dynamic_cast<StaticList*>(lp))
-	{
-		if(sl->File.has_root()) p=sl->File;
-		else if(!sl->File.empty()) p=path::base_dir()/sl->File;
-	}
-
+    editable = false;
+    if (auto *dl = dynamic_cast<DynamicList*>(lp)) p = dl->File();
+    else if (auto *sl = dynamic_cast<StaticList*>(lp)) {
+        p = sl->File.has_root() ? sl->File : path::base_dir()/sl->File;
+        editable = CanEdit(p);
+        if (!editable) SetWindowTextW(hwnd, ui::Text(L"Read only - use Export to save a copy in PeerBlock format"));
+    }
+    if (!editable) {
+        for (int id : {IDC_ADD, IDC_REMOVE, IDOK}) DestroyWindow(GetDlgItem(hwnd, id));
+        SetDlgItemText(hwnd, IDCANCEL, LoadString(IDS_CLOSE).c_str());
+    }
 	if(!p.empty() && path::exists(p))
 	{
 		p2p::list l;
@@ -619,13 +639,14 @@ static INT_PTR List_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 				tstring s(fi.lvfi.psz);
 				boost::to_lower(s);
 
-				unsigned int ip=ParseIp(fi.lvfi.psz);
+				unsigned ip = 0;
+                const bool byIp = rules::ParseIP(fi.lvfi.psz, ip);
 
 				int end=(int)g_rows.size();
 
 				for(int i=fi.iStart; i<end; i++)
 				{
-					if(ip && g_rows[i].lstart<=ip && ip<=g_rows[i].lend)
+					if(byIp && !g_rows[i].start.empty() && !g_rows[i].end.empty() && g_rows[i].lstart<=ip && ip<=g_rows[i].lend)
 					{
 						SetWindowLongPtr(hwnd, DWLP_MSGRESULT, i);
 						return i;
@@ -676,7 +697,7 @@ static INT_PTR List_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 				TRACEV("[listproc] [List_OnNotify]    click detected in client-area of range list");
 				{
 					List *l=(List*)(LONG_PTR)GetWindowLongPtr(hwnd, DWLP_USER);
-					if(typeid(*l)!=typeid(StaticList)) break;
+					if(!editable) break;
 				}
 
 				if(!g_cansub)
@@ -750,24 +771,24 @@ static INT_PTR List_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 
 					for(int index=ListView_GetNextItem(nmh->hwndFrom, -1, LVNI_SELECTED); index!=-1; index=ListView_GetNextItem(nmh->hwndFrom, index, LVNI_SELECTED))
 					{
-						TCHAR name[256], start[16], end[16];
-
-						ListView_GetItemText(nmh->hwndFrom, index, 0, name, 256);
-						ListView_GetItemText(nmh->hwndFrom, index, 1, start, 16);
-						ListView_GetItemText(nmh->hwndFrom, index, 2, end, 16);
-
-						l.insert(p2p::range(TSTRING_WCHAR(name), ParseIp(start), ParseIp(end)));
-
+                        const auto &row = g_rows.at(index);
+                        rules::Span range{};
+                        if (!rules::ParseEditorRange(row.start, row.end, range)) {
+                            MessageBoxW(hwnd, ui::Text(L"Complete both IPv4 addresses before creating an exception."), L"PeerBlock", MB_ICONWARNING);
+                            return 0;
+                        }
+                        l.insert(p2p::range(row.name, range.first, range.last));
 						indexes.push(index);
 					}
 
 					HMENU menu=LoadMenu(GetModuleHandle(NULL), MAKEINTRESOURCE(IDR_LISTCONTEXT));
+					ui::TranslateMenu(menu);
 					HMENU context=GetSubMenu(menu, 0);
 
 					{
 						List *l=(List*)(LONG_PTR)GetWindowLongPtr(hwnd, DWLP_USER);
 
-						if(typeid(*l)==typeid(StaticList))
+						if(editable)
 						{
 							InsertMenu(context, -1, MF_BYPOSITION|MF_SEPARATOR, 0, NULL);
 							InsertMenu(context, -1, MF_BYPOSITION|MF_STRING, ID_CONTEXT_REMOVE, LoadString(IDS_REMOVE).c_str());
@@ -785,79 +806,15 @@ static INT_PTR List_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 
 					switch(ret)
 					{
-						case ID_CONTEXT_ALLOWFOR15MINUTES:
-						{
-							TRACEI("[listproc] [List_OnNotify]    + allow for 15 minutes");
-							g_tempallow.insert(l);
-
-							time_t t=time(NULL)+900;
-
-							for(p2p::list::const_iterator iter=l.begin(); iter!=l.end(); ++iter)
-								g_allowlist.push_back(make_pair(t, *iter));
-
-							LoadLists(hwnd);
-
-						} break; // End of case ID_CONTEXT_ALLOWFOR15MINUTES
-
-
-						case ID_CONTEXT_ALLOWFORONEHOUR:
-						{
-							TRACEI("[listproc] [List_OnNotify]    + allow for one hour");
-							g_tempallow.insert(l);
-
-							time_t t=time(NULL)+3600;
-
-							for(p2p::list::const_iterator iter=l.begin(); iter!=l.end(); ++iter)
-								g_allowlist.push_back(make_pair(t, *iter));
-
-							LoadLists(hwnd);
-
-						} break; // End of case ID_CONTEXT_ALLOWFORONEHOUR
-
-
-						case ID_CONTEXT_ALLOWPERMANENTLY:
-						{
-							TRACEI("[listproc] [List_OnNotify]    + allow permanently");
-							const path dir=path::base_dir()/_T("lists");
-
-							if(!path::exists(dir)) path::create_directory(dir);
-
-							const path file=dir/_T("permallow.p2b");
-
-							p2p::list list;
-							LoadList(file, list);
-
-							list.insert(l);
-							list.optimize();
-
-							list.save(TSTRING_MBS(file.file_str()), p2p::list::file_p2b);
-
-							bool found=false;
-
-							for(vector<StaticList>::size_type i=0; i<g_config.StaticLists.size(); i++)
-							{
-								if(g_config.StaticLists[i].File==_T("lists\\permallow.p2b"))
-								{
-									found=true;
-									break;
-								}
-							}
-
-							if(!found)
-							{
-								StaticList list;
-								list.Type=List::Allow;
-								list.Description=LoadString(IDS_PERMALLOWS);
-								list.File=_T("lists\\permallow.p2b");
-
-								g_config.StaticLists.push_back(list);
-							}
-
-							LoadLists(hwnd);
-
-						} break; // End of case ID_CONTEXT_ALLOWPERMANENTLY
-
-
+                        case ID_CONTEXT_ALLOWFOR15MINUTES:
+                            ApplyHistoryCommand(hwnd, ID_LIST_ALLOWFOR15MIN, l);
+                            break;
+                        case ID_CONTEXT_ALLOWFORONEHOUR:
+                            ApplyHistoryCommand(hwnd, ID_LIST_ALLOWFORONEHOUR, l);
+                            break;
+                        case ID_CONTEXT_ALLOWPERMANENTLY:
+                            ApplyHistoryCommand(hwnd, ID_LIST_ALLOWPERM, l);
+                            break;
 						case ID_CONTEXT_REMOVE:
 						{
 							TRACEI("[listproc] [List_OnNotify]    + remove");
@@ -956,6 +913,7 @@ static void List_OnSize(HWND hwnd, UINT state, int cx, int cy)
 //
 INT_PTR CALLBACK List_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try
 	{
 		switch(msg)
@@ -976,7 +934,8 @@ INT_PTR CALLBACK List_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 	catch(exception &ex)
 	{
 		TRACEC("[listproc] [List_DlgProc]    ERROR:  Caught EXCEPTION!!");
-		UncaughtExceptionBox(hwnd, ex, __FILE__, __LINE__);
+		ExceptionBox(hwnd, ex, __FILE__, __LINE__);
+        if (msg == WM_INITDIALOG) EndDialog(hwnd, IDCANCEL);
 		return 0;
 	}
 	catch(...)

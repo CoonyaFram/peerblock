@@ -22,369 +22,54 @@
 #include "stdafx.h"
 #include "tracelog.h"
 
+TraceLog::TraceLog() : level(TRACELOG_LEVEL_INFO) {}
 
-//////////---------------------------------------------------------------------
-// Globals
-
-//static TracelogThread g_tt;
-static boost::shared_ptr<thread> g_tracelogthread;
-
-
-
-//================================================================================================
-//
-//  ProcessMessages()
-//
-//    - Called by ThreadProc whenever we receive notice that new messages have arrived
-//
-/// <summary>
-///   Takes all queued-up tracelog messages, formats them, and writes them out to the configured
-///   logfile.
-/// </summary>
-//
-void TraceLog::ProcessMessages()
+void TraceLog::LogMessage(const TCHAR *message, TracelogLevel severity)
 {
-	// reset "wake up" event
+    if (severity > level.load(std::memory_order_relaxed)) return;
+    ::mutex::scoped_lock guard(lock);
+    if (!file.is_open()) return;
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    file << boost::str(tformat(_T("[%1%/%2%/%3%] [%|4$0+2|:%|5$0+2|:%|6$0+2|.%|7$0+3|] [%|8$0+5|]  %9%\n"))
+        % st.wMonth % st.wDay % st.wYear % st.wHour % st.wMinute % st.wSecond
+        % st.wMilliseconds % GetCurrentThreadId() % message);
+    if (severity <= TRACELOG_LEVEL_WARNING) file.flush();
+}
 
-
-	//////////-----------------------------------------------------------------
-	// Process all messages
-
-	TracelogEntry * tlEnt = NULL;
-
-	while (!MsgQueue.empty())
-	{
-		MsgQueue.dequeue(&tlEnt);
-
-		// sanity-check
-		if (NULL == tlEnt)
-			continue;
-
-		// re-format message, as needed
-
-		// do we need to log this to-file?
-		if (tlEnt->Level <= LoggingLevel && HaveLogfile)
-		{
-			// write it out to file
-			tstring strLine = boost::str(tformat(_T("%1%\n")) % tlEnt->Message );
-			LogFile << strLine;
-		}
-
-		// reset the tracelog-entry and stick it onto the free-list
-		//tlEnt->Level = TRACELOG_LEVEL_MAX;
-		//tlEnt->Message = _T("");
-		MsgFreelist.enqueue(tlEnt);
-	}
-
-	LogFile.flush();
-
-
-	//////////-----------------------------------------------------------------
-	// Done!
-
-	return;
-
-} // End of ProcessMessages()
-
-
-
-//================================================================================================
-//
-//  LogMessage()
-//
-//    - Called by everyone
-//
-/// <summary>
-///   Adds a message to our internal ringbuffer, to be handled later by ProcessMessages().
-/// </summary>
-//
-void TraceLog::LogMessage(tstring _msg, TracelogLevel _lvl)
+void TraceLog::LogErrorMessage(tstring location, tstring message, DWORD error)
 {
-	if (_lvl > LoggingLevel)
-		return;
+    LogMessage(location + L"  * Error:  " + message, TRACELOG_LEVEL_ERROR);
+    wchar_t description[1024] = {};
+    FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+        NULL, error, 0, description, _countof(description), NULL);
+    LogMessage(boost::str(tformat(L"%1%    - err:[%2%], desc:[%3%]") %
+        location % error % description), TRACELOG_LEVEL_ERROR);
+}
 
-	if (WaitForSingleObject(LoggingReady, 0) != WAIT_OBJECT_0)
-	{
-		return;
-	}
-
-	DWORD waitResult = WaitForSingleObject(LoggingMutex, 1000);
-	switch (waitResult)
-	{
-		case WAIT_OBJECT_0:
-
-			// insert message into ringbuf at position indicated
-			TRACELOG_ENTRY * tlEnt;
-
-			if (MsgFreelist.empty())
-			{
-				// TODO:  log a message warning that we had to grow the queue-length
-				// TODO:  grow queue by some number of items at a time
-				tlEnt = new TRACELOG_ENTRY;
-			}
-			else
-			{
-				MsgFreelist.dequeue(&tlEnt);
-			}
-
-			SYSTEMTIME st;
-			GetLocalTime(&st);
-
-			tlEnt->Message = boost::str(tformat(_T("[%1%/%2%/%3%] [%|4$0+2|:%|5$0+2|:%|6$0+2|.%|7$0+3|] [%|8$0+5|]  %9%"))
-				% st.wMonth % st.wDay % st.wYear % st.wHour % st.wMinute % st.wSecond % st.wMilliseconds % GetCurrentThreadId() % _msg );
-			tlEnt->Level = _lvl;
-			tlEnt->Tid = GetCurrentThreadId();
-
-			MsgQueue.enqueue(tlEnt);
-
-			// signal Logging Thread that it has something to do
-			ProcessMessages();	// TODO:  This should be its own real thread...
-
-			// done!
-			if (!ReleaseMutex(LoggingMutex))
-			{
-				return;
-			}
-
-			break;
-
-		case WAIT_TIMEOUT:
-			// TODO:  handle case where we timeout waiting for logging mutex
-			return;
-			break;
-
-		case WAIT_FAILED:
-			// TODO:  handle case where waiting for logging mutex fails
-			return;
-			break;
-
-		case WAIT_ABANDONED:
-			// TODO:  handle case where the logging-mutex owner abandoned it
-			return;
-			break;
-	}
-
-
-} // End of LogMessage()
-
-
-
-//================================================================================================
-//
-//  LogErrorMessage()
-//
-//    - Called from wherever when we encounter an error
-//
-/// <summary>
-///   Logs an error message to the tracelog, including a second line with error number and
-///   description.
-/// </summary>
-//
-void TraceLog::LogErrorMessage(tstring _location, tstring _buf, DWORD _err)
+void TraceLog::SetLoglevel(TracelogLevel severity)
 {
-	LogMessage(_location + L"  * Error:  " + _buf, TRACELOG_LEVEL_ERROR);
+    level.store(severity, std::memory_order_relaxed);
+}
 
-	TCHAR chBuf[1024];
-	LPVOID lpMsgBuf;
-	FormatMessage(
-		FORMAT_MESSAGE_ALLOCATE_BUFFER |
-		FORMAT_MESSAGE_FROM_SYSTEM |
-		FORMAT_MESSAGE_IGNORE_INSERTS,
-		NULL,
-		_err,
-		MAKELANGID(LANG_NEUTRAL, SUBLANG_DEFAULT),
-		(LPTSTR) &lpMsgBuf,
-		0, NULL );
-	swprintf_s(chBuf, _countof(chBuf), L"%s    - err:[%u], desc:[%s]", _location.c_str(), _err, (LPTSTR)lpMsgBuf);
-	LogMessage(chBuf, TRACELOG_LEVEL_ERROR);
-	LocalFree(lpMsgBuf);
-
-} // End of LogErrorMessage()
-
-
-
-//================================================================================================
-//
-//  SetLogfile()
-//
-//    - Should be only instantiated from pb.cpp
-//
-/// <summary>
-///   Default constructor.
-/// </summary>
-//
-void TraceLog::SetLogfile(tstring _fname)
+void TraceLog::SetLogfile(tstring name)
 {
-	bool success = false;
+    ::mutex::scoped_lock guard(lock);
+    if (file.is_open()) file.close();
+    filename = name;
+    file.clear();
+    file.open(filename.c_str(), std::ios::app);
+    if (file) file << L"\n\nLogging Started...\n" << std::flush;
+}
 
-	LogFile.open(_fname.c_str(), ios::app);
-	if (LogFile.good())
-	{
-		LogFile << _T("\n\n--------------------------------------------------------------------------------\n\nLogging Started...\n");
-		success = true;
-	}
-	else
-	{
-		success = false;
-	}
-
-	if (success)
-	{
-		LogfileName = _fname;
-		HaveLogfile = true;
-		if (LoggingMutex != NULL)
-			SetEvent(LoggingReady);
-	}
-	else
-	{
-		HaveLogfile = false;
-	}
-
-} // End of SetLogfile()
-
-
-
-//================================================================================================
-//
-//  SetLoglevel()
-//
-//    - Called by ???
-//
-/// <summary>
-///   Sets the severity at which we'll log to that specified.
-/// </summary>
-//
-void TraceLog::SetLoglevel(TRACELOG_LEVEL _lvl)
-{
-	LoggingLevel = _lvl;
-
-} // End of SetLoglevel()
-
-
-
-//================================================================================================
-//
-//  StartLogging()
-//
-//    - Called by ???
-//
-/// <summary>
-///   Starts logging after we've stopped it for whatever reason, reopening the file if necessary.
-/// </summary>
-//
 void TraceLog::StartLogging()
 {
-	SetLogfile(LogfileName);
-	TRACEI("[TraceLog] [StartLogging]    starting logging");
+    ::mutex::scoped_lock guard(lock);
+    SetLogfile(filename); // The process-local critical section is recursive.
+}
 
-} // End of StartLogging()
-
-
-
-//================================================================================================
-//
-//  StopLogging()
-//
-//    - Called by ???
-//
-/// <summary>
-///   Stops logging, and closes the file we were using.
-/// </summary>
-/// <remarks>
-///   This routine is generally called when we need to relinquish control of a file, for example
-///   so that it can be deleted out from under us.  A call to TraceLog::StartLogging() will be
-///   required to start logging back up again.  No messages will be logged while we're in Stopped
-///   mode, though a future version of TraceLog (i.e. a dedicated log-writer thread) should be
-///   able to better handle queueing of messages while we're stopped...
-/// </remarks>
-//
 void TraceLog::StopLogging()
 {
-	TRACEI("[TraceLog] [StopLogging]    stopping logging");
-	ResetEvent(LoggingReady); // Sets signalled to FALSE, so noone else will try logging
-	if (LogFile.is_open())
-	{
-//		TRACEI("[TraceLog] [StopLogging]    closing file");
-		LogFile.close();
-	}
-
-} // End of StopLogging()
-
-
-
-//================================================================================================
-//
-//  TraceLog()
-//
-//    - Should be only instantiated from pb.cpp
-//
-/// <summary>
-///   Default constructor.
-/// </summary>
-//
-TraceLog::TraceLog()
-{
-	LoggingLevel = TRACELOG_LEVEL_DEFAULT;
-	HaveLogfile = false;
-	LoggingReady = CreateEvent(NULL, TRUE, FALSE, _T("PB LoggingReady Event"));
-	LoggingMutex = CreateMutex(NULL, FALSE, _T("PB TraceLogging Mutex"));
-
-	for (int i=0; i<TRACELOG_QUEUE_LENGTH; ++i)
-	{
-		TRACELOG_ENTRY * tlEnt = new TRACELOG_ENTRY;
-		tlEnt->Level = TRACELOG_LEVEL_DEFAULT;
-		tlEnt->Tid = 0;
-		tlEnt->Message = _T("(no message)");	// fix problem while exiting program
-		MsgFreelist.enqueue(tlEnt);
-	}
-
-	// start logging thread
-
-} // End of TraceLog() constructor
-
-
-
-//================================================================================================
-//
-//  ~TraceLog()
-//
-//    - Should be only destroyed from pb.cpp
-//
-/// <summary>
-///   Destructor.
-/// </summary>
-//
-TraceLog::~TraceLog()
-{
-	ResetEvent(LoggingReady); // Sets signalled to FALSE, so noone else will try logging
-
-
-	// Looks like the boost::lockfree stuff still isn't quite ready for primetime...
-	//TRACELOG_ENTRY * tlEnt = NULL;
-	//while (!MsgQueue.empty())
-	//{
-	//	// TODO: Flush out these messages to-disk!
-	//	MsgQueue.dequeue(&tlEnt);
-	//	delete tlEnt;
-	//	tlEnt = NULL;
-	//}
-	//while (!MsgFreelist.empty())
-	//{
-	//	try
-	//	{
-	//		MsgFreelist.dequeue(&tlEnt);
-	//		tlEnt->Tid = 0;
-	//		tlEnt->Message = _T("no message");
-	//		delete tlEnt;
-	//		tlEnt = NULL;
-	//	}
-	//	catch (...)
-	//	{
-	//		// TODO:  Why do we occasionally hit an exception here??
-	//		int debugbreak=1;
-	//	}
-	//}
-
-	LogFile.close(); // Close file
-
-} // End of ~TraceLog() destructor
+    ::mutex::scoped_lock guard(lock);
+    if (file.is_open()) file.close();
+}

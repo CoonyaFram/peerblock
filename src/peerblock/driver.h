@@ -23,6 +23,10 @@
 
 #pragma once
 
+constexpr wchar_t PeerBlockFilterService[] = L"PeerBlockFilter11";
+
+#include <memory>
+#include <type_traits>
 #include <string>
 #include <windows.h>
 
@@ -34,6 +38,7 @@ public:
 	void load(const std::wstring &name);
 	void load(const std::wstring &name, const std::wstring &file);
 	void load(const std::wstring &name, const std::wstring &file, const std::wstring &devfile);
+	void openInstalled(const std::wstring &serviceName, const std::wstring &devicePath);
 	void close();
 
 	bool isrunning();
@@ -54,7 +59,12 @@ private:
 	driver(const driver&);
 	driver& operator=(const driver&);
 
-	HANDLE m_dev;
-	std::wstring m_name, m_file, m_devfile;
-	bool m_loaded, m_started, m_stoppable;
+	struct CloseService {
+        void operator()(SC_HANDLE handle) const { CloseServiceHandle(handle); }
+    };
+    typedef std::unique_ptr<std::remove_pointer<SC_HANDLE>::type, CloseService> service_handle;
+    service_handle m_service;
+    HANDLE m_dev;
+	std::wstring m_devfile;
+	bool m_stopOnClose, m_deleteOnClose;
 };

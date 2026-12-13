@@ -48,6 +48,8 @@
 //
 #define CTL_CODE_PEERBLOCK(i,a) CTL_CODE(FILE_DEVICE_PEERBLOCK, PEERBLOCK_IOCTL_BASE+(i), METHOD_BUFFERED, (a))
 
+#define IOCTL_PEERBLOCK_SETUPDATEALLOW      CTL_CODE_PEERBLOCK(7, FILE_WRITE_DATA)
+#define IOCTL_PEERBLOCK_SETDIRECTIONS       CTL_CODE_PEERBLOCK(6, FILE_WRITE_DATA)
 #define IOCTL_PEERBLOCK_HOOK				CTL_CODE_PEERBLOCK(0, FILE_WRITE_DATA)
 #define IOCTL_PEERBLOCK_SETRANGES			CTL_CODE_PEERBLOCK(1, FILE_WRITE_DATA)
 #define IOCTL_PEERBLOCK_GETNOTIFICATION		CTL_CODE_PEERBLOCK(3, FILE_READ_DATA)
@@ -99,11 +101,7 @@ DEFINE_GUID(PBWFP_CONNECT_FILTER_V6,
 DEFINE_GUID(PBWFP_ACCEPT_FILTER_V6,
 			0xcd2deb3, 0x57fa, 0x4285, 0x8b, 0x24, 0xd9, 0xe9, 0x3c, 0xf6, 0x6e, 0xce);
 
-typedef struct TAG_PBIPRANGE {
-	LPCWSTR label;	// not stored in driver, make sure pointer is constant
-	ULONG start;
-	ULONG end;
-} PBIPRANGE;
+#include "policy.h"
 
 typedef struct TAG_PBRANGES {
 	ULONG block; // 1 = block, 0 = allow.
@@ -119,7 +117,7 @@ typedef union {
 } PBADDR;
 
 typedef struct TAG_PBNOTIFICATION {
-	LPCWSTR label;
+	size_t label;
 	ULONG labelsid;
 	ULONG protocol;
 	PBADDR source, dest;

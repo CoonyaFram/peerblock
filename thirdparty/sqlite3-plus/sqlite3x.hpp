@@ -26,9 +26,11 @@
 #ifndef __SQLITE3X_HPP__
 #define __SQLITE3X_HPP__
 
+#include <stdexcept>
 #include <string>
 #include <boost/utility.hpp>
 
+struct sqlite3;
 namespace sqlite3x {
 	class sqlite3_connection : boost::noncopyable {
 	private:
@@ -39,12 +41,14 @@ namespace sqlite3x {
 
 	public:
 		sqlite3_connection();
+        ::sqlite3 *native_handle() const { return db; }
 		sqlite3_connection(const char *db);
 		sqlite3_connection(const wchar_t *db);
 		~sqlite3_connection();
 
 		void open(const char *db);
 		void open(const wchar_t *db);
+		void open_readonly(const std::string &filename);
 		void close();
 
 		long long insertid();

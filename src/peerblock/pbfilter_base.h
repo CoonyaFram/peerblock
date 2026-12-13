@@ -23,6 +23,9 @@
 
 #pragma once
 
+#include <deque>
+#include <memory>
+#include "rule_index.h"
 #include <string>
 #include <vector>
 #include <boost/cstdint.hpp>
@@ -41,6 +44,7 @@ class pbfilter_base {
 public:
 	struct action {
 		std::wstring label;
+        std::shared_ptr<const rules::Trace> trace;
 		union {
 			sockaddr addr;
 			sockaddr_in addr4;
@@ -53,15 +57,22 @@ public:
 
 	void setblock(bool block);
 
-	void setranges(const p2p::list &ranges, bool block);
+	void setpolicy(std::shared_ptr<const rules::Index> index);
+    std::shared_ptr<const rules::Index> currentPolicy() const;
+	void setUpdateAddresses(const p2p::list &ranges);
 
 	void setdestinationports(const std::set<USHORT> &ports);
 	void setsourceports(const std::set<USHORT> &ports);
+    void setports(const std::set<USHORT> &local, const std::set<USHORT> &remote) {
+        setdestinationports(remote);
+        setsourceports(local);
+    }
 
+	HANDLE stop_event() const { return m_exitevt; }
 	void setactionfunc(const action_function &func = action_function());
 
-	unsigned int blockcount() const { return m_blockcount; }
-	unsigned int allowcount() const { return m_allowcount; }
+	boost::uint64_t blockcount() const { mutex::scoped_lock guard(m_labelslock); return m_blockcount; }
+	boost::uint64_t allowcount() const { mutex::scoped_lock guard(m_labelslock); return m_allowcount; }
 
 	driver m_filter;
 protected:
@@ -75,17 +86,21 @@ private:
 	void thread_func();
 	static DWORD WINAPI thread_thunk(void *arg);
 
-	HANDLE m_thread, m_exitevt;
+	HANDLE m_thread, m_exitevt, m_readevt;
 
-	std::vector<wchar_t> m_blocklabels, m_allowlabels;
+	std::vector<wchar_t> m_allowlabels;
 	unsigned int m_blocklabelsid, m_allowlabelsid;
+    std::shared_ptr<const rules::Index> m_policy;
+    struct Retired { std::uint64_t until; unsigned generation; std::shared_ptr<const rules::Index> index; };
+    std::deque<Retired> m_retired;
+    std::uint64_t m_consumed = 0, m_cutoff = 0;
 
-	unsigned int m_blockcount, m_allowcount;
+	boost::uint64_t m_blockcount, m_allowcount;
 
 	action_function m_onaction;
 
 	bool m_block, m_blockhttp;
-	volatile bool m_runthread;
+	mutable mutex m_labelslock;
 
 	mutex m_lock;
 	mutex m_blocklock;

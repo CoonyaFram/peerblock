@@ -30,14 +30,20 @@
 #include "tstring.h"
 #include "pathx.hpp"
 
+#include "exception_file.h"
+
+tstring NewListKey();
+
 struct List {
 	enum ListType { Block, Allow };
 
-	tstring Description;
+	tstring Description, Key;
+    unsigned Direction = rules::Both;
+    bool InternetOnly = false; // Preserve legacy lists and explicitly created rules.
 	ListType Type;
 	bool Enabled;
 
-	List() : Enabled(true) {}
+	List() : Key(NewListKey()), Type(Block), Enabled(true) {}
 	virtual ~List() {}
 
 	virtual path Path() const=0;
@@ -54,11 +60,18 @@ struct DynamicList : List {
 	time_t LastUpdate;
 	time_t LastDownload;
 	bool FailedUpdate;
+    bool CacheByKey = true;
+    // Tentative until the new file has also passed policy installation.
+    bool pending = false, hadBackup = false, oldCacheByKey = true;
+    time_t oldUpdate = 0, oldDownload = 0;
 
 	DynamicList() : LastUpdate(0),LastDownload(0),FailedUpdate(false) {}
 
 	path File() const;
 	path TempFile() const;
+    path DownloadFile() const;
+    path LegacyFile() const;
+    tstring DisplayUrl() const;
 
 	path Path() const { return File(); }
 
@@ -100,18 +113,18 @@ struct PortRange
 struct PortProfile
 {
 	tstring Name;					// name of profile
-	bool Enabled;					// true to use this profile
-	PortType Type;					// source/destination port check
+	bool Enabled = false;			// true to use this profile
+	PortType Type = Destination;					// source/destination port check
 	std::vector<PortRange> Ports;	// ports in profile
 };
 
 struct PortSet
 {
 	// allow common protocols for destination
-	bool AllowHttp;		// 80, 443
-	bool AllowFtp;		// 21
-	bool AllowSmtp;		// 25
-	bool AllowPop3;		// 110
+	bool AllowHttp = false;		// 80, 443
+	bool AllowFtp = false;		// 21
+	bool AllowSmtp = false;		// 25
+	bool AllowPop3 = false;		// 110
 
 	std::set<USHORT> DestinationPorts;
 	std::set<USHORT> SourcePorts;
@@ -143,25 +156,17 @@ struct PortSet
 		}
 
 		for (vector<PortProfile>::const_iterator iter = Profiles.begin(); iter != Profiles.end(); ++iter) {
-			PortProfile pp = (PortProfile) *iter;
+			const auto &pp = *iter;
 
 			if (pp.Enabled) {
 				for (vector<PortRange>::const_iterator iter2 = pp.Ports.begin(); iter2 != pp.Ports.end(); ++iter2) {
 					PortRange pr =(PortRange) *iter2;
 
-					if (pr.Start <= pr.End)
-					{
-						if (pp.Type == Destination || pp.Type == Both) {
-							for (USHORT i = pr.Start; i <= pr.End; i++) {
-								DestinationPorts.insert(i);
-							}
-						}
-
-						if (pp.Type == Source || pp.Type == Both) {
-							for (USHORT i = pr.Start; i <= pr.End; i++) {
-								SourcePorts.insert(i);
-							}
-						}
+					// The counter must be able to advance past TCP port 65535.
+					for (unsigned int port = pr.Start; port <= pr.End; ++port) {
+						auto value = static_cast<USHORT>(port);
+						if (pp.Type == Destination || pp.Type == Both) DestinationPorts.insert(value);
+						if (pp.Type == Source || pp.Type == Both) SourcePorts.insert(value);
 					}
 				}
 			}
@@ -176,8 +181,10 @@ struct Configuration {
 	int HistoryColumns[6];
 	int LogColumns[6];
 	int ListEditorColumns[3];
-	int ListManagerColumns[3];
+	int ListManagerColumns[4];
 	int UpdateColumns[3];
+	exception_file::Rows Exceptions;
+    exception_file::Snapshot SavedExceptions;
 	std::vector<StaticList> StaticLists;
 	std::vector<DynamicList> DynamicLists;
 	PortSet PortSet;
@@ -220,7 +227,6 @@ struct Configuration {
 
 	bool Load();
 	void Save(const TCHAR *filename = _T("peerblock.conf"));
-	bool LoadFile(const TCHAR *file, HANDLE *fp, HANDLE *map, const void **view);
     bool EnsureUniqueId();
 };
 
@@ -246,9 +252,7 @@ static void SaveListColumns(HWND list, int (&dest)[len]) {
 static void SaveWindowPosition(HWND hwnd, RECT &rect)
 {
 	RECT rc;
-	GetWindowRect(hwnd, &rc);
-
-	if(rc.left >= 0 && rc.top >= 0 && rc.right >= 0 && rc.bottom >= 0)
+	if(!IsIconic(hwnd) && GetWindowRect(hwnd, &rc) && MonitorFromRect(&rc, MONITOR_DEFAULTTONULL))
 	{
 		rect = rc;
 	}

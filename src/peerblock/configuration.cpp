@@ -21,9 +21,14 @@
 */
 
 #include "stdafx.h"
+#include "viewer.h"
+#include <io.h>
+#include <cstring>
 #include "resource.h"
 #include "versioninfo.h"
 #include "rpc.h"
+#include <wincrypt.h>
+#pragma comment(lib, "crypt32.lib")
 
 using namespace std;
 
@@ -99,8 +104,9 @@ Configuration::Configuration()
 		ListEditorColumns[2]=128;
 
 		ListManagerColumns[0]=192;
-		ListManagerColumns[1]=64;
+		ListManagerColumns[1]=110;
 		ListManagerColumns[2]=192;
+        ListManagerColumns[3]=182;
 
 		UpdateColumns[0]=128;
 		UpdateColumns[1]=102;
@@ -184,10 +190,13 @@ static bool GetChild(const TiXmlElement *root, const string &node, RECT &rc) {
 	if(!GetChild(e, "Bottom", rc.bottom)) ret=false;
 	if(!GetChild(e, "Right", rc.right)) ret=false;
 
-	rc.top=max(rc.top, 0L);
-	rc.left=max(rc.left, 0L);
-	rc.bottom=max(rc.bottom, 0L);
-	rc.right=max(rc.right, 0L);
+	const auto width = static_cast<long long>(rc.right) - rc.left;
+    const auto height = static_cast<long long>(rc.bottom) - rc.top;
+    if (!ret || width <= 0 || height <= 0 || width > INT_MAX || height > INT_MAX ||
+        !MonitorFromRect(&rc, MONITOR_DEFAULTTONULL)) {
+        SetRectEmpty(&rc);
+        return false;
+    }
 
 	return ret;
 }
@@ -355,77 +364,6 @@ static void InsertAttribute(TiXmlElement *root, PortRange pr) {
 
 //================================================================================================
 //
-//  LoadFile()
-//
-//    - Called by Configuration::Load()
-//
-/// <summary>
-///   Attempts to load the specified config-file.  Returns true if successful, false if not
-/// </summary>
-//
-bool Configuration::LoadFile(const TCHAR *file, HANDLE *fp, HANDLE *map, const void **view)
-{
-		TCHAR chBuf[256];
-		_stprintf_s(chBuf, _countof(chBuf), _T("[Configuration] [LoadFile]    loading file:[%s]"), file);
-		g_tlog.LogMessage(chBuf, TRACELOG_LEVEL_INFO);
-
-		*fp=CreateFile(file, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
-		if(*fp==INVALID_HANDLE_VALUE)
-		{
-			TRACEERR("[Configuration] [LoadFile]", L"Can't open file", GetLastError());
-			return false;
-		}
-
-		// Attempting to access a 0-byte file causes "The volume for a file has been externally
-		// altered so that the opened file is no longer valid." errors, both here and when trying
-		// to save the .conf file later on.
-		DWORD size=0;
-		size=GetFileSize(*fp, NULL);
-		if (size == 0)
-		{
-			TRACEW("[Configuration] [LoadFile]    0 byte conf file");
-			CloseHandle(*fp);
-			*fp = 0;
-			return false;
-		}
-		else if (size == INVALID_FILE_SIZE)
-		{
-			TRACEERR("[Configuration] [LoadFile]", L"Can't get file size", GetLastError());
-			CloseHandle(*fp);
-			*fp = 0;
-			return false;
-		}
-		else
-		{
-			tstring strBuf = boost::str(tformat(_T("[Configuration] [LoadFile]    about to memory-map file - size: [%1%]")) % size );
-			TRACEBUFI(strBuf);
-		}
-
-		*map=CreateFileMapping(*fp, NULL, PAGE_READONLY, 0, 0, NULL);
-		if(*map==NULL)
-		{
-			TRACEERR("[Configuration] [LoadFile]", L"Can't create file map", GetLastError());
-			return false;
-		}
-
-		*view=MapViewOfFile(*map, FILE_MAP_READ, 0, 0, 0);
-		if(*view==NULL)
-		{
-			TRACEERR("[Configuration] [LoadFile]", L"Can't map view of file", GetLastError());
-			return false;
-		}
-
-		_stprintf_s(chBuf, _countof(chBuf), _T("[Configuration] [LoadFile]    Successfully loaded file:[%s]"), file);
-		g_tlog.LogMessage(chBuf, TRACELOG_LEVEL_SUCCESS);
-
-		return true;
-
-}; // End of LoadFile()
-
-
-
-//================================================================================================
-//
 //  Load()
 //
 //    - Called by Main_OnInitDialog()
@@ -438,6 +376,51 @@ bool Configuration::LoadFile(const TCHAR *file, HANDLE *fp, HANDLE *map, const v
 ///   and will run through the startup-wizard.
 /// </remarks>
 //
+namespace {
+// User-scoped DPAPI. Leave ordinary public URLs readable in portable configurations.
+struct PrivateBytes {
+    DATA_BLOB blob{};
+    ~PrivateBytes() {
+        if (blob.pbData) {
+            SecureZeroMemory(blob.pbData, blob.cbData);
+            LocalFree(blob.pbData);
+        }
+    }
+};
+static std::string ProtectSetting(const tstring &value) {
+    if (value.size() > MAXDWORD / sizeof(wchar_t)) throw runtime_error("Setting too long");
+    DATA_BLOB in{static_cast<DWORD>(value.size()*sizeof(wchar_t)), reinterpret_cast<BYTE*>(const_cast<wchar_t*>(value.data()))};
+    PrivateBytes out;
+    if (!CryptProtectData(&in, L"PeerBlock", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out.blob))
+        throw runtime_error("Windows could not protect private settings");
+    constexpr char digit[] = "0123456789ABCDEF";
+    std::string encoded;
+    encoded.reserve(2ULL*out.blob.cbData);
+    for (DWORD i=0; i<out.blob.cbData; ++i) {
+        const BYTE b = out.blob.pbData[i];
+        encoded += digit[b >> 4];
+        encoded += digit[b & 15];
+    }
+    return encoded;
+}
+static tstring UnprotectSetting(const std::string &encoded) {
+    if (encoded.empty() || encoded.size() % 2 || encoded.size() > MAXDWORD) throw runtime_error("Invalid private setting");
+    std::vector<BYTE> bytes(encoded.size()/2);
+    const auto hex = [](char c) {
+        if (c >= '0' && c <= '9') return c-'0';
+        if (c >= 'A' && c <= 'F') return c-'A'+10;
+        throw runtime_error("Invalid private setting");
+    };
+    for (size_t i=0; i<bytes.size(); ++i) bytes[i] = static_cast<BYTE>(16*hex(encoded[2*i])+hex(encoded[2*i+1]));
+    DATA_BLOB in{static_cast<DWORD>(bytes.size()), bytes.data()};
+    PrivateBytes out;
+    if (!CryptUnprotectData(&in, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out.blob)
+        || out.blob.cbData % sizeof(wchar_t))
+        throw runtime_error("Cannot read protected settings. Use the original Windows account.");
+    return tstring(reinterpret_cast<const wchar_t*>(out.blob.pbData), out.blob.cbData/sizeof(wchar_t));
+}
+}
+
 bool Configuration::Load()
 {
 	TRACEI("[Configuration] [Load]  > Entering routine.");
@@ -455,48 +438,24 @@ bool Configuration::Load()
 
 	bool loaded = false;
     bool isDirty = false;
+    const auto directory = path::base_dir().file_str();
+    SavedExceptions = exception_file::Read(directory);
+    Exceptions = SavedExceptions ? *SavedExceptions : exception_file::Rows{};
 
-	for(vector<path>::iterator itr = files.begin(); itr != files.end() && !loaded; ++itr)
-	{
-		{
-			HANDLE fp = NULL;
-			HANDLE map = NULL;
-			const void *view = NULL;
-			if (!LoadFile((*itr).file_str().c_str(), &fp, &map, &view))	// first try to find a PeerBlock file
-			{
-				tstring strBuf = boost::str(tformat(_T("[Configuration] [Load]    WARNING:  Unable to load configuration file [%1%]")) %
-					(*itr).file_str().c_str() );
-				TRACEBUFW(strBuf);
-				continue;
-			}
-
-			tstring strBuf = boost::str(tformat(_T("[Configuration] [Load]    Loaded configuration file [%1%]")) %
-				(*itr).file_str().c_str() );
-			TRACEBUFI(strBuf);
-
-			boost::shared_ptr<void> fp_safe(fp, CloseHandle);
-			boost::shared_ptr<void> map_safe(map, CloseHandle);
-			boost::shared_ptr<const void> view_safe(view, UnmapViewOfFile);
-
-			doc.Parse((const char*)view);
-
-			if(doc.Error())
-			{
-				TRACEE("[Configuration] [Load]  * ERROR:  Can't parse xml document");
-				tstring strBuf = boost::str(tformat(_T("[Configuration] [Load]  * - Error: [%1%] (\"%2%\") at row:[%3%] col:[%4%]")) %
-					doc.ErrorId() % doc.ErrorDesc() % doc.ErrorRow() % doc.ErrorCol() );
-				TRACEBUFE(strBuf);
-
-				// copy over to .failed
-				path failedFile;
-				failedFile = itr->file_str();
-				failedFile = failedFile.file_str() + L".failed";
-				path::copy(*itr, failedFile, true);
-				strBuf = boost::str(tformat(_T("[Configuration] [Load]    - Copied failed-parsing config-file to: [%1%]")) % failedFile.file_str() );
-				TRACEBUFE(strBuf);
-				continue;
-			}
-		}
+    for (auto itr = files.begin(); itr != files.end() && !loaded; ++itr) {
+        const tstring filename = itr->file_str();
+        std::unique_ptr<FILE, decltype(&fclose)> file(_tfopen(filename.c_str(), _T("rb")), &fclose);
+        if (!file) continue;
+        bool parsed = doc.LoadFile(file.get());
+        file.reset();
+        const TiXmlElement *root = parsed ? doc.RootElement() : NULL;
+        if (!root || (strcmp(root->Value(), "PeerGuardian2") && strcmp(root->Value(), "PeerBlock"))) {
+            TRACEBUFW(boost::str(tformat(_T("[Configuration] Invalid configuration: %1%")) % filename));
+            // Preserve the input while trying the last-known-good configuration.
+            if (!IsViewerMode() && !CopyFile(filename.c_str(), (filename + _T(".failed")).c_str(), FALSE))
+                TRACEERR("[Configuration]", L"Copying invalid configuration for recovery", GetLastError());
+            continue;
+        }
 
 		if (*itr == pb)
 		{
@@ -505,8 +464,8 @@ bool Configuration::Load()
 		else if (*itr == oldpb)
 		{
 			TRACEW("[Configuration] [Load]    using last-known-good configuration file");
-			MessageBox(NULL, IDS_CONFERRTEXT, IDS_CONFERR, MB_ICONWARNING|MB_OK);
-			g_config.Save(_T("peerblock.conf"));	// save restored config to regular file
+			if (!IsViewerMode()) MessageBox(NULL, IDS_CONFERRTEXT, IDS_CONFERR, MB_ICONWARNING|MB_OK);
+			isDirty = true;
 		}
 		else if (*itr == pg2)
 		{
@@ -531,12 +490,6 @@ bool Configuration::Load()
 	TRACEI("[Configuration] [Load]    parsing config root element");
 
 	const TiXmlElement *root=doc.RootElement();
-	if(!root || (strcmp(root->Value(), "PeerGuardian2") && strcmp(root->Value(), "PeerBlock")))
-	{
-		TRACEI("[Configuration] [Load]    ERROR:  Not a valid configuration file!");
-		return false;
-	}
-
 	TRACEI("[Configuration] [Load]    parsing config settings element");
 	if(const TiXmlElement *settings=root->FirstChildElement("Settings")) {
 		GetChild(settings, "Block", this->Block);
@@ -567,7 +520,9 @@ bool Configuration::Load()
 		GetChild(logging, "Cleanup", this->CleanupType);
 		if(const TiXmlElement *c=logging->FirstChildElement("Cleanup")) {
 			int i=0;
-			if(c->Attribute("Interval", &i))
+			const char *value = c->Attribute("Interval");
+            if (value && *value && std::strlen(value) <= 4 && std::strspn(value, "0123456789") == std::strlen(value)
+                && c->QueryIntAttribute("Interval", &i) == TIXML_SUCCESS && i >= 1 && i <= 9999)
 				this->CleanupInterval=(unsigned short)i;
 		}
 
@@ -575,7 +530,9 @@ bool Configuration::Load()
 		if(GetChild(logging, "ArchivePath", p))
 			this->ArchivePath=p;
 
-		GetChild(logging, "MaxHistorySize", this->MaxHistorySize);
+		long long bytes = 0;
+        if (GetChild(logging, "MaxHistorySize", bytes) && bytes >= 0 && bytes <= 9999000000LL)
+            this->MaxHistorySize = bytes;
 
 		GetChild(logging, "HistoryCheckInterval", this->HistoryCheckInterval);
 	}
@@ -648,7 +605,8 @@ bool Configuration::Load()
 		}
 
 		if(const TiXmlElement *lcol=windowing->FirstChildElement("ListManagerColumns")) {
-			int cols[3]={0};
+			int cols[4]={0,0,0,182};
+            GetChild(lcol, "Status", cols[3]);
 
 			GetChild(lcol, "File", cols[0]);
 			GetChild(lcol, "Type", cols[1]);
@@ -689,27 +647,29 @@ bool Configuration::Load()
 		GetChild(updates, "LastUpdate", lastupdate);
 		if(lastupdate.length()>0) {
 			try {
-				this->LastUpdate=boost::lexical_cast<int>(lastupdate);
+				this->LastUpdate=boost::lexical_cast<time_t>(lastupdate);
 			}
 			catch(...) {
 				// keep going
 			}
 		}
 
+		lastupdate.clear();
 		GetChild(updates, "LastArchived", lastupdate);
 		if(lastupdate.length()>0) {
 			try {
-				this->LastArchived=boost::lexical_cast<int>(lastupdate);
+				this->LastArchived=boost::lexical_cast<time_t>(lastupdate);
 			}
 			catch(...) {
 				// keep going
 			}
 		}
 
+		lastupdate.clear();
 		GetChild(updates, "LastStarted", lastupdate);
 		if(lastupdate.length()>0) {
 			try {
-				this->LastStarted=boost::lexical_cast<int>(lastupdate);
+				this->LastStarted=boost::lexical_cast<time_t>(lastupdate);
 			}
 			catch(...) {
 				// keep going
@@ -740,8 +700,7 @@ bool Configuration::Load()
 			for (const TiXmlElement *profile = profiles->FirstChildElement("Profile"); profile != NULL; profile = profile->NextSiblingElement("Profile")) {
 				PortProfile pf;
 				GetChild(profile, "Name", pf.Name);
-				GetChild(profile, "Enabled", pf.Enabled);
-				GetChild(profile, "Type", pf.Type);
+				if (!GetChild(profile, "Enabled", pf.Enabled) || !GetChild(profile, "Type", pf.Type)) continue;
 
 				if (const TiXmlElement *ports = profile->FirstChildElement("Ports")) {
 					for (const TiXmlElement *range = ports->FirstChildElement("Range"); range != NULL; range = range->NextSiblingElement("Range")) {
@@ -756,6 +715,7 @@ bool Configuration::Load()
 								if (end)
 									e = boost::lexical_cast<USHORT>(end);
 
+								if (s > e) continue;
 								PortRange pr;
 								pr.Start = s;
 								pr.End = e;
@@ -776,12 +736,19 @@ bool Configuration::Load()
 
 	TRACEI("[Configuration] [Load]    parsing config lists element");
 	if(const TiXmlElement *lists=root->FirstChildElement("Lists")) {
-		for(const TiXmlElement *list=lists->FirstChildElement("List"); list!=NULL; list=list->NextSiblingElement("List")) {
-			string file, url, type, description, lastupdate, lastdownload;
+		std::set<tstring> keys;
+        for(const TiXmlElement *list=lists->FirstChildElement("List"); list!=NULL; list=list->NextSiblingElement("List")) {
+			tstring file, url, description;
+            string type, lastupdate, lastdownload;
 			bool enabled, failedupdate=false;
 
 			GetChild(list, "File", file);
 			GetChild(list, "Url", url);
+            std::string protectedUrl;
+            if (GetChild(list, "ProtectedUrl", protectedUrl)) {
+                try { url = UnprotectSetting(protectedUrl); }
+                catch (...) { if (!IsViewerMode()) throw; }
+            }
 			GetChild(list, "Type", type);
 			GetChild(list, "Description", description);
 			GetChild(list, "LastUpdate", lastupdate);
@@ -790,13 +757,28 @@ bool Configuration::Load()
 			if(!GetChild(list, "Enabled", enabled))
 				enabled=true;
 
-			if(file.length()>0) {
+			unsigned direction = rules::Both;
+            GetChild(list, "Direction", direction);
+            if (direction < 1 || direction > 3) direction = rules::Both;
+            tstring key;
+            GetChild(list, "Key", key);
+            UUID parsedKey;
+            if (key.size() != 36 || UuidFromStringW(reinterpret_cast<RPC_WSTR>(const_cast<wchar_t*>(key.c_str())), &parsedKey) != RPC_S_OK ||
+                !keys.insert(key).second) {
+                key = NewListKey();
+                keys.insert(key);
+                isDirty = true;
+            } else if (g_viewer) g_viewer->savedSourceKeys.insert(key);
+            if(file.length()>0) {
 				StaticList l;
 
 				l.Type=(type=="allow")?List::Allow:List::Block;
-				l.File=UTF8_TSTRING(file);
-				l.Description=UTF8_TSTRING(description);
+				l.File=file;
+				l.Description=description;
 				l.Enabled=enabled;
+                l.Direction = direction;
+                GetChild(list, "InternetOnly", l.InternetOnly);
+                if (!key.empty()) l.Key = key;
 
 				this->StaticLists.push_back(l);
 			}
@@ -804,14 +786,20 @@ bool Configuration::Load()
 				DynamicList l;
 
 				l.Type=(type=="allow")?List::Allow:List::Block;
-				l.Url=UTF8_TSTRING(url);
-				l.Description=UTF8_TSTRING(description);
+				l.Url=url;
+                if (protectedUrl.empty() && l.DisplayUrl() != url) isDirty = true;
+				l.Description=description;
 				l.Enabled=enabled;
+                l.Direction = direction;
+                GetChild(list, "InternetOnly", l.InternetOnly);
+                if (!key.empty()) l.Key = key;
 				l.FailedUpdate=failedupdate;
+                l.CacheByKey = false;
+                GetChild(list, "CacheByKey", l.CacheByKey);
 
 				if(lastupdate.length()>0) {
 					try {
-						l.LastUpdate=boost::lexical_cast<int>(lastupdate);
+						l.LastUpdate=boost::lexical_cast<time_t>(lastupdate);
 					}
 					catch(...) {
 						// keep going
@@ -820,7 +808,7 @@ bool Configuration::Load()
 
 				if(lastdownload.length()>0) {
 					try {
-						l.LastDownload=boost::lexical_cast<int>(lastdownload);
+						l.LastDownload=boost::lexical_cast<time_t>(lastdownload);
 					}
 					catch(...) {
 						// keep going
@@ -830,15 +818,61 @@ bool Configuration::Load()
 				this->DynamicLists.push_back(l);
 			}
 		}
+        // Older builds named caches by URL CRC32. Two distinct URLs must never adopt one another's cache.
+        std::map<tstring, DynamicList*> legacy;
+        for (auto &item : DynamicLists) if (!item.CacheByKey) {
+            auto seen = legacy.emplace(item.LegacyFile().file_str(), &item);
+            if (!seen.second && seen.first->second->Url != item.Url) {
+                item.CacheByKey = seen.first->second->CacheByKey = true;
+                item.FailedUpdate = seen.first->second->FailedUpdate = true;
+                isDirty = true;
+            }
+        }
+        const bool legacyExceptions = lists->FirstChildElement("Exception") != nullptr;
+        if (!SavedExceptions && legacyExceptions) {
+            exception_file::Rows legacy;
+            const auto readNumber = [](const TiXmlElement *entry, const char *field, unsigned &value) {
+                std::string text;
+                if (!GetChild(entry, field, text) || text.empty() || text.find_first_not_of("0123456789") != text.npos)
+                    return false;
+                try { value = boost::lexical_cast<unsigned>(text); return true; }
+                catch (const boost::bad_lexical_cast &) { return false; }
+            };
+            for (auto e = lists->FirstChildElement("Exception"); e; e = e->NextSiblingElement("Exception")) {
+                rules::Exception ex{};
+                const auto *target = e->FirstChildElement("Target");
+                if (!target || (target->FirstChild() && !GetChild(e, "Target", ex.target)) ||
+                    !readNumber(e, "First", ex.range.first) || !readNumber(e, "Last", ex.range.last) ||
+                    !readNumber(e, "Direction", ex.direction) || ex.range.first > ex.range.last ||
+                    ex.direction < rules::Inbound || ex.direction > rules::Both)
+                    throw std::runtime_error("Cannot migrate an invalid rule from peerblock.conf.");
+                legacy.push_back(std::move(ex));
+            }
+            Exceptions.swap(legacy);
+        }
+        if (legacyExceptions && !IsViewerMode()) {
+            // Write the dedicated list first. A restart after either rename uses the new list, including an empty one.
+            if (!SavedExceptions) {
+                auto migrated = std::make_shared<const exception_file::Rows>(Exceptions);
+                exception_file::Write(directory, {}, *migrated);
+                SavedExceptions = std::move(migrated);
+            }
+            isDirty = true;
+        }
 	}
 
 	TRACEI("[Configuration] [Load]    parsing I-Blocklist Subscription element");
 	if(const TiXmlElement *ibl=root->FirstChildElement("I-Blocklist")) {
-		GetChild(ibl, "Username", this->IblUsername);
-		GetChild(ibl, "PIN", this->IblPin);
+		if (!IsViewerMode()) {
+            std::string username, pin;
+            if (GetChild(ibl, "ProtectedUsername", username)) IblUsername = UnprotectSetting(username);
+            else if (GetChild(ibl, "Username", IblUsername) && !IblUsername.empty()) isDirty = true;
+            if (GetChild(ibl, "ProtectedPIN", pin)) IblPin = UnprotectSetting(pin);
+            else if (GetChild(ibl, "PIN", IblPin) && !IblPin.empty()) isDirty = true;
+        }
 	}
 
-    if (isDirty) {
+    if (isDirty && !IsViewerMode()) {
     	TRACEI("[Configuration] [Load]    config loaded dirty, saving");
         Save();
     }
@@ -868,10 +902,10 @@ static bool RectValid(const RECT &rc) {
 //
 void Configuration::Save(const TCHAR * _filename)
 {
+    if (IsViewerMode()) return;
 	TRACEI("[Configuration] [Save]  > Entering routine.");
-
-	if (TempAllowingHttpShort || TempAllowingHttpLong)
-		SetBlockHttp(this->PortSet.AllowHttp);	// make sure we don't accidentally startup allowed
+    static ::mutex writer;
+    ::mutex::scoped_lock guard(writer);
 
 	TiXmlDocument doc;
 	doc.InsertEndChild(TiXmlDeclaration("1.0", "UTF-8", "yes"));
@@ -881,6 +915,7 @@ void Configuration::Save(const TCHAR * _filename)
 	{
 		TiXmlElement *settings=InsertChild(root, "Settings");
 
+		InsertChild(settings, "Block", this->Block);
 		InsertChild(settings, "AllowLocal", this->AllowLocal);
 		InsertChild(settings, "CacheCrc", this->CacheCrc);
 		InsertChild(settings, "BlinkOnBlock", this->BlinkOnBlock);
@@ -990,6 +1025,7 @@ void Configuration::Save(const TCHAR * _filename)
 			InsertChild(lcol, "File", this->ListManagerColumns[0]);
 			InsertChild(lcol, "Type", this->ListManagerColumns[1]);
 			InsertChild(lcol, "Description", this->ListManagerColumns[2]);
+            InsertChild(lcol, "Status", this->ListManagerColumns[3]);
 		}
 
 		{
@@ -1019,19 +1055,19 @@ void Configuration::Save(const TCHAR * _filename)
 
 		TiXmlElement *lastupdate=InsertChild(updates, "LastUpdate");
 		if(this->LastUpdate) {
-			string t=boost::lexical_cast<string>((int)this->LastUpdate);
+			string t=boost::lexical_cast<string>(this->LastUpdate);
 			lastupdate->InsertEndChild(TiXmlText(t));
 		}
 
 		TiXmlElement *lastarchived=InsertChild(updates, "LastArchived");
 		if(this->LastArchived) {
-			string t=boost::lexical_cast<string>((int)this->LastArchived);
+			string t=boost::lexical_cast<string>(this->LastArchived);
 			lastarchived->InsertEndChild(TiXmlText(t));
 		}
 
 		TiXmlElement *laststarted=InsertChild(updates, "LastStarted");
 		if(this->LastStarted) {
-			string t=boost::lexical_cast<string>((int)this->LastStarted);
+			string t=boost::lexical_cast<string>(this->LastStarted);
 			laststarted->InsertEndChild(TiXmlText(t));
 		}
 	}
@@ -1046,7 +1082,7 @@ void Configuration::Save(const TCHAR * _filename)
 	{
 		TiXmlElement *portset = InsertChild(root, "PortSet");
 
-		InsertChild(portset, "AllowHttp", this->PortSet.AllowHttp);
+		InsertChild(portset, "AllowHttp", this->PortSet.AllowHttp && !TempAllowingHttpShort && !TempAllowingHttpLong);
 		InsertChild(portset, "AllowFtp", this->PortSet.AllowFtp);
 		InsertChild(portset, "AllowSmtp", this->PortSet.AllowSmtp);
 		InsertChild(portset, "AllowPop3", this->PortSet.AllowPop3);
@@ -1071,7 +1107,6 @@ void Configuration::Save(const TCHAR * _filename)
 
 	{
 		TiXmlElement *lists=InsertChild(root, "Lists");
-
 		for(vector<StaticList>::size_type i=0; i<this->StaticLists.size(); i++) {
 			TiXmlElement *list=InsertChild(lists, "List");
 
@@ -1079,26 +1114,36 @@ void Configuration::Save(const TCHAR * _filename)
 			InsertChild(list, "Type", (this->StaticLists[i].Type==List::Allow)?"allow":"block");
 			InsertChild(list, "Description", this->StaticLists[i].Description);
 			InsertChild(list, "Enabled", this->StaticLists[i].Enabled);
+            InsertChild(list, "Direction", this->StaticLists[i].Direction);
+            InsertChild(list, "InternetOnly", this->StaticLists[i].InternetOnly);
+            InsertChild(list, "Key", this->StaticLists[i].Key);
 		}
 
 		for(vector<DynamicList>::size_type i=0; i<this->DynamicLists.size(); i++) {
 			TiXmlElement *list=InsertChild(lists, "List");
 
-			InsertChild(list, "Url", this->DynamicLists[i].Url);
+			const auto &feed = this->DynamicLists[i];
+            const auto displayed = feed.DisplayUrl();
+            InsertChild(list, "Url", displayed);
+            if (displayed != feed.Url) InsertChild(list, "ProtectedUrl", ProtectSetting(feed.Url));
 			InsertChild(list, "Type", (this->DynamicLists[i].Type==List::Allow)?"allow":"block");
 			InsertChild(list, "Description", this->DynamicLists[i].Description);
 			InsertChild(list, "Enabled", this->DynamicLists[i].Enabled);
+            InsertChild(list, "Direction", this->DynamicLists[i].Direction);
+            InsertChild(list, "InternetOnly", feed.InternetOnly);
+            InsertChild(list, "Key", this->DynamicLists[i].Key);
 			InsertChild(list, "FailedUpdate", this->DynamicLists[i].FailedUpdate);
+            InsertChild(list, "CacheByKey", this->DynamicLists[i].CacheByKey);
 
 			TiXmlElement *lastupdate=InsertChild(list, "LastUpdate");
 			if(this->DynamicLists[i].LastUpdate) {
-				string s=boost::lexical_cast<string>((int)this->DynamicLists[i].LastUpdate);
+				string s=boost::lexical_cast<string>(this->DynamicLists[i].LastUpdate);
 				lastupdate->InsertEndChild(TiXmlText(s));
 			}
 
 			TiXmlElement *lastdownload=InsertChild(list, "LastDownload");
 			if(this->DynamicLists[i].LastDownload) {
-				string s=boost::lexical_cast<string>((int)this->DynamicLists[i].LastDownload);
+				string s=boost::lexical_cast<string>(this->DynamicLists[i].LastDownload);
 				lastdownload->InsertEndChild(TiXmlText(s));
 			}
 		}
@@ -1107,26 +1152,23 @@ void Configuration::Save(const TCHAR * _filename)
 	{
 		TiXmlElement *ibl=InsertChild(root, "I-Blocklist");
 
-		InsertChild(ibl, "Username", this->IblUsername);
-		InsertChild(ibl, "PIN", this->IblPin);
+		if (!IblUsername.empty()) InsertChild(ibl, "ProtectedUsername", ProtectSetting(IblUsername));
+        if (!IblPin.empty()) InsertChild(ibl, "ProtectedPIN", ProtectSetting(IblPin));
 	}
 
 	// First save to a temp-file
 	std::wstring tempfile = _filename;
 	tempfile += L".tmp";
-	FILE *fp=_tfopen((path::base_dir()/tempfile.c_str()).file_str().c_str(), _T("w"));
-	if(!fp)
-	{
-		TRACEERR("[Configuration] [Save]", L"Can't open file", GetLastError());
-		throw runtime_error("unable to save configuration");
-	}
-	{
-		boost::shared_ptr<void> ptr(fp, fclose);
-		doc.Print(fp);
-	}
+    const path temporary = path::base_dir()/tempfile.c_str();
+    std::unique_ptr<FILE, decltype(&fclose)> fp(_tfopen(temporary.c_str(), _T("wb")), &fclose);
+    if (!fp) throw runtime_error("Unable to open temporary configuration");
+    const bool written = doc.SaveFile(fp.get()) && fflush(fp.get()) == 0 && _commit(_fileno(fp.get())) == 0;
+    const int closed = fclose(fp.release());
+    if (!written || closed != 0)
+        throw runtime_error("Unable to write the configuration. The previous file was preserved.");
 
 	// Now, only after that's done should we overwrite the original
-	path::move((path::base_dir()/tempfile.c_str()), (path::base_dir()/_filename), true);
+	path::move(temporary, path::base_dir()/_filename, true);
 
 	TRACEI("[Configuration] [Save]  < Leaving routine.");
 
@@ -1149,6 +1191,16 @@ void Configuration::Save(const TCHAR * _filename)
 ///   True if we generated a new ID, false if not.
 /// </returns>
 //
+tstring NewListKey() {
+    UUID uuid;
+    const auto status = UuidCreate(&uuid);
+    if (status != RPC_S_OK && status != RPC_S_UUID_LOCAL_ONLY) throw std::runtime_error("Cannot assign a list identifier");
+    RPC_WSTR text = nullptr;
+    if (UuidToStringW(&uuid, &text) != RPC_S_OK) throw std::runtime_error("Cannot format list identifier");
+    std::unique_ptr<std::remove_pointer<RPC_WSTR>::type, void(*)(RPC_WSTR)> guard(text, [](RPC_WSTR p) { RpcStringFreeW(&p); });
+    return reinterpret_cast<const wchar_t*>(text);
+}
+
 bool Configuration::EnsureUniqueId()
 {
     if (!UniqueId.empty()) {

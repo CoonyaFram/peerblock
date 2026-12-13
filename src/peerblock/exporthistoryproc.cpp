@@ -21,6 +21,7 @@
 */
 
 #include "stdafx.h"
+#include "safe_output.h"
 #include "resource.h"
 using namespace std;
 using namespace sqlite3x;
@@ -47,10 +48,8 @@ static ostream& operator<<(ostream &os, const SYSTEMTIME &st) {
 class ExportFuncs {
 private:
 	HWND hwnd;
+	std::unique_ptr<SafeOutput> output;
 	ofstream fs;
-	boost::shared_ptr<sqlite3_command> cmd;
-	sqlite3_reader reader;
-	sqlite3_lock lock;
 
 	static void FormatIp(ostream &os, unsigned int ip, unsigned short port) {
 		const unsigned char *bytes=reinterpret_cast<const unsigned char*>(&ip);
@@ -60,20 +59,19 @@ private:
 	}
 
 public:
-	ExportFuncs(HWND hwnd) : hwnd(hwnd),lock(g_con, false, false) {
+	ExportFuncs(HWND hwnd) : hwnd(hwnd) {
 		path p=GetDlgItemText(hwnd, IDC_FILE);
 		if(!p.has_root()) p=path::base_dir()/p;
 
-		fs.open(TSTRING_MBS(p.file_str()).c_str());
-	}
-	~ExportFuncs() {
-		reader.close();
-		cmd=boost::shared_ptr<sqlite3_command>();
+		output.reset(new SafeOutput(p.file_str()));
+        fs.exceptions(ios::badbit | ios::failbit);
+        fs.open(output->name().c_str());
 	}
 
+	void Commit() { fs.close(); output->commit(); }
 	bool IsOpen() const { return fs.is_open(); }
 
-	int Init() {
+	void Run(const LoadingProgress &progress) {
 		string query, cquery;
 		{
 			ostringstream ss, css;
@@ -121,8 +119,8 @@ public:
 					css << " and";
 				}
 
-				ss << " time<julianday('" << st << "', 'utc', '+1 day')";
-				css << " time<julianday('" << st << "', 'utc', '+1 day')";
+				ss << " time<julianday('" << st << "', '+1 day', 'utc')";
+				css << " time<julianday('" << st << "', '+1 day', 'utc')";
 			}
 
 			if(IsDlgButtonChecked(hwnd, IDC_PROTOCOL)==BST_CHECKED) {
@@ -160,60 +158,40 @@ public:
 			cquery=css.str();
 		}
 
-		int ret;
+        sqlite3_lock lock(g_con);
+        int total = g_con.executeint(cquery);
+        sqlite3_command cmd(g_con, query);
+        auto reader = cmd.executereader();
+        for (size_t done = 0; progress(done, total) && reader.read(); ++done) {
+			string name=reader.getstring(1);
+			if(name=="n/a") name.clear();
 
-		try {
-			lock.enter();
-			ret=g_con.executeint(cquery);
-			cmd=boost::shared_ptr<sqlite3_command>(new sqlite3_command(g_con, query));
-			reader=cmd->executereader();
-		}
-		catch(exception &ex) {
-			ExceptionBox(hwnd, ex, __FILE__, __LINE__);
-			return 0;
-		}
-
-		return ret;
-	}
-
-	bool Process() {
-		try {
-			if(reader.read()) {
-				string name=reader.getstring(1);
-				if(name=="n/a") name.clear();
-
-				const char *protocol;
-				switch(reader.getint(6)) {
-					case IPPROTO_ICMP: protocol="ICMP"; break;
-					case IPPROTO_IGMP: protocol="IGMP"; break;
-					case IPPROTO_GGP: protocol="Gateway^2"; break;
-					case IPPROTO_TCP: protocol="TCP"; break;
-					case IPPROTO_PUP: protocol="PUP"; break;
-					case IPPROTO_UDP: protocol="UDP"; break;
-					case IPPROTO_IDP: protocol="XNS IDP"; break;
-					case IPPROTO_ND: protocol="NetDisk"; break;
-					default: protocol="Unknown"; break;
-				}
-
-				fs << reader.getstring(0) << ';'
-					<< name << ';';
-
-				FormatIp(fs, (unsigned int)reader.getint(2), (unsigned short)reader.getint(3));
-				fs << ';';
-
-				FormatIp(fs, (unsigned int)reader.getint(4), (unsigned short)reader.getint(5));
-				fs << ';'
-					<< protocol << ';'
-					<< (reader.getint(7)?"Blocked":"Allowed") << endl;
-
-				return true;
+			const char *protocol;
+			switch(reader.getint(6)) {
+				case IPPROTO_ICMP: protocol="ICMP"; break;
+				case IPPROTO_IGMP: protocol="IGMP"; break;
+				case IPPROTO_GGP: protocol="Gateway^2"; break;
+				case IPPROTO_TCP: protocol="TCP"; break;
+				case IPPROTO_PUP: protocol="PUP"; break;
+				case IPPROTO_UDP: protocol="UDP"; break;
+				case IPPROTO_IDP: protocol="XNS IDP"; break;
+				case IPPROTO_ND: protocol="NetDisk"; break;
+				default: protocol="Unknown"; break;
 			}
-			else return false;
-		}
-		catch(exception &ex) {
-			ExceptionBox(hwnd, ex, __FILE__, __LINE__);
-			return false;
-		}
+
+			fs << reader.getstring(0) << ';'
+				<< name << ';';
+
+			FormatIp(fs, (unsigned int)reader.getint(2), (unsigned short)reader.getint(3));
+			fs << ';';
+
+			FormatIp(fs, (unsigned int)reader.getint(4), (unsigned short)reader.getint(5));
+			fs << ';'
+				<< protocol << ';'
+				<< (reader.getint(7)?"Blocked":"Allowed") << '\n';
+
+        }
+        if (!fs) throw std::runtime_error("Could not write the history export");
 	}
 };
 
@@ -237,11 +215,12 @@ static void ExportHistory_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNo
 			OPENFILENAME ofn={0};
 			ofn.lStructSize=sizeof(ofn);
 			ofn.hwndOwner=hwnd;
-			ofn.lpstrFilter=_T("Text Files (*.txt)\0*.txt\0All Files (*.*)\0*.*\0");
+			const auto fileTypes = ui::FileTypes(_T("Text Files (*.txt)\0*.txt\0All Files (*.*)\0*.*\0"));
+			ofn.lpstrFilter = fileTypes.c_str();
 			ofn.lpstrDefExt=_T("txt");
 			ofn.lpstrFile=file;
 			ofn.nMaxFile=MAX_PATH;
-			ofn.Flags=OFN_HIDEREADONLY|OFN_PATHMUSTEXIST;
+			ofn.Flags=OFN_OVERWRITEPROMPT|OFN_HIDEREADONLY|OFN_PATHMUSTEXIST;
 
 			if(GetSaveFileName(&ofn)) {
 				path p=path::relative_to(path::base_dir(), file);
@@ -260,10 +239,12 @@ static void ExportHistory_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNo
 					LoadingData data;
 
 					data.Title=str.c_str();
-					data.InitFunc=boost::bind(&ExportFuncs::Init, &funcs);
-					data.ProcessFunc=boost::bind(&ExportFuncs::Process, &funcs);
+                    data.Run = [&](const LoadingProgress &progress) { funcs.Run(progress); };
 
-					DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LOADING), hwnd, Loading_DlgProc, (LPARAM)&data);
+					auto completed = DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LOADING), hwnd, Loading_DlgProc, (LPARAM)&data);
+                    if (data.Error) std::rethrow_exception(data.Error);
+                    if (completed != 0 || !data.Completed) return;
+                    funcs.Commit();
 
 					EndDialog(hwnd, IDOK);
 				}
@@ -320,6 +301,7 @@ static BOOL ExportHistory_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 }
 
 INT_PTR CALLBACK ExportHistory_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		switch(msg) {
 			HANDLE_MSG(hwnd, WM_COMMAND, ExportHistory_OnCommand);

@@ -26,76 +26,48 @@ using namespace std;
 
 static const UINT DESTROY_TIMER=1;
 
-static HGLOBAL LoadResource(HMODULE hModule, LPCTSTR lpResName, LPCTSTR type) {
-	HRSRC res=FindResource(hModule, lpResName, type);
-	DWORD size=SizeofResource(hModule, res);
-	HGLOBAL resdata=LoadResource(hModule, res);
-	void *data=LockResource(resdata);
-
-	HGLOBAL clone=GlobalAlloc(GMEM_MOVEABLE, size);
-	memcpy(GlobalLock(clone), data, size);
-	GlobalUnlock(clone);
-
-	UnlockResource(resdata);
-	FreeResource(resdata);
-
-	return clone;
-}
-
-static IPicture* LoadImage(LPCTSTR image) {
-	HGLOBAL data=LoadResource(GetModuleHandle(NULL), image, _T("BINARY"));
-
-	IStream *stream;
-	CreateStreamOnHGlobal(data, TRUE, &stream);
-
-	IPicture *picture;
-	OleLoadPicture(stream, 0, FALSE, IID_IPicture, (void**)&picture);
-
-	stream->Release();
-
-	return picture;
-}
-
 static IPicture *g_img;
 
-static void Splash_OnDestroy(HWND hwnd) {
-	g_img->Release();
+static void Splash_OnDestroy(HWND) {
+    if (g_img) { g_img->Release(); g_img = NULL; }
 }
 
-static const int HIMETRIC_PER_INCH=2540;
-
-static BOOL Splash_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam) {
-	boost::mt19937 rgen;
-	rgen.seed((boost::uint32_t)time(NULL));
-
-	g_img=LoadImage(MAKEINTRESOURCE(IDR_SPLASH));
-
-	HDC dc=GetDC(NULL);
-	int ppix = GetDeviceCaps(dc, LOGPIXELSX);
-	int ppiy = GetDeviceCaps(dc, LOGPIXELSY);
-	ReleaseDC(NULL, dc);
-
-	int width, height;
-	g_img->get_Width((OLE_XSIZE_HIMETRIC*)&width);
-	g_img->get_Height((OLE_YSIZE_HIMETRIC*)&height);
-
-	width=(ppix*width + HIMETRIC_PER_INCH/2)/HIMETRIC_PER_INCH;
-	height=(ppiy*height + HIMETRIC_PER_INCH/2)/HIMETRIC_PER_INCH;
-
-	RECT rc;
-	GetClientRect(GetDesktopWindow(), &rc);
-
-	MoveWindow(hwnd, rc.right/2-width/2, rc.bottom/2-height/2, width, height, TRUE);
-	MoveWindow(GetDlgItem(hwnd, IDC_PICTURE), 0, 0, width, height, TRUE);
-
-	HANDLE bitmap;
-	g_img->get_Handle((OLE_HANDLE*)&bitmap);
-
-	SendDlgItemMessage(hwnd, IDC_PICTURE, STM_SETIMAGE, IMAGE_BITMAP, (LPARAM)bitmap);
-
-	SetTimer(hwnd, DESTROY_TIMER, 1000, NULL);
-
-	return FALSE;
+static BOOL Splash_OnInitDialog(HWND hwnd, HWND, LPARAM) {
+    HMODULE module = GetModuleHandle(NULL);
+    HRSRC resource = FindResource(module, MAKEINTRESOURCE(IDR_SPLASH), _T("BINARY"));
+    const DWORD size = resource ? SizeofResource(module, resource) : 0;
+    const BYTE *data = size ? static_cast<const BYTE*>(LockResource(LoadResource(module, resource))) : NULL;
+    IStream *stream = data ? SHCreateMemStream(data, size) : NULL;
+    if (stream) {
+        OleLoadPicture(stream, 0, FALSE, IID_IPicture, reinterpret_cast<void**>(&g_img));
+        stream->Release();
+    }
+    OLE_XSIZE_HIMETRIC imageWidth;
+    OLE_YSIZE_HIMETRIC imageHeight;
+    OLE_HANDLE bitmap = 0;
+    if (!g_img || FAILED(g_img->get_Width(&imageWidth)) || FAILED(g_img->get_Height(&imageHeight)) ||
+        FAILED(g_img->get_Handle(&bitmap))) {
+        EndDialog(hwnd, 0);
+        return FALSE;
+    }
+    MONITORINFO monitor = {sizeof(monitor)};
+    GetMonitorInfo(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), &monitor);
+#if _WIN32_WINNT >= 0x0A00
+    const UINT dpi = GetDpiForWindow(hwnd);
+#else
+    HDC dc = GetDC(hwnd);
+    const UINT dpi = dc ? GetDeviceCaps(dc, LOGPIXELSX) : 96;
+    if (dc) ReleaseDC(hwnd, dc);
+#endif
+    const int width = MulDiv(imageWidth, dpi, 2540);
+    const int height = MulDiv(imageHeight, dpi, 2540);
+    const RECT &work = monitor.rcWork;
+    MoveWindow(hwnd, work.left + (work.right - work.left - width) / 2,
+        work.top + (work.bottom - work.top - height) / 2, width, height, TRUE);
+    MoveWindow(GetDlgItem(hwnd, IDC_PICTURE), 0, 0, width, height, TRUE);
+    SendDlgItemMessage(hwnd, IDC_PICTURE, STM_SETIMAGE, IMAGE_BITMAP, (LPARAM)bitmap);
+    SetTimer(hwnd, DESTROY_TIMER, 1000, NULL);
+    return FALSE;
 }
 
 static void Splash_OnTimer(HWND hwnd, UINT id) {
@@ -106,6 +78,7 @@ static void Splash_OnTimer(HWND hwnd, UINT id) {
 }
 
 INT_PTR CALLBACK Splash_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		switch(msg) {
 			HANDLE_MSG(hwnd, WM_DESTROY, Splash_OnDestroy);

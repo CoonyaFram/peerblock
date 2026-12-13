@@ -32,83 +32,60 @@ public:
 	utf8_error(const char *msg) : runtime_error(msg) {}
 };
 
-template<typename InputIterator>
-static wchar_t decode_utf8(InputIterator &iter) {
-	wchar_t ret;
-
-	if(((*iter)&0x80) == 0) {
-		ret=*iter++;
-	}
-	else if(((*iter)&0x20) == 0) {
-		ret=(
-				(((wchar_t)((*iter++)&0x1F)) << 6) |
-				((wchar_t)((*iter++)&0x3F))
-			);
-	}
-	else if(((*iter)&0x10) == 0) {
-		ret=(
-				(((wchar_t)((*iter++)&0x0F)) << 12) |
-				(((wchar_t)((*iter++)&0x3F)) << 6) |
-				((wchar_t)((*iter++)&0x3F))
-			);
-	}
-	else throw utf8_error("utf-8 not convertable to utf-16");
-
-	return ret;
-}
-
 template<typename InputIterator, typename OutputIterator>
 static OutputIterator utf8_wchar(InputIterator first, InputIterator last, OutputIterator dest) {
-	for(; first!=last; ++dest)
-		*dest=decode_utf8(first);
-	return dest;
-}
-
-template<typename InputIterator, typename OutputIterator>
-static void encode_wchar(InputIterator iter, OutputIterator &dest) {
-	if(*iter <= 0x007F) {
-		*dest=(char)*iter;
-		++dest;
-	}
-	else if(*iter <= 0x07FF) {
-		*dest = (char)(
-					0xC0 |
-					((*iter & 0x07C0) >> 6)
-				);
-		++dest;
-
-		*dest = (char)(
-					0x80 |
-					(*iter & 0x003F)
-				);
-		++dest;
-	}
-	else {
-		*dest = (char)(
-					0xE0 |
-					((*iter & 0xF000) >> 12)
-				);
-		++dest;
-
-		*dest = (char)(
-					0x80 |
-					((*iter & 0x0FC0) >> 6)
-				);
-		++dest;
-
-		*dest = (char)(
-					0x80 |
-					(*iter & 0x003F)
-				);
-		++dest;
-	}
+    while (first != last) {
+        unsigned int lead = static_cast<unsigned char>(*first++), value;
+        unsigned int remaining, minimum;
+        if (lead < 0x80) { *dest++ = static_cast<wchar_t>(lead); continue; }
+        if (lead >= 0xc2 && lead <= 0xdf) { value = lead & 31; remaining = 1; minimum = 0x80; }
+        else if (lead >= 0xe0 && lead <= 0xef) { value = lead & 15; remaining = 2; minimum = 0x800; }
+        else if (lead >= 0xf0 && lead <= 0xf4) { value = lead & 7; remaining = 3; minimum = 0x10000; }
+        else throw utf8_error("invalid UTF-8 lead byte");
+        while (remaining--) {
+            if (first == last) throw utf8_error("incomplete UTF-8 label");
+            unsigned int next = static_cast<unsigned char>(*first++);
+            if ((next & 0xc0) != 0x80) throw utf8_error("invalid UTF-8 continuation");
+            value = (value << 6) | (next & 63);
+        }
+        if (value < minimum || (value >= 0xd800 && value <= 0xdfff) || value > 0x10ffff)
+            throw utf8_error("invalid Unicode scalar");
+        if (sizeof(wchar_t) == 2 && value > 0xffff) {
+            value -= 0x10000;
+            *dest++ = static_cast<wchar_t>(0xd800 + (value >> 10));
+            value = 0xdc00 + (value & 1023);
+        }
+        *dest++ = static_cast<wchar_t>(value);
+    }
+    return dest;
 }
 
 template<typename InputIterator, typename OutputIterator>
 static OutputIterator wchar_utf8(InputIterator first, InputIterator last, OutputIterator dest) {
-	for(; first!=last; ++first)
-		encode_wchar(first, dest);
-	return dest;
+    while (first != last) {
+        unsigned int value = static_cast<unsigned int>(*first++);
+        if (sizeof(wchar_t) == 2 && value >= 0xd800 && value <= 0xdbff) {
+            if (first == last || *first < 0xdc00 || *first > 0xdfff)
+                throw utf8_error("incomplete UTF-16 label");
+            value = 0x10000 + ((value - 0xd800) << 10) + (*first++ - 0xdc00);
+        }
+        if ((value >= 0xd800 && value <= 0xdfff) || value > 0x10ffff)
+            throw utf8_error("invalid Unicode scalar");
+        if (value < 0x80) { *dest++ = static_cast<char>(value); continue; }
+        if (value < 0x800) {
+            *dest++ = static_cast<char>(0xc0 | (value >> 6));
+        } else {
+            if (value < 0x10000) {
+                *dest++ = static_cast<char>(0xe0 | (value >> 12));
+            } else {
+                *dest++ = static_cast<char>(0xf0 | (value >> 18));
+                *dest++ = static_cast<char>(0x80 | ((value >> 12) & 63));
+            }
+            *dest++ = static_cast<char>(0x80 | ((value >> 6) & 63));
+        }
+        *dest++ = static_cast<char>(0x80 | (value & 63));
+    }
+    return dest;
 }
 
 static void utf8_wchar(const std::string &utf8, std::wstring &wchar) {

@@ -1,3 +1,5 @@
+The Windows 11 build resolves curl, SQLite and zlib from the pinned vcpkg manifest in build/windows. The copies of those three libraries below are retained for the historical projects.
+
 7-Zip LZMA SDK version 9.20
 License:  Public Domain
 Website:  http://www.7-zip.org

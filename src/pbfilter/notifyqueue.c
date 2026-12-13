@@ -24,197 +24,129 @@
 #include <wdm.h>
 #include "internal.h"
 
-typedef struct __pb_notifynode {
-	LIST_ENTRY entry;
-	PBNOTIFICATION notification;
-} PBNOTIFYNODE;
-
-typedef struct __pb_irpnode {
-	LIST_ENTRY entry;
-	PIRP irp;
-} PBIRPNODE;
-
-typedef union TAG_PBLISTNODE {
-	PBNOTIFYNODE nn;
-	PBIRPNODE in;
-} PBLISTNODE;
-
 void InitNotificationQueue(NOTIFICATION_QUEUE *queue)
 {
-	DbgPrint("pbfilter:  > Entering InitNotificationQueue()\n");
-	InitializeListHead(&queue->irp_list);
-	InitializeListHead(&queue->notification_list);
-	ExInitializeNPagedLookasideList(&queue->lookaside, NULL, NULL, 0, sizeof(PBLISTNODE), '02GP', 0);
-	KeInitializeSpinLock(&queue->lock);
-	queue->queued = 0;
-	DbgPrint("pbfilter:  < Leaving InitNotificationQueue()\n");
+    KeInitializeSpinLock(&queue->lock);
+    InitializeListHead(&queue->readers);
+    queue->head = queue->count = 0;
+    queue->open = FALSE;
+}
+
+void OpenNotificationQueue(NOTIFICATION_QUEUE *queue)
+{
+    KIRQL irql;
+    KeAcquireSpinLock(&queue->lock, &irql);
+    queue->blockedEnqueued = 0;
+    queue->open = TRUE;
+    KeReleaseSpinLock(&queue->lock, irql);
+}
+
+static void CompleteRead(PIRP irp, NTSTATUS status)
+{
+    irp->IoStatus.Status = status;
+    irp->IoStatus.Information = NT_SUCCESS(status) ? sizeof(PBNOTIFICATION) : 0;
+    IoCompleteRequest(irp, IO_NO_INCREMENT);
+}
+
+static DRIVER_CANCEL CancelRead;
+static void CancelRead(PDEVICE_OBJECT device, PIRP irp)
+{
+    NOTIFICATION_QUEUE *queue = &((PBINTERNAL *)device->DeviceExtension)->queue;
+    KIRQL irql;
+    IoReleaseCancelSpinLock(irp->CancelIrql);
+    KeAcquireSpinLock(&queue->lock, &irql);
+    RemoveEntryList(&irp->Tail.Overlay.ListEntry);
+    KeReleaseSpinLock(&queue->lock, irql);
+    CompleteRead(irp, STATUS_CANCELLED);
+}
+
+/* Called under queue->lock. A NULL old cancel routine means CancelRead owns the IRP. */
+static PIRP TakeReader(NOTIFICATION_QUEUE *queue)
+{
+    PLIST_ENTRY e;
+    for (e = queue->readers.Flink; e != &queue->readers; e = e->Flink) {
+        PIRP irp = CONTAINING_RECORD(e, IRP, Tail.Overlay.ListEntry);
+        if (IoSetCancelRoutine(irp, NULL)) {
+            RemoveEntryList(e);
+            return irp;
+        }
+    }
+    return NULL;
 }
 
 void DestroyNotificationQueue(NOTIFICATION_QUEUE *queue)
 {
-	DbgPrint("pbfilter:  > Entering DestroyNotificationQueue()\n");
-
-	DbgPrint("pbfilter:    freeing notification-list\n");
-	while(!IsListEmpty(&queue->notification_list))
-	{
-		PBNOTIFYNODE *notifynode = (PBNOTIFYNODE*)RemoveHeadList(&queue->notification_list);
-		ExFreeToNPagedLookasideList(&queue->lookaside, notifynode);
-	}
-
-	DbgPrint("pbfilter:    freeing irp-list\n");
-	while(!IsListEmpty(&queue->irp_list))
-	{
-		PBIRPNODE *irpnode = (PBIRPNODE*)RemoveHeadList(&queue->irp_list);
-
-		irpnode->irp->IoStatus.Status = STATUS_CANCELLED;
-		irpnode->irp->IoStatus.Information = 0;
-
-		IoCompleteRequest(irpnode->irp, IO_NO_INCREMENT);
-
-		ExFreeToNPagedLookasideList(&queue->lookaside, irpnode);
-	}
-
-	DbgPrint("pbfilter:    deleting non-paged lookaside list\n");
-	ExDeleteNPagedLookasideList(&queue->lookaside);
-	DbgPrint("pbfilter:  < Leaving DestroyNotificationQueue()\n");
+    KIRQL irql;
+    LIST_ENTRY pending;
+    PIRP irp;
+    InitializeListHead(&pending);
+    KeAcquireSpinLock(&queue->lock, &irql);
+    queue->open = FALSE;
+    queue->head = queue->count = 0;
+    while ((irp = TakeReader(queue)) != NULL)
+        InsertTailList(&pending, &irp->Tail.Overlay.ListEntry);
+    KeReleaseSpinLock(&queue->lock, irql);
+    while (!IsListEmpty(&pending)) {
+        PLIST_ENTRY entry = RemoveHeadList(&pending);
+        CompleteRead(CONTAINING_RECORD(entry, IRP, Tail.Overlay.ListEntry), STATUS_CANCELLED);
+    }
 }
 
-void Notification_Send(NOTIFICATION_QUEUE *queue, const PBNOTIFICATION *notification)
+PIRP Notification_Queue(NOTIFICATION_QUEUE *queue, const PBNOTIFICATION *notification)
 {
-	KIRQL irq;
-
-	KeAcquireSpinLock(&queue->lock, &irq);
-
-	if(IsListEmpty(&queue->irp_list))
-	{
-		if(queue->queued < 64)
-		{
-			PBNOTIFYNODE *notifynode;
-
-			notifynode = ExAllocateFromNPagedLookasideList(&queue->lookaside);
-
-			InitializeListHead(&notifynode->entry);
-			RtlCopyMemory(&notifynode->notification, notification, sizeof(PBNOTIFICATION));
-
-			InsertTailList(&queue->notification_list, &notifynode->entry);
-			++queue->queued;
-		}
-
-		KeReleaseSpinLock(&queue->lock, irq);
-	}
-	else
-	{
-		PBIRPNODE *irpnode = (PBIRPNODE*)RemoveHeadList(&queue->irp_list);
-		PBNOTIFICATION *irpnotification = irpnode->irp->AssociatedIrp.SystemBuffer;
-		PIRP irp;
-
-		RtlCopyMemory(irpnotification, notification, sizeof(PBNOTIFICATION));
-
-		irp = irpnode->irp;
-		ExFreeToNPagedLookasideList(&queue->lookaside, irpnode);
-
-		KeReleaseSpinLock(&queue->lock, irq);
-
-		irp->IoStatus.Status = STATUS_SUCCESS;
-		irp->IoStatus.Information = sizeof(PBNOTIFICATION);
-
-		IoCompleteRequest(irp, IO_NO_INCREMENT);
-	}
+    KIRQL irql;
+    PIRP reader = NULL;
+    KeAcquireSpinLock(&queue->lock, &irql);
+    if (queue->open) {
+        reader = TakeReader(queue);
+        if (!notification->action && (reader || queue->count < PB_NOTIFICATION_CAPACITY)) ++queue->blockedEnqueued;
+        if (reader) {
+            RtlCopyMemory(reader->AssociatedIrp.SystemBuffer, notification, sizeof(*notification));
+        } else if (queue->count < PB_NOTIFICATION_CAPACITY) {
+            queue->notifications[(queue->head + queue->count) % PB_NOTIFICATION_CAPACITY] = *notification;
+            ++queue->count;
+        }
+    }
+    KeReleaseSpinLock(&queue->lock, irql);
+    return reader;
 }
 
-static void Notification_OnCancel(PDEVICE_OBJECT device, PIRP irp)
-{
-	KIRQL irq;
-	NOTIFICATION_QUEUE *queue = &((PBINTERNAL*)device->DeviceExtension)->queue;
-	LIST_ENTRY *iter;
-	int found = 0;
+void Notification_Finish(PIRP reader) {
+    if (reader) CompleteRead(reader, STATUS_SUCCESS);
+}
 
-	DbgPrint("pbfilter:    Canceling IRP...\n");
-
-	KeAcquireSpinLock(&queue->lock, &irq);
-	for(iter = queue->irp_list.Flink; iter != &queue->irp_list; iter = iter->Flink)
-	{
-		PBIRPNODE *irpnode = (PBIRPNODE*)iter;
-		if(irpnode->irp == irp)
-		{
-			RemoveEntryList(iter);
-			ExFreeToNPagedLookasideList(&queue->lookaside, irpnode);
-			found = 1;
-			break;
-		}
-	}
-	KeReleaseSpinLock(&queue->lock, irq);
-
-	// if it wasn't found, it has already been dequeued and handled.
-	if(found)
-	{
-		DbgPrint("pbfilter:    IRP found, completing.\n");
-
-		irp->IoStatus.Status = STATUS_CANCELLED;
-		irp->IoStatus.Information = 0;
-		IoCompleteRequest(irp, IO_NO_INCREMENT);
-	}
-
-	IoReleaseCancelSpinLock(irp->CancelIrql);
+void Notification_Send(NOTIFICATION_QUEUE *queue, const PBNOTIFICATION *notification) {
+    Notification_Finish(Notification_Queue(queue, notification));
 }
 
 NTSTATUS Notification_Recieve(NOTIFICATION_QUEUE *queue, PIRP irp)
 {
-	PIO_STACK_LOCATION irpstack = IoGetCurrentIrpStackLocation(irp);
-	KIRQL irq;
-
-	if(irpstack->Parameters.DeviceIoControl.OutputBufferLength != sizeof(PBNOTIFICATION))
-	{
-		irp->IoStatus.Status = STATUS_BUFFER_TOO_SMALL;
-		irp->IoStatus.Information = 0;
-		IoCompleteRequest(irp, IO_NO_INCREMENT);
-
-		return STATUS_BUFFER_TOO_SMALL;
-	}
-
-	KeAcquireSpinLock(&queue->lock, &irq);
-
-	if(IsListEmpty(&queue->notification_list))
-	{
-		PBIRPNODE *irpnode;
-		KIRQL crirq;
-
-		irpnode = ExAllocateFromNPagedLookasideList(&queue->lookaside);
-
-		InitializeListHead(&irpnode->entry);
-
-		irpnode->irp = irp;
-		//irp->Tail.Overlay.DriverContext[0] = irpnode;
-
-		InsertTailList(&queue->irp_list, &irpnode->entry);
-
-		IoMarkIrpPending(irp);
-
-		IoAcquireCancelSpinLock(&crirq);
-
-		IoSetCancelRoutine(irp, Notification_OnCancel);
-
-		IoReleaseCancelSpinLock(crirq);
-
-		KeReleaseSpinLock(&queue->lock, irq);
-
-		return STATUS_PENDING;
-	}
-	else
-	{
-		PBNOTIFYNODE *notifynode = (PBNOTIFYNODE*)RemoveHeadList(&queue->notification_list);
-		PBNOTIFICATION *notification = irp->AssociatedIrp.SystemBuffer;
-
-		RtlCopyMemory(notification, &notifynode->notification, sizeof(PBNOTIFICATION));
-		ExFreeToNPagedLookasideList(&queue->lookaside, notifynode);
-		--queue->queued;
-
-		KeReleaseSpinLock(&queue->lock, irq);
-
-		irp->IoStatus.Status = STATUS_SUCCESS;
-		irp->IoStatus.Information = sizeof(PBNOTIFICATION);
-		IoCompleteRequest(irp, IO_NO_INCREMENT);
-
-		return STATUS_SUCCESS;
-	}
+    KIRQL irql;
+    NTSTATUS status;
+    if (IoGetCurrentIrpStackLocation(irp)->Parameters.DeviceIoControl.OutputBufferLength != sizeof(PBNOTIFICATION)) {
+        CompleteRead(irp, STATUS_BUFFER_TOO_SMALL);
+        return STATUS_BUFFER_TOO_SMALL;
+    }
+    KeAcquireSpinLock(&queue->lock, &irql);
+    if (!queue->open || irp->Cancel) {
+        status = STATUS_CANCELLED;
+    } else if (queue->count) {
+        RtlCopyMemory(irp->AssociatedIrp.SystemBuffer, &queue->notifications[queue->head], sizeof(PBNOTIFICATION));
+        queue->head = (queue->head + 1) % PB_NOTIFICATION_CAPACITY;
+        --queue->count;
+        status = STATUS_SUCCESS;
+    } else {
+        BOOLEAN cancelHere;
+        IoMarkIrpPending(irp);
+        InsertTailList(&queue->readers, &irp->Tail.Overlay.ListEntry);
+        IoSetCancelRoutine(irp, CancelRead);
+        cancelHere = irp->Cancel && IoSetCancelRoutine(irp, NULL) != NULL;
+        if (cancelHere) RemoveEntryList(&irp->Tail.Overlay.ListEntry);
+        KeReleaseSpinLock(&queue->lock, irql);
+        if (cancelHere) CompleteRead(irp, STATUS_CANCELLED);
+        return STATUS_PENDING;
+    }
+    KeReleaseSpinLock(&queue->lock, irql);
+    CompleteRead(irp, status);
+    return status;
 }

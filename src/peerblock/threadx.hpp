@@ -30,8 +30,6 @@
 #include "messagebox.h"
 #include "win32_error.h"
 
-#include "tracelog.h"
-extern TraceLog g_tlog;
 
 
 class thread : boost::noncopyable {
@@ -71,6 +69,14 @@ public:
 	~thread() { CloseHandle(t); }
 
 	void join() { WaitForSingleObject(t, INFINITE); }
+
+    // Transfer progress uses synchronous control messages. Deliver them while a window is closing.
+    void join_dispatch() {
+        while (MsgWaitForMultipleObjects(1, &t, FALSE, INFINITE, QS_SENDMESSAGE) == WAIT_OBJECT_0 + 1) {
+            MSG msg;
+            PeekMessage(&msg, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+        }
+    }
 };
 
 class mutex {

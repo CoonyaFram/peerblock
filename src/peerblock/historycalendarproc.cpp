@@ -21,6 +21,7 @@
 */
 
 #include "stdafx.h"
+#include "history_store.h"
 #include "resource.h"
 using namespace std;
 using namespace sqlite3x;
@@ -48,33 +49,21 @@ static INT_PTR HistoryCalendar_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh) {
 		SendMessage(GetParent(hwnd), WM_NOTIFY, (WPARAM)id, (LPARAM)&hc);
 	}
 	else if(nmh->code==MCN_GETDAYSTATE && nmh->idFrom==IDC_CALENDAR) {
-		static MONTHDAYSTATE mds[3];
-		mds[0]=0;
-		mds[1]=0;
-		mds[2]=0;
-
-		NMDAYSTATE *ds=(NMDAYSTATE*)nmh;
-		ds->prgDayState=mds;
-
-		sqlite3_try_lock lock(g_con);
-
-		if(lock.is_locked()) {
-			ostringstream ss;
-			ss << "select distinct strftime('%m', time, 'localtime')-" << ds->stStart.wMonth << ",strftime('%d', time, 'localtime')-1 from t_history where action=1 and time >= julianday('" << ds->stStart << "', 'utc') and time < julianday('" << ds->stStart << "', '+3 months', 'utc');";
-
-			const string query=ss.str();
-			{
-				sqlite3_command cmd(g_con, query.c_str());
-				sqlite3_reader reader=cmd.executereader();
-
-				while(reader.read()) {
-					int m=reader.getint(0);
-					int d=reader.getint(1);
-
-					if(m>=0 && m<3 && d>=0 && d<31) mds[m]|=1<<d;
-				}
-			}
-		}
+		auto *ds = reinterpret_cast<NMDAYSTATE*>(nmh);
+        if (ds->cDayState <= 0) return 0;
+        static std::vector<MONTHDAYSTATE> marks;
+        marks.assign(ds->cDayState, 0);
+        ds->prgDayState = marks.data();
+        sqlite3_try_lock lock(g_con);
+        if (lock.is_locked()) {
+            auto first = ds->stStart;
+            first.wDay = 1;
+            std::ostringstream start;
+            start << first;
+            std::vector<std::uint32_t> bits(ds->cDayState);
+            history::Calendar(g_con.native_handle(), start.str(), ds->cDayState, bits.data());
+            std::copy(bits.begin(), bits.end(), marks.begin());
+        }
 	}
 
 	return 0;
@@ -111,6 +100,7 @@ static void HistoryCalendar_OnSetCurSel(HWND hwnd, const SYSTEMTIME *st) {
 }
 
 INT_PTR CALLBACK HistoryCalendar_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_INITDIALOG) ui::BindDialog(hwnd);
 	try {
 		switch(msg) {
 			HANDLE_MSG(hwnd, WM_NOTIFY, HistoryCalendar_OnNotify);
