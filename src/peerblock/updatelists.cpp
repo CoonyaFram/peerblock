@@ -321,6 +321,8 @@ public:
             if (stats.review && !autoupdate) {
                 const tstring prompt = stats.unreadable
                     ? tstring(ui::Text(L"The previous list could not be read. Replace it with the verified download?"))
+                    : stats.lostInternet
+                    ? tstring(ui::Text(L"This update would leave no Internet IPs in scope. Replace the previous list?"))
                     : ui::Format(item.Type == List::Allow
                     ? L"Allowed IPv4 addresses increased from %1% to %2%. Apply this list?"
                     : L"List shrank from %1% to %2% entries. Apply this list?",
@@ -357,6 +359,8 @@ public:
             it->FailedUpdate = true;
             if (!accept || !c.approved || !it->Enabled || c.file.empty()) continue;
             try {
+                if (it->InternetOnly != result.InternetOnly || it->Type != result.Type)
+                    throw std::runtime_error("List changed during download. Please retry.");
                 if (!(FileVersion::Read(it->File().file_str()) == c.original))
                     throw std::runtime_error("List changed during download. Please retry.");
                 const auto target = it->DownloadFile().file_str();
@@ -833,7 +837,7 @@ public:
                                                 candidate.original = FileVersion::Read(current);
                                                 candidate.stats = feeds::Inspect(data->tempfile.file_str(),
                                                     candidate.original.exists ? current : tstring(),
-                                                    feeds::HttpGzip(msg->easy_handle), item.Type == List::Allow);
+                                                    feeds::HttpGzip(msg->easy_handle), item.Type == List::Allow, item.InternetOnly);
                                                 curl_off_t modified = -1;
                                                 curl_easy_getinfo(msg->easy_handle, CURLINFO_FILETIME_T, &modified);
                                                 candidate.modified = modified > 0 ? static_cast<time_t>(modified) : 0;

@@ -7,11 +7,11 @@
 #include <unordered_map>
 #include <vector>
 #include "../pbfilter/policy.h"
+#include "internet_scope.h"
 
 namespace rules {
 enum Direction : unsigned { Inbound = 1, Outbound = 2, Both = 3 };
 enum class Kind { Block, Allow, TemporaryBlock, OverrideAllow, Exception };
-struct Span { unsigned first, last; };
 struct Exception {
     std::wstring target; // Empty for an exception across all lists.
     Span range;
@@ -29,6 +29,8 @@ struct Source {
     std::uint64_t modified = 0, bytes = 0;
     size_t rowCount = 0;
     bool deferred = false;
+    bool internetOnly = false;
+    InternetCoverage coverage;
 };
 struct Entry {
     Span range;

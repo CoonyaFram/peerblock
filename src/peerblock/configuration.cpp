@@ -777,6 +777,7 @@ bool Configuration::Load()
 				l.Description=description;
 				l.Enabled=enabled;
                 l.Direction = direction;
+                GetChild(list, "InternetOnly", l.InternetOnly);
                 if (!key.empty()) l.Key = key;
 
 				this->StaticLists.push_back(l);
@@ -790,6 +791,7 @@ bool Configuration::Load()
 				l.Description=description;
 				l.Enabled=enabled;
                 l.Direction = direction;
+                GetChild(list, "InternetOnly", l.InternetOnly);
                 if (!key.empty()) l.Key = key;
 				l.FailedUpdate=failedupdate;
                 l.CacheByKey = false;
@@ -1113,6 +1115,7 @@ void Configuration::Save(const TCHAR * _filename)
 			InsertChild(list, "Description", this->StaticLists[i].Description);
 			InsertChild(list, "Enabled", this->StaticLists[i].Enabled);
             InsertChild(list, "Direction", this->StaticLists[i].Direction);
+            InsertChild(list, "InternetOnly", this->StaticLists[i].InternetOnly);
             InsertChild(list, "Key", this->StaticLists[i].Key);
 		}
 
@@ -1127,6 +1130,7 @@ void Configuration::Save(const TCHAR * _filename)
 			InsertChild(list, "Description", this->DynamicLists[i].Description);
 			InsertChild(list, "Enabled", this->DynamicLists[i].Enabled);
             InsertChild(list, "Direction", this->DynamicLists[i].Direction);
+            InsertChild(list, "InternetOnly", feed.InternetOnly);
             InsertChild(list, "Key", this->DynamicLists[i].Key);
 			InsertChild(list, "FailedUpdate", this->DynamicLists[i].FailedUpdate);
             InsertChild(list, "CacheByKey", this->DynamicLists[i].CacheByKey);

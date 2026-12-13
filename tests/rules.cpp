@@ -7,7 +7,76 @@
 
 using namespace rules;
 #define CHECK(x) do { if (!(x)) { std::cerr << "Failed at line " << __LINE__ << ": " #x "\n"; return 1; } } while (0)
+static int TestInternetScope() {
+    Index all;
+    auto id = all.AddSource({L"feed", L"Internet", Kind::Block, Both, true});
+    all.sources[id].internetOnly = true;
+    all.Add(id, {0, ~0u}, L"all IPv4");
+    all.Build();
+    CHECK(all.sources[id].coverage.internet && all.sources[id].coverage.excluded);
+    CHECK(all.entries.size() == 1 && all.entries.front().range.last == ~0u);
+    for (const auto *text : {L"0.0.0.0", L"0.255.255.255", L"10.1.1.1", L"100.64.0.0", L"100.127.255.255",
+             L"127.0.0.1", L"169.254.0.1", L"172.16.0.0", L"172.31.255.255", L"192.0.0.8", L"192.0.0.11",
+             L"192.0.2.1", L"192.88.99.2", L"192.168.0.9", L"192.168.167.255", L"198.18.0.0",
+             L"198.19.255.255", L"198.51.100.7", L"203.0.113.255", L"224.0.0.251", L"224.0.0.252",
+             L"239.255.255.255", L"240.0.0.0", L"255.255.255.255"}) {
+        unsigned ip;
+        CHECK(ParseIP(text, ip));
+        CHECK(!inranges(all.policy.data(), static_cast<unsigned>(all.policy.size()), ip));
+        CHECK(all.Containing(ip).size() == 1 && all.Explain(ip, Inbound).hits.empty());
+    }
+    for (const auto *text : {L"1.0.0.0", L"8.8.8.8", L"100.63.255.255", L"100.128.0.0", L"172.15.255.255",
+             L"172.32.0.0", L"192.0.0.9", L"192.0.0.10", L"192.88.99.1", L"192.88.99.3", L"198.20.0.0",
+             L"203.0.112.255", L"203.0.114.0", L"223.255.255.255"}) {
+        unsigned ip;
+        CHECK(ParseIP(text, ip));
+        CHECK(all.Explain(ip, Inbound).hits.size() == 1 && all.Explain(ip, Outbound).hits.size() == 1);
+    }
+
+    Index mixed;
+    const auto lan = IPv4(192,168,0,9), publicIp = IPv4(203,0,112,0);
+    auto feed = mixed.AddSource({L"f", L"Downloaded", Kind::Block, Both, true});
+    mixed.sources[feed].internetOnly = true;
+    mixed.Add(feed, {publicIp, publicIp + 511}, L"203.0.112.0/23");
+    mixed.Add(feed, {lan, lan + 1}, L"LAN");
+    mixed.exceptions.push_back({L"f", {publicIp, publicIp + 1}, Outbound});
+    mixed.Build();
+    CHECK(mixed.addressCount == 256 && mixed.policy.size() == 2);
+    CHECK(mixed.policy[0].label == Inbound && mixed.policy[1].end == publicIp + 255);
+    CHECK(mixed.Explain(publicIp, Inbound).hits.at(0).range.last == publicIp + 511);
+    CHECK(mixed.Explain(lan, Inbound).hits.empty());
+
+    auto local = mixed.AddSource({L"local", L"Manual", Kind::Block, Inbound, true});
+    mixed.Add(local, {lan, lan}, L"device");
+    auto allow = mixed.AddSource({L"allow", L"Imported permits", Kind::Allow, Both, true});
+    mixed.sources[allow].internetOnly = true;
+    mixed.Add(allow, {lan, lan + 1}, L"LAN");
+    auto temp = mixed.AddSource({L"temp", L"Temporary", Kind::TemporaryBlock, Outbound, true});
+    mixed.Add(temp, {lan + 1, lan + 1}, L"manual");
+    mixed.Build();
+    CHECK(!mixed.sources[allow].coverage.internet && mixed.sources[allow].coverage.excluded);
+    CHECK(mixed.Explain(lan, Inbound).hits.size() == 1 && mixed.Explain(lan, Inbound).hits[0].key == L"local");
+    CHECK(mixed.Explain(lan, Outbound).hits.empty() && mixed.Explain(lan + 1, Outbound).hits.at(0).key == L"temp");
+    mixed.Add(allow, {publicIp, publicIp}, L"public");
+    mixed.Build();
+    CHECK(mixed.Explain(publicIp, Inbound).hits.empty() && mixed.Explain(publicIp + 1, Inbound).hits.size() == 1);
+
+    // Reload the same cached rows after changing only the list setting.
+    Index reused;
+    reused.AddSource(mixed.sources[feed]);
+    reused.sources[0].internetOnly = false;
+    reused.Reuse(mixed, {0, -1, -1, -1});
+    reused.Build();
+    CHECK(reused.addressCount == 514 && reused.Explain(lan, Outbound).hits.size() == 1);
+    CHECK(reused.sources[0].coverage.internet && reused.sources[0].coverage.excluded);
+    reused.sources[0].internetOnly = true;
+    reused.Build();
+    CHECK(reused.addressCount == 256 && reused.Explain(lan, Outbound).hits.empty());
+    return 0;
+}
+
 int main() {
+    CHECK(TestInternetScope() == 0);
     Index index;
     auto a = index.AddSource({L"a", L"Scanners", Kind::Block, Inbound, true});
     auto b = index.AddSource({L"b", L"Servers", Kind::Block, Both, true});

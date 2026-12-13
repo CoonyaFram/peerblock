@@ -32,10 +32,18 @@ ZIP には x64 版の`peerblock.exe`、サンプルリスト、README、ライ�
 
 **リスト管理 → 追加** でファイルか配布 URL を選び、**説明** に後から見分けられる名前を付けます。**遮断** または **許可** を選び、**方向** を指定します。**受信** は外部から開始される接続、**送信** は PC から開始する接続、**双方向** は両方です。指定済みの方向を引き継ぎ、方向指定がない旧設定は **双方向** として読み込みます。旧版からある既定の 4 リストは、リスト管理画面の上部で方向を変更できます。
 
+**インターネットのIPだけに適用** は、URL・ファイルから追加するリストと初回に選ぶ配布リストで最初からオンです。遮断・許可のどちらでも、受信時は送信元、送信時は宛先の IPv4 を判定します。プライベート IP、機器探索のマルチキャスト、ループバックなどをそのリストの対象から外します。元ファイルは保持し、公開 IP が混在する範囲は必要な部分だけを適用します。
+
+- **登録済みの FireHOL など**　以前の設定を維持します。**リスト管理 → 対象リストを選択 → 編集** でチェックを入れ、**OK** を押してリスト管理を閉じてください。再起動や更新後も有効です。上部の既定リストには各行に **インターネットのみ** があります。
+- **LAN 用のルール**　**リストを作成** と履歴からの個別指定は従来どおりです。LAN 用のファイルや URL を取り込む場合はチェックを外してください。別リストの LAN 遮断や既存の許可・除外の優先順位は変わりません。
+- **対象の確認**　範囲が除外されたリストでは状態欄に **インターネットのみ** または **対象0件** と表示されます。**すべての項目を表示** で相手の IP を検索すると、原本に含まれる **適用対象外** の項目も確認できます。更新で対象がゼロに減る場合は前のリストを維持し、手動更新で確認します。
+
+対象外の範囲は [IANA の特殊用途 IPv4](https://www.iana.org/assignments/iana-ipv4-special-registry/) で最も具体的な定義の「Globally Reachable」が False の範囲と [IPv4 マルチキャスト](https://www.iana.org/assignments/multicast-addresses/) です。IP による区分のため、社内や VPN 内で使っている公開 IP にもリストが適用されます。
+
 | 使いたいリスト | 選び方と注意点 |
 |---|---|
 | 外部からの攻撃元 | URL 候補の `blocklist_de.ipset` は、Blocklist.de に最近報告された攻撃元を FireHOL が集約したものです。受信を制限したいときは **受信** を選びます。[配布ファイル](https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/blocklist_de.ipset) |
-| 複数の情報源を集約したリスト | URL 候補の `firehol_level1.netset` は CIDR を含みます。プライベートアドレスや予約範囲も含むため、LAN・VPN の通信に影響する範囲を **すべての項目を表示** で確認してください。[配布ファイル](https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset) |
+| 複数の情報源を集約したリスト | URL 候補の `firehol_level1.netset` はプライベート IP や予約範囲も含むため、通常は **インターネットのIPだけに適用** をオンにします。[配布ファイル](https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset) |
 | ボットネットへの接続先 | Feodo Tracker は C&C の IPv4 を配布しています。接続を防ぎたい方向は **送信** です。配布元の対象範囲、最終更新日、利用条件を確認して登録してください。[Feodo Tracker](https://feodotracker.abuse.ch/blocklist/) |
 | その他の公開リスト | FilterLists の **IPs (IPv4)**、**CIDRs (IPv4)**、**IPs (Start-end-range)** が対象です。登録欄には実際のデータを返す URL を貼ります。I-BlockList のダウンロード頻度と購読条件は配布元に従います。[FilterLists](https://filterlists.com/)・[I-BlockList](https://www.iblocklist.com/) |
 

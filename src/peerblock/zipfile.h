@@ -34,13 +34,15 @@ void Read(const Path &file, p2p::list &destination);
 struct Metrics {
     size_t entries = 0;
     unsigned long long addresses = 0;
+    bool hasInternet = false;
 };
 struct Change {
     Metrics previous, next;
     bool review = false;
     bool unreadable = false;
+    bool lostInternet = false;
 };
-Change Inspect(const Path &staged, const Path &current, bool httpGzip, bool allow);
+Change Inspect(const Path &staged, const Path &current, bool httpGzip, bool allow, bool internetOnly = false);
 void Publish(const Path &staged, const Path &destination, bool backup);
 void Restore(const Path &destination, bool backup);
 bool Install(const Path &staged, const Path &destination, bool httpGzip);

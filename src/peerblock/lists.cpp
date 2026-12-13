@@ -140,6 +140,7 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited, R
         const auto kind = list.Type == List::Allow ? rules::Kind::Allow : rules::Kind::Block;
         rules::Source source{list.Key, list.Description.empty() ? fallback : list.Description,
                              kind, list.Direction, list.Enabled};
+        source.internetOnly = list.InternetOnly;
         path absolute = file.has_root() ? file : path::base_dir()/file;
         source.file = absolute.file_str();
         inputs.push_back({std::move(source), absolute, remote, pending});

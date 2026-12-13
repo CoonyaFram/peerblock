@@ -292,37 +292,18 @@ void DisplayStartupWizard(HWND parent) {
 	psh.hwndParent=parent;
 
 	if(PropertySheet(&psh)) {
-		DynamicList dl;
-		dl.Type=List::Block;
-		vector<DynamicList>::size_type idx=0;
-
-		idx = FindUrl(g_presets[0], g_config.DynamicLists);
-		if(g_ads && idx == -1) {
-			dl.Url=g_presets[0];
-			dl.Description=LoadString(IDS_ADS);
+		auto addPreset = [](bool selected, LPCTSTR url, UINT description) {
+			if (!selected || FindUrl(url, g_config.DynamicLists) < g_config.DynamicLists.size()) return;
+			DynamicList dl; // Each preset needs its own key and download cache.
+			dl.InternetOnly = true;
+			dl.Url = url;
+			dl.Description = LoadString(description);
 			g_config.DynamicLists.push_back(dl);
-		}
-
-		idx = FindUrl(g_presets[1], g_config.DynamicLists);
-		if(g_edu && idx == -1) {
-			dl.Url=g_presets[1];
-			dl.Description=LoadString(IDS_EDU);
-			g_config.DynamicLists.push_back(dl);
-		}
-
-		idx = FindUrl(g_presets[2], g_config.DynamicLists);
-		if(g_p2p && idx == -1) {
-			dl.Url=g_presets[2];
-			dl.Description=LoadString(IDS_P2P);
-			g_config.DynamicLists.push_back(dl);
-		}
-
-		idx = FindUrl(g_presets[3], g_config.DynamicLists);
-		if(g_spy && idx == -1) {
-			dl.Url=g_presets[3];
-			dl.Description=LoadString(IDS_SPY);
-			g_config.DynamicLists.push_back(dl);
-		}
+		};
+		addPreset(g_ads, g_presets[0], IDS_ADS);
+		addPreset(g_edu, g_presets[1], IDS_EDU);
+		addPreset(g_p2p, g_presets[2], IDS_P2P);
+		addPreset(g_spy, g_presets[3], IDS_SPY);
 	}
 
 	DeleteObject(g_font);

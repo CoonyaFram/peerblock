@@ -155,9 +155,12 @@ static void EditList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 
 			const auto name = GetDlgItemText(hwnd, IDC_DESCRIPTION);
             const auto direction = ReadListDirection(hwnd);
-            if (direction != (*list)->Direction || name != (*list)->Description) g_ret |= LISTS_NEEDRELOAD;
+            const bool internetOnly = IsDlgButtonChecked(hwnd, IDC_INTERNET_ONLY) == BST_CHECKED;
+            if (direction != (*list)->Direction || name != (*list)->Description || internetOnly != (*list)->InternetOnly)
+                g_ret |= LISTS_NEEDRELOAD;
             (*list)->Description = name;
             (*list)->Direction = direction;
+            (*list)->InternetOnly = internetOnly;
 
 			EndDialog(hwnd, g_ret);
 		} break;
@@ -181,6 +184,7 @@ static BOOL EditList_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam) {
 	ComboBox_SetCurSel(url, 3);
 
 	InitListDirection(hwnd, (*list)->Direction);
+	CheckDlgButton(hwnd, IDC_INTERNET_ONLY, (*list)->InternetOnly ? BST_CHECKED : BST_UNCHECKED);
 	CheckDlgButton(hwnd, ((*list)->Type==List::Allow)?IDC_ALLOW:IDC_BLOCK, BST_CHECKED);
 	SetDlgItemText(hwnd, IDC_DESCRIPTION, (*list)->Description.c_str());
 

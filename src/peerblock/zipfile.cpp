@@ -23,6 +23,7 @@
 #define NOMINMAX
 #endif
 #include "zipfile.h"
+#include "internet_scope.h"
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
@@ -294,10 +295,18 @@ static void DecodeHttpGzip(const Path &staged) {
     }
 }
 
-static Metrics Measure(const Path &file, bool coverage) {
+static Metrics Measure(const Path &file, bool coverage, bool internetOnly) {
     p2p::list rows;
     Read(file, rows);
     Metrics result{rows.size(), 0};
+    if (internetOnly) {
+        rules::InternetCoverage scope;
+        for (const auto &r : rows) {
+            scope.Include({r.start.ipl, r.end.ipl});
+            if (scope.internet) break;
+        }
+        result.hasInternet = scope.internet;
+    }
     if (coverage) {
         rows.optimize(true);
         for (const auto &r : rows) result.addresses += 1ULL + r.end.ipl - r.start.ipl;
@@ -305,14 +314,14 @@ static Metrics Measure(const Path &file, bool coverage) {
     return result;
 }
 
-Change Inspect(const Path &staged, const Path &current, bool httpGzip, bool allow) {
+Change Inspect(const Path &staged, const Path &current, bool httpGzip, bool allow, bool internetOnly) {
     if (httpGzip) DecodeHttpGzip(staged);
     Change change;
-    change.next = Measure(staged, allow);
+    change.next = Measure(staged, allow, internetOnly);
     if (!change.next.entries) throw runtime_error("No addresses in downloaded list");
     if (!current.empty()) {
         try {
-            change.previous = Measure(current, allow);
+            change.previous = Measure(current, allow, internetOnly);
         } catch (const std::runtime_error &) {
             // The new file already passed validation. Require explicit approval
             // to recover an unreadable cache, never overwrite it unattended.
@@ -326,7 +335,8 @@ Change Inspect(const Path &staged, const Path &current, bool httpGzip, bool allo
         const auto &before = change.previous;
         const auto &after = change.next;
         // A tripwire for valid but unexpectedly short responses and broad permits.
-        change.review = (!allow && before.entries >= 10 && after.entries * 10ULL <= before.entries)
+        change.lostInternet = before.hasInternet && !after.hasInternet;
+        change.review = change.lostInternet || (!allow && before.entries >= 10 && after.entries * 10ULL <= before.entries)
             || (allow && after.addresses >= 256 && after.addresses >= 4 * before.addresses);
     } else if (allow && change.next.addresses >= 65536) change.review = true;
     return change;

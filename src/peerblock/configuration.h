@@ -39,6 +39,7 @@ struct List {
 
 	tstring Description, Key;
     unsigned Direction = rules::Both;
+    bool InternetOnly = false; // Preserve legacy lists and explicitly created rules.
 	ListType Type;
 	bool Enabled;
 

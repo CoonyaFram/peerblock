@@ -311,6 +311,8 @@ def language_test(exe, key, choose):
             wait_closed(editor)
             command(manager, 1026)
             add = wait_dialog(proc, "リストを追加", "ファイル")
+            assert "インターネットのIPだけに適用" in dialog_text(add)
+            assert message(user.GetDlgItem(add, 4921), 0x00F0) == 1  # BM_GETCHECK
             combo = user.GetDlgItem(add, 4910)
             for index, label in enumerate(("受信", "送信", "双方向")):
                 value = ctypes.create_unicode_buffer(64)
@@ -619,6 +621,71 @@ def udp_delivered(src, dst):
             return receiver.recv(32) == b"PeerBlock"
         except (TimeoutError, PermissionError, ConnectionResetError):
             return False
+
+
+def internet_scope(exe):
+    """Exercise an old cached feed, a new import and an explicit inbound LAN block."""
+    key = "e120b12c-dc21-47c0-bbcf-bbc272f6dddc"
+    with package_directory("scope") as root:
+        app = root / "peerblock.exe"
+        shutil.copy2(exe, app)
+        (root / "lists").mkdir()
+        cache = root / "lists" / (key + ".list")
+        original = b"127.77.0.3\n127.77.0.8\n203.0.112.0/23\n"
+        cache.write_bytes(original)
+        (root / "manual.ipset").write_text("127.77.0.8\n")
+        (root / "import.ipset").write_text("127.77.0.3\n")
+        conf = root / "peerblock.conf"
+        conf.write_text(f"""<PeerBlock>
+            <Settings><LastVersionRun>65535</LastVersionRun><AllowLocal>no</AllowLocal><RecentBlockWarntime>0</RecentBlockWarntime></Settings>
+            <Updates><UpdateAtStartup>no</UpdateAtStartup><UpdateLists>no</UpdateLists><UpdatePeerBlock>no</UpdatePeerBlock></Updates>
+            <Lists><List><File>manual.ipset</File><Direction>1</Direction></List>
+            <List><Key>{key}</Key><CacheByKey>yes</CacheByKey><Url>https://example.invalid/feed</Url>
+            <Description>Old feed</Description></List></Lists></PeerBlock>""")
+        with running(app) as proc:
+            main = wait_filter(proc)
+            assert not connects("127.77.0.1", "127.77.0.3"), "Legacy feed silently changed scope"
+            manager_button = next(h for h, _, _, cid in controls(main) if cid == 1016)
+            assert user.PostMessageW(manager_button, 0x00F5, 0, 0)
+            manager = wait_dialog(proc, "List Manager")
+            assert message(user.GetDlgItem(manager, 4922), 0x00F0) == 1
+            select_list_row(manager, 2)
+            command(manager, 1027)
+            edit = wait_dialog(proc, "Edit List", "Old feed")
+            scope = user.GetDlgItem(edit, 4921)
+            assert message(scope, 0x00F0) == 0
+            message(scope, 0x00F5)
+            set_text(edit, 1036, "Renamed feed")
+            command(edit, 1)
+            wait_closed(edit)
+            command(manager, 1026)
+            add = wait_dialog(proc, "Add List", "Apply only to Internet IPs")
+            assert message(user.GetDlgItem(add, 4921), 0x00F0) == 1
+            message(user.GetDlgItem(add, 1028), 0x00F5)  # Add File
+            set_text(add, 1029, "import.ipset")
+            assert message(user.GetDlgItem(add, 4921), 0x00F0) == 1
+            command(add, 1)
+            wait_closed(add)
+            assert user.PostMessageW(manager, 0x0010, 0, 0)
+            wait_closed(manager)
+            end = time.monotonic() + 15
+            while not connects("127.77.0.1", "127.77.0.3"):
+                assert time.monotonic() < end, "Scope change was not applied to both lists"
+                time.sleep(0.1)
+            assert not connects("127.77.0.8", "127.77.0.15")
+            assert connects("127.77.0.1", "127.77.0.8")
+            close_filter(proc, main)
+        saved = ET.parse(conf).findall("./Lists/List")
+        assert {r.findtext("File"): r.findtext("InternetOnly") for r in saved if r.find("File") is not None} == {
+            "manual.ipset": "no", "import.ipset": "yes"}
+        feed = next(r for r in saved if r.findtext("Key") == key)
+        assert feed.findtext("Description") == "Renamed feed" and feed.findtext("InternetOnly") == "yes"
+        with running(app) as proc:
+            main = wait_filter(proc)
+            assert connects("127.77.0.1", "127.77.0.3") and not connects("127.77.0.8", "127.77.0.15")
+            assert udp_delivered(1, 3) and not udp_delivered(8, 15)
+            close_filter(proc, main)
+        assert cache.read_bytes() == original
 
 
 def live_traffic(exe):
@@ -989,6 +1056,8 @@ if __name__ == "__main__":
             print("PASS startup with application updates enabled and complete homepage URL logging")
             live_update(exe)
             print("PASS GUI download, protection change, restart, guarded shrink and retained cache")
+            internet_scope(exe)
+            print("PASS Internet-only imports, legacy feed edit, preserved LAN rules and cache across restart")
             live_traffic(exe)
             check_driver_absent()
             print("PASS live IPv4 TCP and UDP, both GUI toggles, exceptions, provenance, restart and crash cleanup")

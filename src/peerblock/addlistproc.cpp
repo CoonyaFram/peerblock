@@ -313,6 +313,7 @@ static void AddList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify) 
 			{
 				TRACEI("[addlistproc] [AddList_OnCommand]    finishing list-add");
 				(*list)->Direction=ReadListDirection(hwnd);
+				(*list)->InternetOnly=IsDlgButtonChecked(hwnd, IDC_INTERNET_ONLY)==BST_CHECKED;
 				(*list)->Type=(IsDlgButtonChecked(hwnd, IDC_BLOCK)==BST_CHECKED)?List::Block:List::Allow;
 				(*list)->Description=GetDlgItemText(hwnd, IDC_DESCRIPTION);
 			}
@@ -347,6 +348,7 @@ static BOOL AddList_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
     const bool local = IsViewerMode();
     CheckRadioButton(hwnd, IDC_ADDFILE, IDC_ADDURL, local ? IDC_ADDFILE : IDC_ADDURL);
 	InitListDirection(hwnd, rules::Both);
+	CheckDlgButton(hwnd, IDC_INTERNET_ONLY, BST_CHECKED);
 	CheckDlgButton(hwnd, IDC_BLOCK, BST_CHECKED);
     EnableWindow(GetDlgItem(hwnd, IDC_FILE), local);
     EnableWindow(GetDlgItem(hwnd, IDC_BROWSE), local);

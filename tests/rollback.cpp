@@ -36,6 +36,18 @@ int main() {
     p2p::list retained;
     Read(dst, retained);
     check(retained.size() == 100);
+    // Equal-size, valid lists can still lose every address in scope.
+    std::ofstream(dst.c_str()) << "203.0.112.0/23\n10.0.0.1\n";
+    std::ofstream(src.c_str()) << "192.168.1.0/24\n224.0.0.251\n";
+    for (bool allow : {false, true}) {
+        change = Inspect(src, dst, false, allow, true);
+        check(change.review && change.lostInternet && !change.unreadable);
+        check(!Inspect(src, dst, false, allow).review);
+        check(!Inspect(src, {}, false, allow, true).review);
+        check(!Inspect(src, src, false, allow, true).review);
+    }
+    std::ofstream(src.c_str()) << "192.0.0.8-192.0.0.11\n10.0.0.1\n";
+    check(!Inspect(src, dst, false, false, true).review);
     std::ofstream(dst.c_str()) << "invalid list\n";
     change = Inspect(src, dst, false, false);
     check(change.review && change.unreadable && change.next.entries == 2);

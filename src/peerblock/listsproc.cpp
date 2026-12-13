@@ -44,13 +44,13 @@ HWND g_hListsDlg = NULL;
 
 struct DefaultList {
     LPCTSTR url, name;
-    int check, view, direction;
+    int check, view, direction, internet;
 };
 static const DefaultList defaults[] = {
-    {L"http://list.iblocklist.com/lists/bluetack/level-1", L"Default P2P List", IDC_P2PLIST, IDC_OPENP2P, IDC_DIR_P2P},
-    {L"http://list.iblocklist.com/lists/bluetack/spyware", L"Default Spy List", IDC_SPYLIST, IDC_OPENSPY, IDC_DIR_SPY},
-    {L"http://list.iblocklist.com/lists/bluetack/ads-trackers-and-bad-pr0n", L"Default Ads List", IDC_ADSLIST, IDC_OPENADS, IDC_DIR_ADS},
-    {L"http://list.iblocklist.com/lists/bluetack/edu", L"Default Edu List", IDC_EDULIST, IDC_OPENEDU, IDC_DIR_EDU}
+    {L"http://list.iblocklist.com/lists/bluetack/level-1", L"Default P2P List", IDC_P2PLIST, IDC_OPENP2P, IDC_DIR_P2P, IDC_INTERNET_P2P},
+    {L"http://list.iblocklist.com/lists/bluetack/spyware", L"Default Spy List", IDC_SPYLIST, IDC_OPENSPY, IDC_DIR_SPY, IDC_INTERNET_SPY},
+    {L"http://list.iblocklist.com/lists/bluetack/ads-trackers-and-bad-pr0n", L"Default Ads List", IDC_ADSLIST, IDC_OPENADS, IDC_DIR_ADS, IDC_INTERNET_ADS},
+    {L"http://list.iblocklist.com/lists/bluetack/edu", L"Default Edu List", IDC_EDULIST, IDC_OPENEDU, IDC_DIR_EDU, IDC_INTERNET_EDU}
 };
 static const DefaultList *DefaultFor(const tstring &url) {
     for (const auto &d : defaults)
@@ -65,6 +65,7 @@ static void DisplayDefault(HWND hwnd, const DefaultList &d, bool enabled) {
     CheckDlgButton(hwnd, d.check, enabled ? BST_CHECKED : BST_UNCHECKED);
     EnableWindow(GetDlgItem(hwnd, d.view), enabled);
     EnableWindow(GetDlgItem(hwnd, d.direction), enabled);
+    EnableWindow(GetDlgItem(hwnd, d.internet), enabled);
 }
 
 static void Lists_OnClose(HWND hwnd)
@@ -126,17 +127,25 @@ static tstring ListTypeText(const List &item) {
 }
 static tstring UpdateState(const List &item) {
     const auto *feed = dynamic_cast<const DynamicList*>(&item);
-    if (!feed) return ui::Text(L"Local file");
-    bool cached = path::exists(feed->File());
+    if (!item.Enabled) return ui::Text(L"Disabled");
     tstring applied;
-    if (!feed->Enabled) return ui::Text(L"Disabled");
     if (auto index = ActiveRules()) {
         for (const auto &source : index->sources) {
-            if (source.key != feed->Key || !source.modified || !source.enabled) continue;
-            applied = ui::Format(IsViewerMode() ? L"Loaded %1%" : L"Applied %1%", {std::to_wstring(source.rowCount)}) + L"  ";
+            if (source.key != item.Key || !source.modified || !source.enabled) continue;
+            if (item.InternetOnly && source.coverage.excluded) {
+                applied = ui::Text(source.coverage.internet ? L"Internet only" :
+                    L"0 in scope. For a LAN list, clear 'Apply only to Internet IPs' in Edit.");
+                applied += L"  ";
+            }
+            if (feed) {
+                const bool rawCount = IsViewerMode() || (item.InternetOnly && source.coverage.excluded);
+                applied += ui::Format(rawCount ? L"Loaded %1%" : L"Applied %1%", {std::to_wstring(source.rowCount)}) + L"  ";
+            }
             break;
         }
     }
+    if (!feed) return applied + ui::Text(L"Local file");
+    bool cached = path::exists(feed->File());
     if (!cached && !applied.empty()) return applied + ui::Text(L"Missing on disk");
     if (feed->FailedUpdate) return applied + (cached ? ui::Text(L"Update failed or on hold") : ui::Text(L"Update failed; no saved list"));
     if (!cached) return IsViewerMode() ? ui::Text(L"No cached download") : ui::Text(L"Awaiting download");
@@ -303,6 +312,14 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
     }
     if (g_viewer && (id == IDC_CREATE || id == ID_CONTEXT_MAKESTATIC || id == ID_CONTEXT_EXPORTTO)) return;
 	for (const auto &d : defaults) {
+        if (id == d.internet) {
+            // The wizard also hosts this page and can finish without WM_CLOSE.
+            if (auto *item = ConfiguredDefault(d)) {
+                item->InternetOnly = IsDlgButtonChecked(hwnd, d.internet) == BST_CHECKED;
+                g_ret |= LISTS_NEEDRELOAD;
+            }
+            return;
+        }
         if (id == d.check) {
             bool enabled = IsDlgButtonChecked(hwnd, d.check) == BST_CHECKED;
             auto *item = ConfiguredDefault(d);
@@ -310,6 +327,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
                 g_deflists.emplace_back();
                 item = &g_deflists.back();
                 item->Url = d.url;
+                item->InternetOnly = true;
                 item->Description = ui::Text(d.name);
             }
             if (item) item->Enabled = enabled;
@@ -354,6 +372,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
                         item = &g_deflists.back();
                         if (item->Description.empty()) item->Description = ui::Text(d->name);
                         SendDlgItemMessageW(hwnd, d->direction, CB_SETCURSEL, item->Direction-1, 0);
+                        CheckDlgButton(hwnd, d->internet, item->InternetOnly ? BST_CHECKED : BST_UNCHECKED);
                     }
                     item->Enabled = true;
                     DisplayDefault(hwnd, *d, true);
@@ -600,6 +619,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 					sl->File=p;
 					sl->Key = dl->Key;
                     sl->Direction = dl->Direction;
+                    sl->InternetOnly = dl->InternetOnly;
                     sl->Enabled = dl->Enabled;
                     sl->Type=dl->Type;
 					sl->Description=dl->Description;
@@ -610,7 +630,8 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 					lvi.lParam=(LPARAM)sl;
 					lvi.pszText=(LPTSTR)fs.c_str();
 					ListView_SetItem(list, &lvi);
-                    ListView_SetItemText(list, lvi.iItem, 3, const_cast<wchar_t*>(ui::Text(L"Local file")));
+                    tstring status = UpdateState(*sl);
+                    ListView_SetItemText(list, lvi.iItem, 3, &status[0]);
 
 					g_ret|=LISTS_NEEDRELOAD;
 				}
@@ -769,6 +790,7 @@ static BOOL Lists_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
     for (const auto &d : defaults) {
         auto *item = ConfiguredDefault(d);
         InitListDirection(hwnd, item ? item->Direction : rules::Both, d.direction);
+        CheckDlgButton(hwnd, d.internet, !item || item->InternetOnly ? BST_CHECKED : BST_UNCHECKED);
         DisplayDefault(hwnd, d, item && item->Enabled);
     }
     if(	g_config.ListManagerWindowPos.left!=0 || g_config.ListManagerWindowPos.top!=0 ||

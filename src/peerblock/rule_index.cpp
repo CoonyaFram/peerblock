@@ -139,15 +139,24 @@ void Index::SortForLookup() {
 void Index::Build() {
     exclusions.clear();
     exclusions.resize(sources.size());
+    vector<bool> directional(sources.size(), false);
     std::unordered_multimap<wstring, unsigned> blockSources;
-    for (unsigned s = 0; s < sources.size(); ++s)
+    for (unsigned s = 0; s < sources.size(); ++s) {
+        sources[s].coverage = {};
+        // Subtract from this source only, including permits. A global permit
+        // would also disable explicit LAN blocks from other sources.
+        if (sources[s].internetOnly)
+            for (auto &spans : exclusions[s]) spans = NonInternetRanges();
         if (sources[s].kind == Kind::Block || sources[s].kind == Kind::TemporaryBlock) blockSources.emplace(sources[s].key, s);
+    }
     for (const auto &ex : exceptions) {
         if (ex.target.empty()) continue;
         const auto match = blockSources.equal_range(ex.target);
-        for (auto it = match.first; it != match.second; ++it)
+        for (auto it = match.first; it != match.second; ++it) {
+            if (ex.direction != Both) directional[it->second] = true;
             for (unsigned d = 0; d < 2; ++d)
                 if (ex.direction & (1u << d)) exclusions[it->second][d].push_back(ex.range);
+        }
     }
     for (auto &source : exclusions) for (auto &spans : source) Union(spans);
     SortForLookup();
@@ -159,14 +168,18 @@ void Index::Build() {
         changes.push_back({static_cast<std::uint64_t>(last) + 1, kind, static_cast<std::uint8_t>(direction), -1});
     };
     auto emit = [&](const Entry &e) {
-        const Source &source = sources[e.source];
+        Source &source = sources[e.source];
+        // The manager can preview a scope change before closing the dialog.
+        if (source.kind == Kind::Block || source.kind == Kind::Allow) source.coverage.Include(e.range);
         const auto &except = exclusions[e.source];
         if (except[0].empty() && except[1].empty()) {
             add(e.range.first, e.range.last, source.kind, source.direction);
             return;
         }
-        for (unsigned d = 0; d < 2; ++d) {
-            unsigned dir = 1u << d;
+        // Identical exclusions can share a single pair of policy boundaries.
+        const bool split = directional[e.source];
+        for (unsigned d = 0; d < (split ? 2u : 1u); ++d) {
+            unsigned dir = split ? 1u << d : source.direction;
             if (!(dir & source.direction)) continue;
             std::uint64_t start = e.range.first;
             for (auto it = FirstEndingAt(except[d], e.range.first); it != except[d].end() && it->first <= e.range.last; ++it) {
@@ -254,7 +267,8 @@ vector<unsigned> Index::Contributors(unsigned ip, unsigned direction) const {
     auto found = Containing(ip);
     bool listAllow = std::any_of(found.begin(), found.end(), [&](unsigned id) {
         const Source &s = sources[entries[id].source];
-        return s.enabled && s.kind == Kind::Allow && (s.direction & direction);
+        return s.enabled && s.kind == Kind::Allow && (s.direction & direction) &&
+               !Excluded(entries[id].source, ip, direction);
     });
     found.erase(std::remove_if(found.begin(), found.end(), [&](unsigned id) {
         const auto source = entries[id].source;

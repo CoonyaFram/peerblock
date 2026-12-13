@@ -259,6 +259,12 @@ struct Browser {
         case 1: return IsException(s) ? ui::Text(index.labels[e.label].c_str()) : index.labels[e.label];
         case 2: return RangeName(e.range);
         case 3:
+            if (s.enabled && s.internetOnly) {
+                InternetCoverage scope;
+                scope.Include(shown.byIP ? Span{shown.ip, shown.ip} : e.range);
+                if (!scope.internet) return ui::Text(L"Outside scope");
+                if (scope.excluded) return wstring(State(s)) + L" / " + ui::Text(L"Internet only");
+            }
             if (shown.byIP && s.enabled && IsBlock(s.kind)) {
                 unsigned effective = 0;
                 for (unsigned d = 0; d < 2; ++d) {

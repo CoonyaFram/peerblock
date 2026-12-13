@@ -77,6 +77,9 @@ int wmain(int argc, wchar_t **argv) {
     index->Build();
     Trace event = index->Explain(ip, Inbound);
     CHECK(event.hits.size() == 2);
+    // A saved event keeps its original hits. Current search shows the new scope.
+    index->sources[a].internetOnly = true;
+    index->Build();
     std::thread drive([&] {
         HWND h = Dialog(japanese ? L"遮断時に一致したリスト" : L"Sources at the time of blocking");
         CHECK(h);
@@ -86,6 +89,7 @@ int wmain(int argc, wchar_t **argv) {
         SendMessageW(h, WM_COMMAND, IDC_BROWSE_RULES, 0);
         WaitRows(h,2);
         CHECK(Cell(h,1,1) == L"Named host");
+        CHECK(Cell(h,0,3) == (japanese ? L"適用対象外" : L"Outside scope"));
         SetDlgItemTextW(h,IDC_RULE_SEARCH,L"");
         WaitRows(h,250003);
         CHECK(index->entries.size() == 250002);

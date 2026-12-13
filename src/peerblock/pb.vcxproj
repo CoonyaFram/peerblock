@@ -390,6 +390,7 @@
     <ClInclude Include="historyproc.h" />
     <ClInclude Include="rule_browser.h" />
     <ClInclude Include="rule_index.h" />
+    <ClInclude Include="internet_scope.h" />
     <ClInclude Include="listproc.h" />
     <ClInclude Include="lists.h" />
     <ClInclude Include="listsproc.h" />
