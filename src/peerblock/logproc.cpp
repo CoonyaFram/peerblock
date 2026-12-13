@@ -444,7 +444,7 @@ private:
         sqlite3_lock lock(g_con);
         history::Transaction tx(g_con.native_handle());
         std::shared_ptr<const rules::Trace> last;
-        std::string details;
+        std::wstring details;
         sqlite3_command cmd_getnameid(g_con, "select id from t_names where name=?;");
         sqlite3_command cmd_setnameid(g_con, "insert into t_names(name) values(?);");
         sqlite3_command addOrigins(g_con, history::AddOrigin);
@@ -736,24 +736,23 @@ static void Log_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 		case IDC_LISTS:
 		{
 			TRACEI("[LogProc] [Log_OnCommand]    user clicked List Manager button");
-			INT_PTR ret=DialogBox(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LISTS), hwnd, Lists_DlgProc);
-			if(ret&LISTS_NEEDUPDATE)
-			{
-				{
-					TRACEI("[LogProc] [Log_OnCommand]    lists need to be updated");
-					::mutex::scoped_lock lock(g_lastupdatelock);
-					UpdateLists(hwnd);
-				}
-
-				SendMessage(hwnd, WM_TIMER, TIMER_UPDATE, 0);
-				g_config.Save();
-			}
-			if (ret >= 0 && g_filter) {
-                if ((ret & (LISTS_NEEDUPDATE | LISTS_NEEDRELOAD)) || !ActiveRules()) LoadLists(hwnd);
-                g_config.Save();
-                if (ret & LISTS_BROWSE) ShowRuleBrowser(hwnd);
+			auto oldStatic = g_config.StaticLists;
+            auto oldDynamic = g_config.DynamicLists;
+            const auto ret = DialogBox(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LISTS), hwnd, Lists_DlgProc);
+            if (ret < 0 || !g_filter) break;
+            try {
+                if (ret & LISTS_NEEDUPDATE) UpdateLists(hwnd);
+                if ((ret & (LISTS_NEEDUPDATE | LISTS_NEEDRELOAD)) || !ActiveRules()) LoadLists(hwnd, true, true);
+            } catch (const std::exception &ex) {
+                g_config.StaticLists.swap(oldStatic);
+                g_config.DynamicLists.swap(oldDynamic);
+                UpdateStatus(hwnd);
+                ExceptionBox(hwnd, ex, __FILE__, __LINE__);
+                break;
             }
-		} break;
+            g_config.Save();
+            if (ret & LISTS_BROWSE) ShowRuleBrowser(hwnd);
+        } break;
 
 		case IDC_UPDATE:
 		{

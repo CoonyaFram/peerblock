@@ -104,56 +104,43 @@ static void PortProfile_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNoti
 			PortProfile *pp = (PortProfile*)(LONG_PTR)GetWindowLongPtr(hwnd, DWLP_USER);
 
 			tstring name = GetDlgItemText(hwnd, IDC_PORTNAME);
-			pp->Name = name;
-			pp->Enabled = true;
-			pp->Ports.clear();
+			PortProfile candidate;
+            candidate.Name = name;
+            candidate.Enabled = pp->Enabled;
+            candidate.Type = IsDlgButtonChecked(hwnd, IDC_SOURCEPORT) == BST_CHECKED ? Source :
+                IsDlgButtonChecked(hwnd, IDC_BOTHPORT) == BST_CHECKED ? Both : Destination;
 
-			if (IsDlgButtonChecked(hwnd, IDC_SOURCEPORT) == BST_CHECKED) {
-				pp->Type = Source;
-			}
-			else if (IsDlgButtonChecked(hwnd, IDC_BOTHPORT) == BST_CHECKED){
-				pp->Type = Both;
-			}
-			else {
-				pp->Type = Destination;
-			}
-
-			std::vector<tstring> ports;
-			tstring txtports = GetDlgItemText(hwnd, IDC_PORTPORTS);
-
-			// allow for a whole range of separators
-			boost::split(ports, txtports, boost::is_any_of("\t\n\r,|"));
-
-			for (std::vector<tstring>::size_type i = 0; i < ports.size(); i++)
-			{
-				try
-				{
-					std::vector<tstring> ranges;
-					boost::split(ranges, ports[i], boost::is_any_of("-"));
-
-					if (!ranges.empty() && ranges.size() <= 2)
-					{
-						USHORT s = boost::lexical_cast<USHORT>(ranges[0]);
-						USHORT e = s;
-
-						if (ranges.size() > 1)
-							e = boost::lexical_cast<USHORT>(ranges[1]);
-
-						PortRange pr;
-						pr.Start = s;
-						pr.End = e;
-
-						pp->Ports.push_back(pr);
-					}
-				}
-				catch (boost::bad_lexical_cast &)
-				{
-					TRACEW("[portprofileproc] [PortProfile_OnCommand]  * EXCEPTION caught (and ignored) while processing IDOK");
-				}
-			}
-
-			TRACEI("[portprofileproc] [PortProfile_OnCommand]  < IDOK");
-			EndDialog(hwnd, IDOK);
+            std::vector<tstring> lines;
+            auto raw = GetDlgItemText(hwnd, IDC_PORTPORTS);
+            boost::split(lines, raw, boost::is_any_of("\t\n\r,|"));
+            auto port = [](tstring text, USHORT &out) {
+                boost::trim(text);
+                if (text.empty() || text.size() > 5 || text.find_first_not_of(L"0123456789") != tstring::npos) return false;
+                const auto number = std::stoul(text);
+                if (number > 65535) return false;
+                out = static_cast<USHORT>(number);
+                return true;
+            };
+            for (auto &line : lines) {
+                boost::trim(line);
+                if (line.empty()) continue;
+                PortRange range{};
+                const auto dash = line.find(L'-');
+                if (!port(line.substr(0, dash), range.Start) ||
+                    (dash != tstring::npos && (!port(line.substr(dash+1), range.End) || range.Start > range.End))) {
+                    candidate.Ports.clear();
+                    break;
+                }
+                if (dash == tstring::npos) range.End = range.Start;
+                candidate.Ports.push_back(range);
+            }
+            if (candidate.Ports.empty()) {
+                MessageBox(hwnd, ui::Text(L"Enter TCP ports from 0 to 65535 or ascending ranges."), L"PeerBlock", MB_ICONWARNING);
+                SetFocus(GetDlgItem(hwnd, IDC_PORTPORTS));
+                break;
+            }
+            *pp = std::move(candidate);
+            EndDialog(hwnd, IDOK);
 
 		} break; // End of IDOK
 

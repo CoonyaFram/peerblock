@@ -521,8 +521,8 @@ BEGIN
     LTEXT           "Name:",IDC_STATIC,5,5,50,8
     EDITTEXT        IDC_PORTNAME,5,14,240,14,ES_AUTOHSCROLL
     LTEXT           "Allow from:",IDC_STATIC,5,32,80,8
-    CONTROL         "Outgoing",IDC_DESTINATIONPORT,"Button",BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP,85,32,50,10
-    CONTROL         "Incoming",IDC_SOURCEPORT,"Button",BS_AUTORADIOBUTTON | WS_TABSTOP,140,32,50,10
+    CONTROL         "Remote TCP",IDC_DESTINATIONPORT,"Button",BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP,85,32,50,10
+    CONTROL         "Local TCP",IDC_SOURCEPORT,"Button",BS_AUTORADIOBUTTON | WS_TABSTOP,140,32,50,10
     CONTROL         "Both",IDC_BOTHPORT,"Button",BS_AUTORADIOBUTTON | WS_TABSTOP,195,32,50,10
     LTEXT           "Ports (one entry per line, use - for range e.g 100-300):",IDC_STATIC,5,46,200,8
     EDITTEXT        IDC_PORTPORTS,5,58,240,212,ES_MULTILINE | ES_WANTRETURN
@@ -927,7 +927,7 @@ STRINGTABLE
 BEGIN
     IDS_LISTSNOTUPTODATE    "Lists haven't been updated in %1% days"
     IDS_ALLOWXFOR15MIN      "Allow %1% for 15 minutes"
-    IDS_ALLOWXPERM          "Allow %1% permanently"
+    IDS_ALLOWXPERM          "Allow %1% in permallow.p2b (both directions, below temporary blocks)"
     IDS_STARTIP             "Starting IP"
     IDS_ENDIP               "Ending IP"
     IDS_CLOSE               "&Close"
@@ -990,7 +990,7 @@ BEGIN
     IDS_ACTION              "Action"
     IDS_PROTOCOL            "Protocol"
     IDS_ALL                 "All"
-    IDS_HTTPIS              "HTTP is %1%"
+    IDS_HTTPIS              "Remote TCP 80/443 is %1%"
     IDS_UPDATESTATUS        "%1% Lists: %2% up-to-date - %3% failed updating - %4% disabled"
     IDS_DISABLE             "Disable"
     IDS_ENABLE              "Enable"

@@ -30,110 +30,98 @@ static bool finishedloading = false;
 
 static TCHAR* GetPortTypeString(PortType type)
 {
-	const auto text = ui::Text(type == Destination ? L"Outgoing" : type == Source ? L"Incoming" : L"Both");
+	const auto text = ui::Text(type == Destination ? L"Remote TCP" : type == Source ? L"Local TCP" : L"Both");
 	return const_cast<TCHAR*>(text);
 }
 
-// Saves and merges ports
-// hwnd - handle to the window
-static void SavePorts(HWND hwnd)
-{
-	HWND list = GetDlgItem(hwnd, IDC_PORTS);
+static void RestorePortControls(HWND hwnd) {
+    finishedloading = false;
+    CheckDlgButton(hwnd, IDC_HTTPPORT, g_config.PortSet.AllowHttp);
+    CheckDlgButton(hwnd, IDC_FTPPORT, g_config.PortSet.AllowFtp);
+    CheckDlgButton(hwnd, IDC_SMTPPORT, g_config.PortSet.AllowSmtp);
+    CheckDlgButton(hwnd, IDC_POP3PORT, g_config.PortSet.AllowPop3);
+    HWND list = GetDlgItem(hwnd, IDC_PORTS);
+    ListView_DeleteAllItems(list);
+    int idx = 0;
 	for (vector<PortProfile>::size_type i = 0; i < g_config.PortSet.Profiles.size(); i++) {
-		g_config.PortSet.Profiles[i].Enabled = ListView_GetCheckState(list, i) ? true : false;
-	}
+		PortProfile profile = g_config.PortSet.Profiles[i];
 
-	g_config.PortSet.Merge();
-	g_filter->setports(g_config.PortSet.SourcePorts, g_config.PortSet.DestinationPorts);
+		LVITEM lvi = {0};
+		lvi.mask = LVIF_TEXT;
+		lvi.iItem = idx++;
+
+		lvi.iSubItem = 0;
+		lvi.pszText = (LPTSTR) profile.Name.c_str();
+
+		ListView_InsertItem(list, &lvi);
+
+		lvi.iSubItem = 1;
+		lvi.pszText = GetPortTypeString(profile.Type);
+		ListView_SetItem(list, &lvi);
+
+		ListView_SetCheckState(list, i, profile.Enabled);
+	}
+    EnableWindow(GetDlgItem(hwnd, IDC_EDIT), FALSE);
+    EnableWindow(GetDlgItem(hwnd, IDC_REMOVE), FALSE);
+    finishedloading = true;
 }
 
-
-static void EditPorts_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
-{
-	switch (id)
-	{
-		case IDC_HTTPPORT:
-			SetBlockHttp((IsDlgButtonChecked(hwnd, IDC_HTTPPORT) != BST_CHECKED));
-			break;
-		case IDC_FTPPORT:
-			g_config.PortSet.AllowFtp = (IsDlgButtonChecked(hwnd, IDC_FTPPORT) == BST_CHECKED);
-			SavePorts(hwnd);
-			break;
-		case IDC_SMTPPORT:
-			g_config.PortSet.AllowSmtp = (IsDlgButtonChecked(hwnd, IDC_SMTPPORT) == BST_CHECKED);
-			SavePorts(hwnd);
-			break;
-		case IDC_POP3PORT:
-			g_config.PortSet.AllowPop3 = (IsDlgButtonChecked(hwnd, IDC_POP3PORT) == BST_CHECKED);
-			SavePorts(hwnd);
-			break;
-		case IDC_ADD: {
-			PortProfile p;
-
-			if (DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_PORTPROFILE), hwnd, PortProfile_DlgProc, (LPARAM) &p)==IDOK) {
-				g_config.PortSet.Profiles.push_back(p);
-
-				HWND list = GetDlgItem(hwnd, IDC_PORTS);
-				int idx = ListView_GetItemCount(list);
-
-				LVITEM lvi = {0};
-				lvi.mask = LVIF_TEXT|LVIF_PARAM;
-				lvi.iItem = idx;
-
-				lvi.iSubItem = 0;
-
-				lvi.mask = LVIF_TEXT;
-				lvi.pszText = (LPTSTR) p.Name.c_str();
-
-				ListView_InsertItem(list, &lvi);
-
-				lvi.iSubItem = 1;
-				lvi.pszText = GetPortTypeString(p.Type);
-				ListView_SetItem(list, &lvi);
-
-				ListView_SetCheckState(list, idx, true);
-
-				SavePorts(hwnd);
-			}
-		} break;
-		case IDC_REMOVE:
-			if (MessageBox(hwnd, ui::Text(L"Are you sure you want to delete the selected profiles?"), ui::Text(L"Delete profiles"), MB_YESNO) == IDYES) {
-				HWND list = GetDlgItem(hwnd, IDC_PORTS);
-
-				stack<int> items;
-				for(int idx = ListView_GetNextItem(list, -1, LVNI_SELECTED); idx != -1; idx = ListView_GetNextItem(list, idx, LVNI_SELECTED))
-					items.push(idx);
-
-				while (!items.empty()) {
-					int idx = items.top();
-					items.pop();
-
-					g_config.PortSet.Profiles.erase(g_config.PortSet.Profiles.begin() + idx);
-					ListView_DeleteItem(list, idx);
-				}
-
-				SavePorts(hwnd);
-			}
-			break;
-		case IDC_EDIT: {
-			HWND list = GetDlgItem(hwnd, IDC_PORTS);
-			int idx = ListView_GetNextItem(list, -1, LVNI_SELECTED);
-
-			if (idx > -1) {
-				PortProfile p = g_config.PortSet.Profiles[idx];
-
-				if (DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_PORTPROFILE), hwnd, PortProfile_DlgProc, (LPARAM) &p)==IDOK) {
-					g_config.PortSet.Profiles[idx] = p;
-					ListView_SetItemText(list, idx, 0, (LPWSTR) p.Name.c_str());
-					ListView_SetItemText(list, idx, 1, GetPortTypeString(p.Type));
-
-					SavePorts(hwnd);
-				}
-			}
-		} break;
-	}
+static void SavePorts(HWND hwnd, PortSet next, bool redraw = true) {
+    try {
+        next.Merge();
+        g_filter->setports(next.SourcePorts, next.DestinationPorts);
+        g_config.PortSet = std::move(next);
+    } catch (const std::exception &ex) {
+        // Restore controls outside LVN_ITEMCHANGED to avoid recursive notifications.
+        PostMessage(hwnd, WM_APP+150, 0, 0);
+        ExceptionBox(hwnd, ex, __FILE__, __LINE__);
+        return;
+    }
+    if (redraw) RestorePortControls(hwnd);
 }
 
+static void EditPorts_OnCommand(HWND hwnd, int id, HWND, UINT) {
+    if (!finishedloading) return;
+    if (id == IDC_HTTPPORT) {
+        try { SetBlockHttp(IsDlgButtonChecked(hwnd, IDC_HTTPPORT) != BST_CHECKED); }
+        catch (...) { RestorePortControls(hwnd); throw; }
+        return;
+    }
+    HWND list = GetDlgItem(hwnd, IDC_PORTS);
+    switch (id) {
+    case IDC_FTPPORT: case IDC_SMTPPORT: case IDC_POP3PORT: {
+        auto next = g_config.PortSet;
+        next.AllowFtp = IsDlgButtonChecked(hwnd, IDC_FTPPORT) == BST_CHECKED;
+        next.AllowSmtp = IsDlgButtonChecked(hwnd, IDC_SMTPPORT) == BST_CHECKED;
+        next.AllowPop3 = IsDlgButtonChecked(hwnd, IDC_POP3PORT) == BST_CHECKED;
+        SavePorts(hwnd, std::move(next), false);
+        break;
+    }
+    case IDC_EDIT: case IDC_ADD: {
+        const int idx = ListView_GetNextItem(list, -1, LVNI_SELECTED);
+        if (id == IDC_EDIT && idx < 0) return;
+        PortProfile p;
+        if (id == IDC_EDIT) p = g_config.PortSet.Profiles.at(idx);
+        else p.Enabled = true;
+        if (DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_PORTPROFILE), hwnd,
+                PortProfile_DlgProc, reinterpret_cast<LPARAM>(&p)) != IDOK) return;
+        auto next = g_config.PortSet;
+        if (id == IDC_EDIT) next.Profiles.at(idx) = std::move(p);
+        else next.Profiles.push_back(std::move(p));
+        SavePorts(hwnd, std::move(next));
+        break;
+    }
+    case IDC_REMOVE: {
+        if (MessageBox(hwnd, ui::Text(L"Are you sure you want to delete the selected profiles?"),
+                       ui::Text(L"Delete profiles"), MB_YESNO | MB_DEFBUTTON2) != IDYES) return;
+        auto next = g_config.PortSet;
+        for (int i = ListView_GetItemCount(list)-1; i >= 0; --i)
+            if (ListView_GetItemState(list, i, LVIS_SELECTED)) next.Profiles.erase(next.Profiles.begin()+i);
+        SavePorts(hwnd, std::move(next));
+        break;
+    }
+    }
+}
 
 static void EditPorts_OnSize(HWND hwnd, UINT state, int cx, int cy)
 {
@@ -186,31 +174,12 @@ static BOOL EditPorts_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 
 	ListView_InsertColumn(list, 0, &lvc);
 
-	lvc.pszText = const_cast<TCHAR*>(ui::Text(L"Allow from"));
+	lvc.pszText = const_cast<TCHAR*>(ui::Text(L"TCP port"));
 	lvc.cx = 100;
 
 	ListView_InsertColumn(list, 1, &lvc);
 
-	int idx = 0;
-	for (vector<PortProfile>::size_type i = 0; i < g_config.PortSet.Profiles.size(); i++) {
-		PortProfile profile = g_config.PortSet.Profiles[i];
-
-		LVITEM lvi = {0};
-		lvi.mask = LVIF_TEXT;
-		lvi.iItem = idx++;
-
-		lvi.iSubItem = 0;
-		lvi.pszText = (LPTSTR) profile.Name.c_str();
-
-		ListView_InsertItem(list, &lvi);
-
-		lvi.iSubItem = 1;
-		lvi.pszText = GetPortTypeString(profile.Type);
-		ListView_SetItem(list, &lvi);
-
-		ListView_SetCheckState(list, i, profile.Enabled);
-	}
-
+	RestorePortControls(hwnd);
 	finishedloading = true;
 
 	return TRUE;
@@ -246,7 +215,13 @@ static INT_PTR EditPorts_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh) {
 				EnableWindow(GetDlgItem(hwnd, IDC_EDIT), edit);
 				EnableWindow(GetDlgItem(hwnd, IDC_REMOVE), remove);
 
-				SavePorts(hwnd);
+				const auto *changed = reinterpret_cast<NMLISTVIEW*>(nmh);
+                if (changed->iItem >= 0 && (changed->uChanged & LVIF_STATE) &&
+                    ((changed->uNewState ^ changed->uOldState) & LVIS_STATEIMAGEMASK)) {
+                    auto next = g_config.PortSet;
+                    next.Profiles.at(changed->iItem).Enabled = ListView_GetCheckState(nmh->hwndFrom, changed->iItem) != 0;
+                    SavePorts(hwnd, std::move(next), false);
+                }
 			} break;
 			case NM_DBLCLK: {
 				if (ListView_GetSelectedCount(nmh->hwndFrom) == 1) {
@@ -267,6 +242,7 @@ INT_PTR CALLBACK EditPorts_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lP
 	{
 		switch(msg)
 		{
+			case WM_APP+150: RestorePortControls(hwnd); return TRUE;
 			HANDLE_MSG(hwnd, WM_COMMAND, EditPorts_OnCommand);
 			HANDLE_MSG(hwnd, WM_INITDIALOG, EditPorts_OnInitDialog);
 			HANDLE_MSG(hwnd, WM_NOTIFY, EditPorts_OnNotify);

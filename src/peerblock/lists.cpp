@@ -61,7 +61,10 @@ void AddPermanent(const p2p::list &entries, bool allow) {
     if (!path::exists(dir)) path::create_directory(dir);
     p2p::list list;
     LoadList(file, list);
-    list.insert(entries);
+    std::set<std::pair<unsigned, unsigned>> seen;
+    for (const auto &r : list) seen.emplace(r.start, r.end);
+    for (const auto &r : entries)
+        if (seen.emplace(r.start, r.end).second) list.insert(r);
     SaveList(file.file_str(), list, p2p::list::file_p2b);
     auto &sources = g_config.StaticLists;
     if (std::none_of(sources.begin(), sources.end(), [&](const StaticList &s) { return s.File == relative; })) {

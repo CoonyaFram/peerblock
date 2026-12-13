@@ -37,6 +37,15 @@ static void EditList_OnDestroy(HWND hwnd) {
 	g_hEditListDlg = NULL;
 }
 
+static bool ConfirmNewSource(HWND hwnd, const List &old) {
+    const auto count = std::count_if(g_config.Exceptions.begin(), g_config.Exceptions.end(),
+        [&](const rules::Exception &e) { return e.target == old.Key; });
+    if (!count) return true;
+    const auto msg = std::to_wstring(count) + L" " +
+        ui::Text(L"exclusions belong to the original list. They will not be copied to the new source. Continue?");
+    return MessageBox(hwnd, msg.c_str(), L"PeerBlock", MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES;
+}
+
 static void EditList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify) {
 	switch(id) {
 		case IDC_FILE:
@@ -88,12 +97,14 @@ static void EditList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 
 				if(l=dynamic_cast<StaticList*>(*list)) {
 					if(l->File!=file) {
+                    if (!ConfirmNewSource(hwnd, *l)) break;
 						l->File=file;
                         l->Key = NewListKey();
 						g_ret|=LISTS_NEEDRELOAD;
 					}
 				}
 				else {
+					if (*list && !ConfirmNewSource(hwnd, **list)) break;
 					delete *list;
 					*list=l=new StaticList;
 					l->File=file;
@@ -115,6 +126,7 @@ static void EditList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 
 				if(l=dynamic_cast<DynamicList*>(*list)) {
 					if(l->Url!=url) {
+                    if (!ConfirmNewSource(hwnd, *l)) break;
 						l->Url=url;
                         l->Key = NewListKey();
                         l->CacheByKey = true;
@@ -124,6 +136,7 @@ static void EditList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 					}
 				}
 				else {
+					if (*list && !ConfirmNewSource(hwnd, **list)) break;
 					delete *list;
 					*list=l=new DynamicList;
 					l->Url=url;

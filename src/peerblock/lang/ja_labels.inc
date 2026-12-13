@@ -371,3 +371,8 @@
     {L"Could not save all pending history before exit.", L"終了時に未保存の履歴の一部を保存できませんでした。"},
     {L"events lost (history queue full).", L"件を記録できませんでした（履歴の混雑）。"},
     {L"History save or cleanup failed. Retrying.", L"履歴の保存・整理に失敗。再試行します。"},
+    {L"Remote TCP", L"相手TCP"},
+    {L"Local TCP", L"自分TCP"},
+    {L"TCP port", L"許可するTCPポート"},
+    {L"Enter TCP ports from 0 to 65535 or ascending ranges.", L"TCPポートは 0 ～ 65535 の番号か、小さい番号から順に範囲を入力してください。"},
+    {L"exclusions belong to the original list. They will not be copied to the new source. Continue?", L"件の除外は元のリストに残ります。新しい参照先には引き継ぎません。続けますか？"},
