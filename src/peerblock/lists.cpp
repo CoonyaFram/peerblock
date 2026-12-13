@@ -110,7 +110,7 @@ namespace {
 struct Input {
     rules::Source source;
     path file;
-    bool remote;
+    bool remote, pending;
 };
 
 static std::map<unsigned, unsigned> LocalAddresses() {
@@ -136,17 +136,17 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited, R
     exception_file::Rows fromDisk;
     if (diskChanged) fromDisk = *external;
     std::vector<Input> inputs;
-    auto addInput = [&](const List &list, const path &file, const tstring &fallback, bool remote) {
+    auto addInput = [&](const List &list, const path &file, const tstring &fallback, bool remote, bool pending) {
         const auto kind = list.Type == List::Allow ? rules::Kind::Allow : rules::Kind::Block;
         rules::Source source{list.Key, list.Description.empty() ? fallback : list.Description,
                              kind, list.Direction, list.Enabled};
         path absolute = file.has_root() ? file : path::base_dir()/file;
         source.file = absolute.file_str();
-        inputs.push_back({std::move(source), absolute, remote});
+        inputs.push_back({std::move(source), absolute, remote, pending});
     };
     if (!runtime) {
-        for (const auto &list : g_config.StaticLists) addInput(list, list.File, list.File.file_str(), false);
-        for (const auto &list : g_config.DynamicLists) addInput(list, list.File(), list.DisplayUrl(), true);
+        for (const auto &list : g_config.StaticLists) addInput(list, list.File, list.File.file_str(), false, false);
+        for (const auto &list : g_config.DynamicLists) addInput(list, list.File(), list.DisplayUrl(), true, list.pending);
     }
     auto addRanges = [&](const rules::Source &source, const p2p::list &list) {
         unsigned id = next->AddSource(source);
@@ -210,7 +210,8 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited, R
                 source.bytes = (static_cast<uint64_t>(attr.nFileSizeHigh) << 32) | attr.nFileSizeLow;
             }
             const unsigned id = next->AddSource(source);
-            if (old != oldSources.end() && (mode != Reload::ReadLocal || input.remote)) {
+            // An accepted download can have the same time and size as its predecessor.
+            if (!input.pending && old != oldSources.end() && (mode != Reload::ReadLocal || input.remote)) {
                 const auto &cached = previous->sources[old->second];
                 if (cached.file == source.file && cached.modified &&
                     ((!exists && input.remote) || (cached.modified == source.modified && cached.bytes == source.bytes))) {

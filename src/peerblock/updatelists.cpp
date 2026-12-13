@@ -319,7 +319,9 @@ public:
             const auto &stats = c.stats;
             c.approved = !stats.review;
             if (stats.review && !autoupdate) {
-                const auto prompt = ui::Format(item.Type == List::Allow
+                const tstring prompt = stats.unreadable
+                    ? tstring(ui::Text(L"The previous list could not be read. Replace it with the verified download?"))
+                    : ui::Format(item.Type == List::Allow
                     ? L"Allowed IPv4 addresses increased from %1% to %2%. Apply this list?"
                     : L"List shrank from %1% to %2% entries. Apply this list?",
                     {std::to_wstring(item.Type == List::Allow ? stats.previous.addresses : stats.previous.entries),

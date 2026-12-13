@@ -25,6 +25,7 @@
 #include "history_origins.h"
 #include "history_store.h"
 #include "safe_output.h"
+#include "list_policy.h"
 #include <condition_variable>
 #include <thread>
 #include <mutex>
@@ -1122,16 +1123,6 @@ static void Log_OnSize(HWND hwnd, UINT state, int cx, int cy)
 	EndDeferWindowPos(dwp);
 }
 
-static bool ExpireTimedRanges(allowlist_t &timers, p2p::list &active, time_t now)
-{
-    const auto count = timers.size();
-    timers.remove_if([now](const allowlist_t::value_type &entry) { return entry.first <= now; });
-    if (timers.size() == count) return false;
-    active.clear();
-    for (const auto &entry : timers) active.insert(entry.second);
-    return true;
-}
-
 void RefreshTimedRules() {
     if (g_hLogDlg) PostMessageW(g_hLogDlg, WM_TIMER, TIMER_TEMPALLOW, 0);
 }
@@ -1168,11 +1159,10 @@ static void Log_OnTimer(HWND hwnd, UINT id)
 
         case TIMER_TEMPALLOW: {
             const time_t now = time(NULL);
-            bool allowsChanged = ExpireTimedRanges(g_allowlist, g_tempallow, now);
-            bool blocksChanged = ExpireTimedRanges(g_blocklist, g_tempblock, now);
             static bool dirty = false, warned = false;
-            dirty = dirty || allowsChanged || blocksChanged;
             try {
+                if (ExpireTimedRanges(g_allowlist, g_tempallow, now)) dirty = true;
+                if (ExpireTimedRanges(g_blocklist, g_tempblock, now)) dirty = true;
                 if (dirty || RuntimeRefreshNeeded()) {
                     RefreshRuntimeRules();
                     dirty = warned = false;

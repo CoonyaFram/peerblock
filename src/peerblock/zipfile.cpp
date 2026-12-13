@@ -311,7 +311,18 @@ Change Inspect(const Path &staged, const Path &current, bool httpGzip, bool allo
     change.next = Measure(staged, allow);
     if (!change.next.entries) throw runtime_error("No addresses in downloaded list");
     if (!current.empty()) {
-        change.previous = Measure(current, allow);
+        try {
+            change.previous = Measure(current, allow);
+        } catch (const std::runtime_error &) {
+            // The new file already passed validation. Require explicit approval
+            // to recover an unreadable cache, never overwrite it unattended.
+            change.unreadable = change.review = true;
+            return change;
+        }
+        if (!change.previous.entries) {
+            change.unreadable = change.review = true;
+            return change;
+        }
         const auto &before = change.previous;
         const auto &after = change.next;
         // A tripwire for valid but unexpectedly short responses and broad permits.

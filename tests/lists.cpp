@@ -52,8 +52,11 @@ int main(int argc, char **argv)
     std::istringstream truncated(incomplete);
     try { restored.load(truncated); return 1; } catch (const std::runtime_error &) {}
     CHECK(restored.size() == 2);
+    std::istringstream hashes("192.0.2.9#group:192.0.2.2-192.0.2.4\n");
+    p2p::list legacy(hashes);
+    CHECK(legacy.begin()->name == L"192.0.2.9#group" && legacy.begin()->start.ipl == 0xc0000202);
     p2p::list labels;
-    for (auto label : {L"\u4e00\u6642\u8a31\u53ef", L"\u65e5\u672c\u8a9e", L"#tag", L"//tag", L";tag", L"add group", L"foo", L"bar"})
+    for (auto label : {L"\u4e00\u6642\u8a31\u53ef", L"\u65e5\u672c\u8a9e", L"#tag", L"#group:192.0.2.2-192.0.2.4", L"//tag", L";tag", L"add group", L"foo", L"bar"})
         labels.insert(p2p::range(label, 1, 3));
     for (auto format : {p2p::list::file_p2p, p2p::list::file_p2b}) {
         std::stringstream saved;
@@ -77,6 +80,16 @@ int main(int argc, char **argv)
     ApplyListOverrides(active, temporary, allowed);
     p2p::compact_list effective(active);
     CHECK(effective(10) && effective(20) && !effective(13) && !effective(15) && !effective(21));
+    p2p::list timed;
+    std::list<std::pair<std::time_t, p2p::range>> timers{
+        {100, {L"short", 8, 8}}, {110, {L"long", 8, 8}}, {100, {L"other", 9, 10}}};
+    for (const auto &entry : timers) timed.insert(entry.second);
+    CHECK(!ExpireTimedRanges(timers, timed, 99) && timed.size() == 3);
+    CHECK(ExpireTimedRanges(timers, timed, 100) && timers.size() == 1);
+    CHECK(timed.size() == 1 && timed.begin()->name == L"long" && timed.begin()->start.ipl == 8);
+    CHECK(!ExpireTimedRanges(timers, timed, 109));
+    CHECK(ExpireTimedRanges(timers, timed, 110) && timed.size() == 0 && timers.empty());
+    CHECK(!ExpireTimedRanges(timers, timed, 111));
     p2p::list disjoint;
     disjoint.insert(p2p::range(L"", 2, 3));
     disjoint.insert(p2p::range(L"", 5, 5));

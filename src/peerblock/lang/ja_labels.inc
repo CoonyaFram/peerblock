@@ -391,3 +391,4 @@
     {L"DHCP server", L"DHCPサーバー"},
     {L"Loading history (Esc to cancel)", L"履歴を読み込み中（Escで中止）"},
     {L"%1% entries, %2% disabled lists unavailable", L"%1%件表示　無効リスト%2%件を読み込めません"},
+    {L"The previous list could not be read. Replace it with the verified download?", L"前のリストを読み込めませんでした。検証済みの新しいリストに置き換えますか？"},

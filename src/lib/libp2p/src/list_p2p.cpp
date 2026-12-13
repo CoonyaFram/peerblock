@@ -105,11 +105,11 @@ bool parseRow(string &line, unsigned &first, unsigned &last, string &name, bool 
         }
         return true;
     }
-    // Try the full named range first. A P2P label can itself contain punctuation.
-    // Prefer an IPv4 row with its own trailing comment, even when the
-    // comment contains a colon followed by a second range.
+    // A spaced comment may itself contain ":IP-IP". An embedded '#'
+    // (no separating space) can be part of a legacy name.
     const size_t hash = line.find('#');
-    if (hash != string::npos && span(line.substr(0, hash), first, last)) {
+    if (hash != string::npos && hash && (line[hash-1] == ' ' || line[hash-1] == '\t') &&
+        span(line.substr(0, hash), first, last)) {
         name = line.substr(hash+1);
         boost::trim(name);
         return true;

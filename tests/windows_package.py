@@ -784,6 +784,7 @@ def live_update(exe):
 
     first = b"127.77.0.3\n"
     second = b"".join(f"127.77.0.{n}\n".encode() for n in range(20, 40))
+    third = b"127.77.0.60\n127.77.0.61\n127.77.0.62\n"
     requests = []
 
     class Origin(BaseHTTPRequestHandler):
@@ -792,7 +793,7 @@ def live_update(exe):
 
         def do_GET(self):
             requests.append(self.path)
-            body = second if len(requests) == 1 else first
+            body = (second, first, third)[len(requests) - 1]
             self.send_response(200)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
@@ -813,19 +814,22 @@ def live_update(exe):
         (root/"lists").mkdir()
         path = root/"lists"/(key+".list")
         path.write_bytes(first)
+        local = root/"source.ipset"
+        local.write_bytes(b"192.0.2.8\n")
         conf = root/"peerblock.conf"
         conf.write_text(f"""<PeerBlock>
         <Settings><LastVersionRun>65535</LastVersionRun><RecentBlockWarntime>0</RecentBlockWarntime><AllowLocal>no</AllowLocal></Settings>
         <Updates><UpdateAtStartup>no</UpdateAtStartup><UpdateInterval>0</UpdateInterval><UpdateCountdown>0</UpdateCountdown>
         <UpdateLists>yes</UpdateLists><UpdatePeerBlock>no</UpdatePeerBlock></Updates>
         <Lists><List><Key>{key}</Key><Type>block</Type><Direction>2</Direction><CacheByKey>yes</CacheByKey>
-        <Description>Local test</Description><Url>{url}?token=sample</Url></List></Lists></PeerBlock>""")
+        <Description>Local test</Description><Url>{url}?token=sample</Url></List>
+        <List><File>source.ipset</File><Description>Local source</Description></List></Lists></PeerBlock>""")
         app = root/"peerblock.exe"
         shutil.copy2(exe, app)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            for cycle in range(2):
+            for cycle in range(3):
                 with running(app, "--filter") as proc:
                     main = wait_filter(proc)
                     update = next(h for h, _, _, cid in controls(main) if cid == 1003)
@@ -835,17 +839,24 @@ def live_update(exe):
                         wait_for(proc, lambda: path.read_bytes() == second and
                             connects("127.77.0.1", "127.77.0.3"))
                         assert path.with_suffix(".list.previous").read_bytes() == first
-                    else:
+                    elif cycle == 1:
                         assert user.PostMessageW(update, 0x00F5, 0, 0)
                         prompt = wait_dialog(proc, url, "20")
                         assert "token=" not in dialog_text(prompt)
                         command(prompt, 7)  # No
                         wait_for(proc, lambda: ET.parse(conf).findtext("./Lists/List/FailedUpdate") == "yes")
+                    else:
+                        # A separate source fails during application, after the new file
+                        # has passed validation. Both the cache and active policy must roll back.
+                        local.write_bytes(b"invalid\n")
+                        assert user.PostMessageW(update, 0x00F5, 0, 0)
+                        dismiss(proc, "Exception Occurred", "Local source")
+                        assert connects("127.77.0.1", "127.77.0.60")
                     assert path.read_bytes() == second
                     assert not connects("127.77.0.1", "127.77.0.20")
                     assert b"token=sample" not in conf.read_bytes()
                     close_filter(proc, main)
-            assert requests == ["/example?token=sample"]*2, requests
+            assert requests == ["/example?token=sample"]*3, requests
         finally:
             server.shutdown()
             thread.join()

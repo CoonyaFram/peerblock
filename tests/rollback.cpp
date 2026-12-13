@@ -36,4 +36,10 @@ int main() {
     p2p::list retained;
     Read(dst, retained);
     check(retained.size() == 100);
+    std::ofstream(dst.c_str()) << "invalid list\n";
+    change = Inspect(src, dst, false, false);
+    check(change.review && change.unreadable && change.next.entries == 2);
+    std::ofstream(src.c_str()) << "invalid download\n";
+    try { Inspect(src, dst, false, false); return 1; }
+    catch (const std::runtime_error &) {}
 }

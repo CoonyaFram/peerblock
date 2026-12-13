@@ -38,6 +38,7 @@ struct Metrics {
 struct Change {
     Metrics previous, next;
     bool review = false;
+    bool unreadable = false;
 };
 Change Inspect(const Path &staged, const Path &current, bool httpGzip, bool allow);
 void Publish(const Path &staged, const Path &destination, bool backup);
