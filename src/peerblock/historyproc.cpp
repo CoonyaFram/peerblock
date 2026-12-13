@@ -26,7 +26,8 @@
 #include "viewer.h"
 #include "rule_browser.h"
 #include "history_origins.h"
-#include <boost/shared_array.hpp>
+#include <sqlite3.h>
+#include "loadingproc.h"
 #include "resource.h"
 using namespace std;
 using namespace sqlite3x;
@@ -48,7 +49,7 @@ static const int MAX_SIZE_IP = 32;
 
 struct HistoryRow {
 	long long id;
-    long long originId = 0;
+    long long originId = 0, remote = -1;
     unsigned sourceIp = 0, destIp = 0;
 	bool full;
 
@@ -135,6 +136,7 @@ static const HistoryRow &RowAt(size_t pos) {
             r.time=reader.getstring16(0);
             r.name=reader.getstring16(1);
                         r.originId=reader.getint64(8);
+            r.remote=reader.getint64(10);
                         r.sourceIp=static_cast<unsigned>(reader.getint(2));
                         r.destIp=static_cast<unsigned>(reader.getint(4));
 
@@ -185,14 +187,36 @@ static void SetRows(std::vector<long long> ids) {
     InvalidateRect(g_list, nullptr, FALSE);
 }
 
-static void FindRows(HWND hwnd, const std::string &sql, const tstring *name = nullptr) {
+static void FindRows(HWND hwnd, const std::string &sql, const tstring *name = nullptr, bool search = false) {
     std::vector<long long> rows;
-    try {
+    auto run = [&](const LoadingProgress &progress) {
         sqlite3_lock lock(g_con);
+        auto *db = g_con.native_handle();
+        // Cancel long scans even if no row matches. The lock covers installation
+        // and removal of this connection-local callback.
+        struct Reset {
+            sqlite3 *db;
+            ~Reset() { sqlite3_progress_handler(db, 0, nullptr, nullptr); }
+        } reset{db};
+        sqlite3_progress_handler(db, 16384, [](void *ctx) -> int {
+            return (*static_cast<const LoadingProgress*>(ctx))(0, 1) ? 0 : 1;
+        }, const_cast<LoadingProgress*>(&progress));
         sqlite3_command cmd(g_con, sql);
         if (name) cmd.bind(1, *name);
         sqlite3_reader reader=cmd.executereader();
         while (reader.read()) rows.push_back(reader.getint64(0));
+    };
+    try {
+        if (search || IsWindowVisible(hwnd)) {
+            LoadingData data;
+            data.Title = ui::Text(L"Loading history (Esc to cancel)");
+            data.Cancellable = true;
+            data.Run = run;
+            const auto result = DialogBoxParam(GetModuleHandle(nullptr), MAKEINTRESOURCE(IDD_LOADING),
+                hwnd, Loading_DlgProc, reinterpret_cast<LPARAM>(&data));
+            if (data.Error) std::rethrow_exception(data.Error);
+            if (result != 0 || !data.Completed) return;
+        } else run([](size_t, size_t) { return true; });
     } catch (exception &ex) {
         ExceptionBox(hwnd, ex, __FILE__, __LINE__);
         return;
@@ -356,7 +380,10 @@ static BOOL History_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam) {
         g_con.executeint("select count(*) from pragma_table_info('t_history') where name='originid'") != 0;
     g_rowQuery = "select time(time, 'localtime'),name,source,sourceport,destination,destport,protocol,action,";
     g_rowQuery += hasOrigins ? "originid" : "null";
-    g_rowQuery += " ,t_history.rowid from t_history,t_names where id=nameid and t_history.rowid in (";
+    const bool hasRemote = !IsViewerMode() ||
+        g_con.executeint("select count(*) from pragma_table_info('t_history') where name='remoteip'") != 0;
+    g_rowQuery += hasRemote ? ",t_history.rowid,ifnull(remoteip,-1)" : ",t_history.rowid,-1";
+    g_rowQuery += " from t_history,t_names where id=nameid and t_history.rowid in (";
     if (IsViewerMode()) {
         SetWindowTextW(hwnd, ui::Text(L"Saved history - Viewer session"));
         HMENU file = GetSubMenu(GetMenu(hwnd), 0);
@@ -435,24 +462,12 @@ static BOOL History_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam) {
 	return TRUE;
 }
 
-static unsigned int ParseIp(LPCTSTR str) {
-	unsigned int ipa, ipb, ipc, ipd;
-
-	if(_stscanf(str, _T("%u.%u.%u.%u"), &ipa, &ipb, &ipc, &ipd)==4) {
-		union {
-			unsigned int ip;
-			unsigned char bytes[4];
-		};
-
-		bytes[0]=ipd;
-		bytes[1]=ipc;
-		bytes[2]=ipb;
-		bytes[3]=ipa;
-
-		return ip;
-	}
-
-	return 0;
+static unsigned Remote(const HistoryRow &row, const std::set<unsigned> &local) {
+    if (row.remote >= 0) return static_cast<unsigned>(row.remote);
+    // Older databases did not retain the endpoint reported by Windows.
+    auto trace = HistoryTrace(row);
+    if (!trace.hits.empty()) return trace.ip;
+    return local.count(row.sourceIp) ? row.destIp : row.sourceIp;
 }
 
 static void History_LoadData(HWND hwnd, const SYSTEMTIME &st) {
@@ -571,7 +586,7 @@ static void History_PerformSearch(HWND hwnd) {
 
 	ss << " order by t_history.ROWID desc;";
 
-	FindRows(hwnd, ss.str(), (info.iMask & HFM_RANGE) ? &name : nullptr);
+	FindRows(hwnd, ss.str(), (info.iMask & HFM_RANGE) ? &name : nullptr, true);
 }
 
 static INT_PTR History_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh) {
@@ -635,28 +650,11 @@ static INT_PTR History_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh) {
 				int nListViewItemPosition = ListView_GetNextItem(nmh->hwndFrom, -1, LVNI_SELECTED);
 				while(nListViewItemPosition != -1)
 				{
-					TCHAR text[MAX_SIZE_IP], name[256];
-
-					ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 2, text, MAX_SIZE_IP);
-
-					TCHAR *end=_tcschr(text, _T(':'));
-					if(end) *end=_T('\0');
-
-					unsigned int allowip=ParseIp(text);
-
-					if(ips.find(allowip)!=ips.end()) {
-						ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 3, text, MAX_SIZE_IP);
-
-						end=_tcschr(text, _T(':'));
-						if(end) *end=_T('\0');
-
-						allowip=ParseIp(text);
-					}
-
-					if (static_cast<size_t>(nListViewItemPosition) < g_rowcount) {
-                        auto trace = HistoryTrace(RowAt(nListViewItemPosition));
-                        if (!trace.hits.empty()) allowip = trace.ip;
-                    }
+					TCHAR name[256];
+                    const auto &row = RowAt(nListViewItemPosition);
+                    if (!row.id) return TRUE;
+                    const auto allowip = Remote(row, ips);
+                    const auto text = rules::FormatIP(allowip);
                     ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 1, name, 256);
 
 					wstring name_wchar=TSTRING_WCHAR(name);
@@ -807,20 +805,9 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia)
 		// Display custom message if multiple items are selected
 		if(ListView_GetSelectedCount(nmh->hwndFrom) == 1)
 		{
-			ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 2, text, MAX_SIZE_IP);
-
-			TCHAR *end=_tcschr(text, _T(':'));
-			if(end) *end=_T('\0');
-
-			unsigned int allowip=ParseIp(text);
-			if(ips.find(allowip)!=ips.end()) {
-				ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 3, text, MAX_SIZE_IP);
-
-				end=_tcschr(text, _T(':'));
-				if(end) *end=_T('\0');
-
-				ParseIp(text);
-			}
+			const auto &item = RowAt(nListViewItemPosition);
+            if (!item.id) return 0;
+            lstrcpynW(text, rules::FormatIP(Remote(item, ips)).c_str(), MAX_SIZE_IP);
 		}
 		else
 		{

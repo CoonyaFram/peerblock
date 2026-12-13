@@ -62,7 +62,7 @@ DWORD g_lastblocktime;	// tracks time we last blocked something, for exit warnin
 HWND g_hLogDlg = NULL;
 
 // Status-only rows retain the original 0/1/2 color values.
-struct LiveOrigin { LPARAM color; std::shared_ptr<const rules::Trace> trace; };
+struct LiveOrigin { LPARAM color; std::shared_ptr<const rules::Trace> trace; unsigned remote; };
 static LiveOrigin *Origin(LPARAM value) {
     return static_cast<UINT_PTR>(value) > 2 ? reinterpret_cast<LiveOrigin*>(value) : nullptr;
 }
@@ -76,7 +76,7 @@ private:
 		time_t Time;
 		std::string Name;
         std::shared_ptr<const rules::Trace> trace;
-		unsigned int SourceIp, DestIp;
+		unsigned int SourceIp, DestIp, RemoteIp;
 		unsigned short SourcePort, DestPort;
 		int Protocol;
 		bool Blocked;
@@ -137,6 +137,7 @@ private:
     } options;
     std::list<Action> dbqueue;
     std::deque<Pending> recent;
+    size_t recentAllowed = 0;
     std::mutex gate, writer;
     std::condition_variable ready;
     std::thread worker;
@@ -273,12 +274,16 @@ public:
 				g_blinkstart=tick;
 			}
 
-			if (g_config.LogSize && (g_config.ShowAllowed || action.type == pbfilter::action::blocked || g_numlogged < 10)) {
+			if (g_config.LogSize && (g_config.ShowAllowed || action.type == pbfilter::action::blocked || g_numlogged + recentAllowed < 9)) {
                 if (IsWindowVisible(log)) {
                     ShowRecent();
                     Display(action, arrival, destport);
                 } else {
-                    while (recent.size() >= g_config.LogSize) recent.pop_front();
+                    while (recent.size() >= g_config.LogSize) {
+                        if (recent.front().packet.type != pbfilter::action::blocked) --recentAllowed;
+                        recent.pop_front();
+                    }
+                    if (action.type != pbfilter::action::blocked) ++recentAllowed;
                     recent.push_back(Pending{action, arrival, tick});
                 }
             }
@@ -293,6 +298,7 @@ public:
 					a.Time = arrival;
 					a.Name=TSTRING_UTF8(action.label);
                     a.trace=action.trace;
+                    a.RemoteIp=action.remoteIp;
 					a.SourceIp=htonl(action.src.addr4.sin_addr.s_addr);
 					a.SourcePort=htons(action.src.addr4.sin_port);
 					a.DestIp=htonl(action.dest.addr4.sin_addr.s_addr);
@@ -322,6 +328,7 @@ public:
 
     void ShowRecent() {
         if (recent.empty()) return;
+        recentAllowed = 0;
         SendMessage(log, WM_SETREDRAW, FALSE, 0);
         while (!recent.empty()) {
             auto &p = recent.front();
@@ -381,11 +388,11 @@ private:
             }
 
             std::unique_ptr<LiveOrigin> origin;
-                    if (action.trace) {
-                        origin.reset(new LiveOrigin{lvi.lParam, action.trace});
-                        lvi.lParam = reinterpret_cast<LPARAM>(origin.get());
-                    }
-                    if (ListView_InsertItem(log, &lvi) != -1) origin.release();
+            if (action.hasRemote) {
+                origin.reset(new LiveOrigin{lvi.lParam, action.trace, action.remoteIp});
+                lvi.lParam = reinterpret_cast<LPARAM>(origin.get());
+            }
+            if (ListView_InsertItem(log, &lvi) != -1) origin.release();
 
             lvi.mask=LVIF_TEXT;
             lvi.iSubItem=1;
@@ -420,7 +427,7 @@ private:
 
             // We should log at least a few Allowed messages even if ShowAllowed is false, so that the user
             // sees at least some activity and doesn't think that we're broken.
-            if (g_numlogged == 9 && !g_config.ShowAllowed)
+            if (g_numlogged == 9 && !g_config.ShowAllowed && action.type != pbfilter::action::blocked)
             {
                 TRACEI("[LogFilterAction] [operator()]    Stopping default Allowed Packet logging");
                 ++g_numlogged;
@@ -485,9 +492,38 @@ private:
                 addOrigins.executenonquery();
                 cmd_history.bind(9, details);
             } else cmd_history.bind(9);
+            cmd_history.bind(10, static_cast<long long>(a.RemoteIp));
             cmd_history.executenonquery();
         }
         tx.commit();
+    }
+
+    static void CopyDiagnosticLog(path folder) {
+        const auto original = path::base_dir() / L"peerblock.log";
+        if (!path::exists(original)) return;
+        if (!folder.has_root()) folder = path::base_dir() / folder;
+        if (!path::exists(folder)) path::create_directory(folder);
+        SYSTEMTIME now{};
+        GetLocalTime(&now);
+        wchar_t file[64];
+        swprintf_s(file, L"peerblock.%04u-%02u-%02u.log", now.wYear, now.wMonth, now.wDay);
+        SafeOutput out((folder/file).file_str());
+        if (!CopyFileW(original.c_str(), out.name().c_str(), TRUE)) throw win32_error("CopyFileW");
+        out.commit();
+    }
+
+    static const char *Protocol(long long number) {
+        switch (number) {
+        case IPPROTO_ICMP: return "ICMP";
+        case IPPROTO_IGMP: return "IGMP";
+        case IPPROTO_GGP: return "Gateway^2";
+        case IPPROTO_TCP: return "TCP";
+        case IPPROTO_PUP: return "PUP";
+        case IPPROTO_UDP: return "UDP";
+        case IPPROTO_IDP: return "XNS IDP";
+        case IPPROTO_ND: return "NetDisk";
+        default: return "Unknown";
+        }
     }
 
     static long long Archive(path folder, const string &batch, history::Query &rows) {
@@ -507,10 +543,10 @@ private:
                 file.reset(new SafeOutput((folder / UTF8_TSTRING(name)).file_str()));
                 stream.open(file->name().c_str(), ios::binary);
             }
-            stream << rows.text(1) << ';' << rows.text(2) << ';'
-                   << format_ipport(static_cast<unsigned>(rows.number(3)), static_cast<unsigned short>(rows.number(4))) << ';'
-                   << format_ipport(static_cast<unsigned>(rows.number(5)), static_cast<unsigned short>(rows.number(6))) << ';'
-                   << rows.number(7) << ';' << (rows.number(8) ? "Blocked" : "Allowed") << "\r\n";
+            stream << rows.text(1) << "; " << rows.text(2) << "; "
+                   << format_ipport(static_cast<unsigned>(rows.number(3)), static_cast<unsigned short>(rows.number(4))) << "; "
+                   << format_ipport(static_cast<unsigned>(rows.number(5)), static_cast<unsigned short>(rows.number(6))) << "; "
+                   << Protocol(rows.number(7)) << "; " << (rows.number(8) ? "Blocked" : "Allowed") << "\r\n";
             ++written;
         }
         if (file) { stream.close(); file->commit(); }
@@ -544,6 +580,7 @@ private:
                     batch.clear();
                 }
                 if (opt.days || (opt.budget && inserted >= opt.interval)) {
+                    if (opt.days && opt.archive) CopyDiagnosticLog(opt.folder);
                     sqlite3_lock lock(g_con);
                     auto *db = g_con.native_handle();
                     bool changed = history::Cleanup(db, opt.days, opt.budget, opt.archive,
@@ -785,8 +822,6 @@ static void Log_OnDestroy(HWND hwnd)
 	SaveListColumns(list, g_config.LogColumns);
 
 	TRACEI("[LogProc] [Log_OnDestroy]    saving config");
-	g_config.Save();
-
 	TRACEI("[LogProc] [Log_OnDestroy]    setting filter action-function to nothing");
 	if (g_log) g_log->StopDelivery();
 	if (g_filter) g_filter->setactionfunc();
@@ -798,6 +833,7 @@ static void Log_OnDestroy(HWND hwnd)
 	g_log=boost::shared_ptr<LogFilterAction>();
 	
 	g_hLogDlg = NULL;
+    g_config.Save();
 
 	TRACEI("[LogProc] [Log_OnDestroy]  < Leaving routine.");
 
@@ -895,28 +931,6 @@ static BOOL Log_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 
 
 
-static unsigned int ParseIp(LPCTSTR str) {
-	unsigned int ipa, ipb, ipc, ipd;
-
-	if(_stscanf(str, _T("%u.%u.%u.%u"), &ipa, &ipb, &ipc, &ipd)==4) {
-		union {
-			unsigned int ip;
-			unsigned char bytes[4];
-		};
-
-		bytes[0]=ipd;
-		bytes[1]=ipc;
-		bytes[2]=ipb;
-		bytes[3]=ipa;
-
-		return ip;
-	}
-
-	return 0;
-}
-
-
-
 static INT_PTR Log_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 {
 	TRACED("[LogProc] [Log_OnNotify]  > Entering routine.");
@@ -964,9 +978,6 @@ static INT_PTR Log_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 		NMITEMACTIVATE *nmia=(NMITEMACTIVATE*)nmh;
 
 		if(nmia->iItem!=-1) {
-			set<unsigned int> ips;
-			GetLocalIps(ips, LOCALIP_ADAPTER);
-
 			LVITEM lvi={0};
 			lvi.mask=LVIF_PARAM;
 			lvi.iItem=nmia->iItem;
@@ -982,27 +993,13 @@ static INT_PTR Log_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 				int nListViewItemPosition = ListView_GetNextItem(nmh->hwndFrom, -1, LVNI_SELECTED);
 				while(nListViewItemPosition != -1)
 				{
-					TCHAR text[MAX_SIZE_IP], name[256];
-					ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 2, text, MAX_SIZE_IP);
-
-					TCHAR *end=_tcschr(text, _T(':'));
-					if(end) *end=_T('\0');
-
-					unsigned int allowip=ParseIp(text);
-					if(ips.find(allowip)!=ips.end()) {
-						ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 3, text, MAX_SIZE_IP);
-
-						end=_tcschr(text, _T(':'));
-						if(end) *end=_T('\0');
-
-						allowip=ParseIp(text);
-					}
-
-					LVITEM selected{};
+					TCHAR name[256];
+                    LVITEM selected{};
                     selected.mask = LVIF_PARAM;
                     selected.iItem = nListViewItemPosition;
-                    if (ListView_GetItem(nmh->hwndFrom, &selected) && Origin(selected.lParam))
-                        allowip = Origin(selected.lParam)->trace->ip;
+                    if (!ListView_GetItem(nmh->hwndFrom, &selected) || !Origin(selected.lParam)) return TRUE;
+                    const auto allowip = Origin(selected.lParam)->remote;
+                    const auto text = rules::FormatIP(allowip);
                     ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 1, name, 256);
 
 					wstring name_wchar=TSTRING_WCHAR(name);
@@ -1141,7 +1138,10 @@ void RefreshTimedRules() {
 
 static void Log_OnTimer(HWND hwnd, UINT id)
 {
-	if (g_log) g_log->Drain();
+	if (g_log) {
+        g_log->Drain();
+        if (IsWindowVisible(hwnd)) g_log->ShowRecent();
+    }
 	TRACEV("[LogProc] [Log_OnTimer]  > Entering routine.");
 	switch(id)
 	{
@@ -1216,11 +1216,16 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia, LVITEM
 	UINT ret = 0;
 
 	// Obtain current ip
-	set<unsigned int> ips;
-	GetLocalIps(ips, LOCALIP_ADAPTER);
-
-	// Obtain currently selected Cell
-	int nListViewItemPosition = ListView_GetNextItem(nmh->hwndFrom, -1, LVNI_SELECTED);
+	// Native IPv6 and informational rows are not IPv4 exception targets.
+    if (!Origin(lvi.lParam)) return 0;
+    for (int i = ListView_GetNextItem(nmh->hwndFrom, -1, LVNI_SELECTED); i >= 0;
+            i = ListView_GetNextItem(nmh->hwndFrom, i, LVNI_SELECTED)) {
+        LVITEM selected{};
+        selected.mask = LVIF_PARAM;
+        selected.iItem = i;
+        if (!ListView_GetItem(nmh->hwndFrom, &selected) || !Origin(selected.lParam)) return 0;
+    }
+    int nListViewItemPosition = ListView_GetNextItem(nmh->hwndFrom, -1, LVNI_SELECTED);
 
 	if(nListViewItemPosition != -1)
 	{
@@ -1230,20 +1235,7 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia, LVITEM
 		// Display custom message if multiple items are selected
 		if(ListView_GetSelectedCount(nmh->hwndFrom) == 1)
 		{
-			ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 2, text, MAX_SIZE_IP);
-
-			TCHAR *end=_tcschr(text, _T(':'));
-			if(end) *end=_T('\0');
-
-			unsigned int allowip=ParseIp(text);
-			if(ips.find(allowip)!=ips.end()) {
-				ListView_GetItemText(nmh->hwndFrom, nListViewItemPosition, 3, text, MAX_SIZE_IP);
-
-				end=_tcschr(text, _T(':'));
-				if(end) *end=_T('\0');
-
-				ParseIp(text);
-			}
+			lstrcpynW(text, rules::FormatIP(Origin(lvi.lParam)->remote).c_str(), MAX_SIZE_IP);
 		}
 		else
 		{
@@ -1254,7 +1246,7 @@ UINT CreateListViewPopUpMenu(HWND hwnd, NMHDR *nmh, NMITEMACTIVATE *nmia, LVITEM
 		// Create Menu
 		HMENU menu=CreatePopupMenu();
         std::shared_ptr<const rules::Trace> event;
-        if (ListView_GetSelectedCount(nmh->hwndFrom) == 1 && Origin(lvi.lParam)) {
+        if (ListView_GetSelectedCount(nmh->hwndFrom) == 1 && Origin(lvi.lParam)->trace) {
             event = Origin(lvi.lParam)->trace;
             AppendRuleMenu(menu, *event);
             lstrcpynW(text, rules::FormatIP(event->ip).c_str(), MAX_SIZE_IP);

@@ -32,6 +32,7 @@ struct LoadingData {
     std::function<void(const LoadingProgress&)> Run;
     std::exception_ptr Error;
     bool Completed = false;
+    bool Cancellable = false;
 };
 
 INT_PTR CALLBACK Loading_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);

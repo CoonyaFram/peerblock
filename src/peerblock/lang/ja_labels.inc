@@ -389,3 +389,4 @@
     {L"Gateway", L"ゲートウェイ"},
     {L"DNS server", L"DNSサーバー"},
     {L"DHCP server", L"DHCPサーバー"},
+    {L"Loading history (Esc to cancel)", L"履歴を読み込み中（Escで中止）"},

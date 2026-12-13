@@ -189,10 +189,13 @@ static bool GetChild(const TiXmlElement *root, const string &node, RECT &rc) {
 	if(!GetChild(e, "Bottom", rc.bottom)) ret=false;
 	if(!GetChild(e, "Right", rc.right)) ret=false;
 
-	rc.top=max(rc.top, 0L);
-	rc.left=max(rc.left, 0L);
-	rc.bottom=max(rc.bottom, 0L);
-	rc.right=max(rc.right, 0L);
+	const auto width = static_cast<long long>(rc.right) - rc.left;
+    const auto height = static_cast<long long>(rc.bottom) - rc.top;
+    if (!ret || width <= 0 || height <= 0 || width > INT_MAX || height > INT_MAX ||
+        !MonitorFromRect(&rc, MONITOR_DEFAULTTONULL)) {
+        SetRectEmpty(&rc);
+        return false;
+    }
 
 	return ret;
 }

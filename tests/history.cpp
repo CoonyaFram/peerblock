@@ -32,6 +32,7 @@ static void Store(sqlite3_connection &db, const Trace &trace) {
     event.bind(7, 6);
     event.bind(8, 1);
     event.bind(9, details);
+    event.bind(10, static_cast<long long>(trace.ip));
     event.executenonquery();
 }
 
@@ -48,6 +49,8 @@ static void TestDatabase() {
                                  {L"second",L"scan feed",L"overlap", {ip,ip}, Inbound}}};
     Store(db, incoming);
     Store(db, incoming);
+    CHECK(db.executeint64("select max(remoteip) from t_history") == ip);
+    CHECK(db.executeint("select count(*) from t_history where remoteip is null") == 1);
     auto id = db.executeint64("select originid from t_history where originid is not null limit 1");
     CHECK(id && db.executeint("select count(*) from t_origins") == 1);
     db.close();

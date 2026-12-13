@@ -53,7 +53,7 @@ struct LoadingJob {
                 return true;
             });
             data.Completed = !stopping;
-        } catch (...) { data.Error = std::current_exception(); }
+        } catch (...) { if (!stopping) data.Error = std::current_exception(); }
         PostMessageW(window, LoadingDone, data.Error ? 1 : 0, 0);
     }
     ~LoadingJob() {
@@ -75,6 +75,13 @@ INT_PTR CALLBACK Loading_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
     case WM_INITDIALOG: {
         auto &data = *reinterpret_cast<LoadingData*>(lParam);
         if (data.Title) SetWindowText(hwnd, data.Title);
+        if (data.Cancellable) {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, GetWindowLongPtrW(hwnd, GWL_STYLE) | WS_SYSMENU);
+            SetWindowPos(hwnd, nullptr, 0,0,0,0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_FRAMECHANGED);
+            auto bar = GetDlgItem(hwnd, IDC_PROGRESS);
+            SetWindowLongPtrW(bar, GWL_STYLE, GetWindowLongPtrW(bar, GWL_STYLE) | PBS_MARQUEE);
+            SendMessageW(bar, PBM_SETMARQUEE, TRUE, 50);
+        }
         try {
             auto *job = new LoadingJob(hwnd, data);
             SetWindowLongPtr(hwnd, DWLP_USER, reinterpret_cast<LONG_PTR>(job));
@@ -84,8 +91,14 @@ INT_PTR CALLBACK Loading_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
         }
         return TRUE;
     }
-    case WM_CLOSE:
+    case WM_COMMAND:
+        if (LOWORD(wParam) != IDCANCEL) return FALSE;
+        // fall through
+    case WM_CLOSE: {
+        auto *job = reinterpret_cast<LoadingJob*>(GetWindowLongPtr(hwnd, DWLP_USER));
+        if (job && job->data.Cancellable) job->stopping = true;
         return TRUE;
+    }
     case LoadingDone:
         EndDialog(hwnd, wParam ? -1 : 0);
         return TRUE;
