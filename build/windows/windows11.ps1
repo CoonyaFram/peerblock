@@ -26,9 +26,17 @@ if ($Target -in 'all', 'app') {
     & vcpkg install "--x-manifest-root=$PSScriptRoot" "--x-install-root=$installed" --triplet x64-windows-static
     if ($LASTEXITCODE -ne 0) { throw "vcpkg dependency installation failed ($LASTEXITCODE)" }
     $deps = Join-Path $installed 'x64-windows-static'
+    $archives = Join-Path $root 'artifacts/archives'
+    cmake -S "$PSScriptRoot/archives" -B $archives -A x64 "-DCMAKE_PREFIX_PATH=$deps" "-DZLIB_LIBRARY:FILEPATH=$deps/lib/zs.lib"
+    if ($LASTEXITCODE) { throw 'Archive configuration failed' }
+    cmake --build $archives --config Release --parallel 2
+    if ($LASTEXITCODE) { throw 'Archive build failed' }
+    cmake --install $archives --config Release --prefix $deps
+    if ($LASTEXITCODE) { throw 'Archive install failed' }
     $revision = git -C $root rev-parse HEAD
     if ($revision -notmatch '^[0-9a-f]{40}$') { throw 'Cannot determine source revision.' }
     Build-Target 'build/windows/PeerBlock.sln'  @("/p:PeerBlockRevision=$revision", "/p:PeerBlockDeps=$deps", '/t:peerblock', '/p:Configuration=Release_(Vista)', '/p:PlatformToolset=v143', '/p:PeerBlockWindows11=true', '/p:WindowsTargetPlatformVersion=10.0.26100.0')
+    Copy-Item "$deps/share/pbarchives" -Destination $output -Recurse -Force
     Copy-Item "$PSScriptRoot/examples" -Destination $output -Recurse -Force
 }
 if ($Target -eq 'driver') {

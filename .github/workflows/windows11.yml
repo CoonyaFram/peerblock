@@ -26,7 +26,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Path package
           Copy-Item artifacts/windows11-x64/peerblock.exe, license.txt, README.md -Destination package
-          Copy-Item artifacts/windows11-x64/examples -Destination package -Recurse
+          Copy-Item artifacts/windows11-x64/examples, artifacts/windows11-x64/pbarchives -Destination package -Recurse
           foreach ($port in 'curl','sqlite3','zlib') {
             Copy-Item "artifacts/dependencies/x64-windows-static/share/$port/copyright" "package/LICENSE-$port.txt"
           }

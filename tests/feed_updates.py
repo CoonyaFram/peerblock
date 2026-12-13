@@ -30,7 +30,7 @@ class Distribution(BaseHTTPRequestHandler):
 
     def do_GET(self):
         routes = {"/ipset": ROWS, "/gzip": gzip.compress(ROWS), "/zip": archive(False),
-                  "/members": gzip.compress(ROWS) + gzip.compress(ROWS), "/7z": SEVEN, "/bad-zip": archive(True), "/truncated-gzip": gzip.compress(ROWS)[:-5],
+                  "/members": gzip.compress(ROWS) + gzip.compress(ROWS), "/7z": SEVEN, "/truncated-7z": SEVEN[:-4], "/truncated-zip": archive(False)[:-20], "/bad-zip": archive(True), "/truncated-gzip": gzip.compress(ROWS)[:-5],
                   "/bad": ROWS+b"example.invalid\n", "/empty": b"# nothing\n", "/encoding": gzip.compress(ROWS),
                   "/encoded-zip": gzip.compress(archive(False)), "/encoded-gzip": gzip.compress(gzip.compress(ROWS)),
                   "/truncated-encoding": gzip.compress(ROWS)[:-5], "/bad-encoding": ROWS, "/wrong-gzip": ROWS}
@@ -93,7 +93,7 @@ def main(exe, work):
         check(http+"/7z")
         check(http+"/zip", 3)
         check(http+"/unchanged", 3)
-        for failure in ("bad", "bad-zip", "truncated-gzip", "truncated-encoding", "bad-encoding", "wrong-gzip", "empty", "404", "partial", "loop"):
+        for failure in ("bad", "truncated-zip", "truncated-7z", "bad-zip", "truncated-gzip", "truncated-encoding", "bad-encoding", "wrong-gzip", "empty", "404", "partial", "loop"):
             check(http+"/"+failure, success=False)
         check(https+"/ipset", trusted=True)
     finally:

@@ -153,12 +153,15 @@ static void Zip(const Path &file, p2p::list &rows) {
     if (status != UNZ_END_OF_LIST_OF_FILE) throw runtime_error("Invalid end of ZIP");
 }
 
+#ifndef ZIP7_INC_7Z_H
+using ISzAllocPtr = void*;
+#endif
 struct ArchiveMemory {
     ISzAlloc api{Allocate, Free};
     size_t used = 0;
     struct alignas(std::max_align_t) Header { size_t bytes; };
-    static void *Allocate(void *context, size_t size) {
-        auto &mem = *static_cast<ArchiveMemory*>(context);
+    static void *Allocate(ISzAllocPtr context, size_t size) {
+        auto &mem = *reinterpret_cast<ArchiveMemory*>(const_cast<void*>(static_cast<const void*>(context)));
         if (!size || size > MaxBytes-mem.used) return nullptr;
         Header *p = static_cast<Header*>(std::malloc(sizeof(Header)+size));
         if (!p) return nullptr;
@@ -166,17 +169,17 @@ struct ArchiveMemory {
         mem.used += size;
         return p+1;
     }
-    static void Free(void *context, void *address) {
+    static void Free(ISzAllocPtr context, void *address) {
         if (!address) return;
         Header *p = static_cast<Header*>(address)-1;
-        static_cast<ArchiveMemory*>(context)->used -= p->bytes;
+        reinterpret_cast<ArchiveMemory*>(const_cast<void*>(static_cast<const void*>(context)))->used -= p->bytes;
         std::free(p);
     }
 };
 static void SevenZip(const Path &file, p2p::list &rows) {
     static std::once_flag crc;
     std::call_once(crc, CrcGenerateTable);
-    CFileInStream input;
+    CFileInStream input{};
 #ifdef _WIN32
     auto error = InFile_OpenW(&input.file, file.c_str());
 #else
@@ -185,31 +188,55 @@ static void SevenZip(const Path &file, p2p::list &rows) {
     if (error) throw runtime_error("Cannot open 7-Zip list");
     std::unique_ptr<CSzFile, decltype(&File_Close)> handle(&input.file, &File_Close);
     FileInStream_CreateVTable(&input);
+#ifdef ZIP7_INC_7Z_H
+    std::vector<Byte> window(1<<16);
+    CLookToRead2 look{};
+    LookToRead2_CreateVTable(&look, False);
+    look.buf = window.data();
+    look.bufSize = window.size();
+    look.realStream = &input.vt;
+    LookToRead2_INIT(&look)
+    const auto stream = &look.vt;
+#else
     CLookToRead look;
     LookToRead_CreateVTable(&look, False);
     look.realStream = &input.s;
     LookToRead_Init(&look);
+    auto stream = &look.s;
+#endif
     ArchiveMemory memory;
     CSzArEx db;
     SzArEx_Init(&db);
     Byte *bytes = nullptr;
-    auto cleanup = [&](CSzArEx *p) { memory.Free(&memory, bytes); SzArEx_Free(p, &memory.api); };
+    auto cleanup = [&](CSzArEx *p) { memory.Free(&memory.api, bytes); SzArEx_Free(p, &memory.api); };
     std::unique_ptr<CSzArEx, decltype(cleanup)> owner(&db, cleanup);
-    if (SzArEx_Open(&db, &look.s, &memory.api, &memory.api) != SZ_OK || db.db.NumFiles > 4096)
+    if (SzArEx_Open(&db, stream, &memory.api, &memory.api) != SZ_OK)
         throw runtime_error("Invalid or oversized 7-Zip list");
+#ifdef ZIP7_INC_7Z_H
+    const auto count = db.NumFiles;
+#else
+    const auto count = db.db.NumFiles;
+#endif
+    if (count > 4096) throw runtime_error("Too many 7-Zip members");
     UInt32 block = 0xffffffffu;
     size_t buffered = 0, remaining = MaxBytes;
-    for (UInt32 i = 0; i < db.db.NumFiles; ++i) {
+    for (UInt32 i = 0; i < count; ++i) {
+#ifdef ZIP7_INC_7Z_H
+        if (SzArEx_IsDir(&db, i)) continue;
+        const auto size = SzArEx_GetFileSize(&db, i);
+#else
         if (db.db.Files[i].IsDir) continue;
+        const auto size = db.db.Files[i].Size;
+#endif
         const size_t length = SzArEx_GetFileNameUtf16(&db, i, nullptr);
         if (!length || length > 32768) throw runtime_error("Invalid 7-Zip member name");
         vector<UInt16> name(length);
         SzArEx_GetFileNameUtf16(&db, i, name.data());
         if (Metadata(std::wstring(name.begin(), name.end()-1))) continue;
-        if (db.db.Files[i].Size > remaining) throw runtime_error("Expanded 7-Zip exceeds list size limit");
+        if (size > remaining) throw runtime_error("Expanded 7-Zip exceeds list size limit");
         size_t offset = 0, n = 0;
-        if (SzArEx_Extract(&db, &look.s, i, &block, &bytes, &buffered, &offset, &n, &memory.api, &memory.api) != SZ_OK ||
-            n != db.db.Files[i].Size) throw runtime_error("Damaged or oversized 7-Zip member");
+        if (SzArEx_Extract(&db, stream, i, &block, &bytes, &buffered, &offset, &n, &memory.api, &memory.api) != SZ_OK ||
+            n != size) throw runtime_error("Damaged or oversized 7-Zip member");
         remaining -= n;
         if (n) Parse(reinterpret_cast<const char*>(bytes+offset), n, rows);
     }

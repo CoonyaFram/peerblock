@@ -437,7 +437,7 @@
     <ResourceCompile Include="pb.rc" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\..\thirdparty\lib7z\lib7z.vcxproj">
+    <ProjectReference Include="..\..\thirdparty\lib7z\lib7z.vcxproj" Condition="'$(PeerBlockWindows11)'!='true'">
       <Project>{acef1c3b-0490-47ce-bd75-f90a19f71c97}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
@@ -445,7 +445,7 @@
       <Project>{8adb2b86-8213-41ee-9438-d3f8a7a37c33}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
-    <ProjectReference Include="..\..\thirdparty\miniunzip\miniunzip.vcxproj">
+    <ProjectReference Include="..\..\thirdparty\miniunzip\miniunzip.vcxproj" Condition="'$(PeerBlockWindows11)'!='true'">
       <Project>{cce1d62b-cf3b-4705-a24e-75be18963c99}</Project>
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
     </ProjectReference>
