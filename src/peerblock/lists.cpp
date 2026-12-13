@@ -95,22 +95,9 @@ bool LoadList(path file, p2p::list &list) {
 //
 vector<DynamicList>::size_type FindUrl(tstring _url, vector<DynamicList> &_list)
 {
-	tstring strBuf = boost::str(tformat(_T("[lists] [FindUrl]    finding url:[%1%]")) % _url );
-	TRACEBUFV(strBuf);
-
-	for(vector<DynamicList>::size_type i=0; i<_list.size(); i++)
-	{
-		strBuf = boost::str(tformat(_T("[lists] [FindUrl]    checking listnum:[%1%] url:[%2%]")) % i % _list[i].Url);
-		TRACEBUFV(strBuf);
-		if (_list[i].Url.compare(_url) == 0)
-		{
-			strBuf = boost::str(tformat(_T("[lists] [FindUrl]    found listnum:[%1%] url:[%2%]")) % i % _list[i].Url);
-			TRACEBUFV(strBuf);
-			return i;
-		}
-	}
-
-	return -1;
+	for (size_t i=0; i<_list.size(); ++i)
+        if (_list[i].Url == _url) return i;
+    return -1;
 
 } // End of FindUrl()
 
@@ -123,11 +110,12 @@ struct Input {
     bool remote;
 };
 
-static std::vector<unsigned> LocalAddresses() {
+static std::map<unsigned, unsigned> LocalAddresses() {
     if (g_viewer || !g_config.AllowLocal) return {};
     std::set<unsigned> ips;
-    GetLocalIps(ips, LOCALIP_ADAPTER | LOCALIP_GATEWAY | LOCALIP_DHCP | LOCALIP_DNS);
-    return {ips.begin(), ips.end()};
+    std::map<unsigned, unsigned> roles;
+    GetLocalIps(ips, LOCALIP_ADAPTER | LOCALIP_GATEWAY | LOCALIP_DHCP | LOCALIP_DNS, &roles);
+    return roles;
 }
 enum class Reload { Normal, ReadLocal, Runtime };
 static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited, Reload mode) {
@@ -161,10 +149,25 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited, R
         unsigned id = next->AddSource(source);
         for (const auto &r : list) next->Add(id, {r.start.ipl, r.end.ipl}, r.name);
     };
-    p2p::list allowed = g_tempallow;
-    next->localAddresses = LocalAddresses();
-    for (unsigned ip : next->localAddresses) allowed.insert(p2p::range(L"", ip, ip));
-    addRanges({L"@allow", L"Local / temporary permits", rules::Kind::OverrideAllow, rules::Both, true}, allowed);
+    try { next->localAddresses = LocalAddresses(); }
+    catch (const std::exception &) {
+        if (!runtime) throw;
+        // A transient adapter error must not extend a timed exception.
+        next->localAddresses = previous->localAddresses;
+    }
+    const struct { unsigned mask; const wchar_t *name; } roles[] = {
+        {LOCALIP_ADAPTER, L"Network adapter"}, {LOCALIP_GATEWAY, L"Gateway"},
+        {LOCALIP_DNS, L"DNS server"}, {LOCALIP_DHCP, L"DHCP server"}
+    };
+    for (auto role : roles) {
+        unsigned source = UINT_MAX;
+        for (const auto &ip : next->localAddresses) if (ip.second & role.mask) {
+            if (source == UINT_MAX) source = next->AddSource({L"@local" + std::to_wstring(role.mask), role.name,
+                rules::Kind::OverrideAllow, rules::Both, true});
+            next->Add(source, {ip.first, ip.first}, L"");
+        }
+    }
+    addRanges({L"@allow", L"Temporary permits", rules::Kind::OverrideAllow, rules::Both, true}, g_tempallow);
     addRanges({L"@block", L"Temporary blocks", rules::Kind::TemporaryBlock, rules::Both, true}, g_tempblock);
     std::unordered_map<tstring, unsigned> oldSources;
     std::vector<int> reuse;
@@ -172,7 +175,7 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited, R
         reuse.resize(previous->sources.size(), -1);
         for (unsigned i = 0; i < previous->sources.size(); ++i) {
             const auto &old = previous->sources[i];
-            if (runtime && old.key != L"@allow" && old.kind != rules::Kind::TemporaryBlock)
+            if (runtime && old.key != L"@allow" && old.key.compare(0,6,L"@local") != 0 && old.kind != rules::Kind::TemporaryBlock)
                 reuse[i] = static_cast<int>(next->AddSource(old));
             else oldSources.emplace(old.key, i);
         }

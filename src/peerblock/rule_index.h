@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <memory>
+#include <map>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -67,7 +68,7 @@ public:
     std::vector<Source> sources;
     std::vector<Entry> entries;
     Labels labels;
-    std::vector<unsigned> localAddresses;
+    std::map<unsigned, unsigned> localAddresses;
     std::vector<Exception> exceptions;
     std::vector<PBIPRANGE> policy; // Sorted, disjoint effective ranges. label is a direction mask.
     std::uint64_t addressCount = 0;

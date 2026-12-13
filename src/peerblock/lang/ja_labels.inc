@@ -384,3 +384,8 @@
     {L"Applied %1%", L"反映 %1%件"},
     {L"Missing on disk", L"保存ファイルなし"},
     {L"Update failed or on hold", L"更新失敗または保留"},
+    {L"Temporary permits", L"一時許可"},
+    {L"Network adapter", L"PCのアドレス"},
+    {L"Gateway", L"ゲートウェイ"},
+    {L"DNS server", L"DNSサーバー"},
+    {L"DHCP server", L"DHCPサーバー"},

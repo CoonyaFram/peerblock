@@ -17,7 +17,14 @@ FetchContent_Declare(pbminizip
   URL_HASH SHA512=16fea4df307a68cf0035858abe2fd550250618a97590e202037acd18a666f57afc10f8836cbbd472d54a0e76539d0e558cb26f059d53de52ff90634bbf4f47d4
   SOURCE_SUBDIR no-autobuild)
 FetchContent_MakeAvailable(pb7zip pbminizip)
-set(seven "${pb7zip_SOURCE_DIR}/C")
+# The SDK's x86 path casts packed archive bytes to aligned integer pointers.
+# Select its portable byte readers instead. Never edit the downloaded tree.
+set(seven "${CMAKE_CURRENT_BINARY_DIR}/decoder")
+file(COPY "${pb7zip_SOURCE_DIR}/C/" DESTINATION "${seven}"
+     FILES_MATCHING PATTERN "*.c" PATTERN "*.h" PATTERN "CpuArch.h" EXCLUDE)
+file(READ "${pb7zip_SOURCE_DIR}/C/CpuArch.h" arch)
+string(REPLACE "#define MY_CPU_LE_UNALIGN" "#undef MY_CPU_LE_UNALIGN" arch "${arch}")
+file(CONFIGURE OUTPUT "${seven}/CpuArch.h" CONTENT "${arch}" @ONLY)
 set(zip "${pbminizip_SOURCE_DIR}/contrib/minizip")
 add_library(pbarchives STATIC "${zip}/unzip.c" "${zip}/ioapi.c")
 foreach(unit 7zArcIn 7zBuf 7zBuf2 7zCrc 7zCrcOpt 7zDec 7zFile 7zStream Bcj2 Bra Bra86 BraIA64 CpuArch Delta Lzma2Dec LzmaDec)
@@ -29,6 +36,6 @@ target_link_libraries(pbarchives PUBLIC ZLIB::ZLIB)
 if(MSVC)
   install(TARGETS pbarchives ARCHIVE DESTINATION lib)
   install(DIRECTORY "${seven}/" DESTINATION include/pbarchives FILES_MATCHING PATTERN "*.h")
-  install(FILES "${zip}/unzip.h" "${zip}/ioapi.h" DESTINATION include/pbarchives)
+  install(FILES "${zip}/unzip.h" "${zip}/ioapi.h" "${zip}/ints.h" DESTINATION include/pbarchives)
   install(FILES "${pbminizip_SOURCE_DIR}/LICENSE" "${zip}/LICENSE.Info-Zip" "${pb7zip_SOURCE_DIR}/DOC/License.txt" DESTINATION share/pbarchives)
 endif()

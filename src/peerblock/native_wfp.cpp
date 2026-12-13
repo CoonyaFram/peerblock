@@ -181,7 +181,13 @@ struct NativeWfp::Impl {
     HANDLE engine = nullptr, subscription = nullptr, stop = nullptr;
     FWP_BYTE_BLOB *appId = nullptr;
     UINT16 layerIds[4]{};
-    std::mutex state, delivery;
+    // Serialize BFE mutations separately. Readers can continue to use the
+    // old immutable generation while an update is being prepared.
+    std::mutex transactions, state, delivery;
+    std::weak_ptr<const rules::Index> lastIndex;
+    std::shared_ptr<const rules::Trace> lastTrace;
+    std::wstring lastLabel;
+    size_t probe = 0;
     action_function callback;
     bool enabled = false, eventLogging = false;
     struct Generation { std::shared_ptr<const rules::Index> index; Ids ids; };
@@ -281,7 +287,10 @@ struct NativeWfp::Impl {
                     memcpy(&local.addr4.sin_addr, h.localAddrV6.byteArray16 + 12, 4);
                     remote.addr4.sin_addr.s_addr = networkIp;
                 }
-            } else if (drop && !PbTunnelIPv4(h.remoteAddrV6.byteArray16, &ip)) return;
+            } else if (!PbTunnelIPv4(h.remoteAddrV6.byteArray16, &ip)) {
+                if (drop) return;
+                result.hasRemote = false;
+            }
         } else {
             ip = h.remoteAddrV4;
             local.addr4.sin_family = remote.addr4.sin_family = AF_INET;
@@ -292,18 +301,28 @@ struct NativeWfp::Impl {
         }
         result.protocol = (h.flags & FWPM_NET_EVENT_FLAG_IP_PROTOCOL_SET) ? h.ipProtocol : 0;
         result.type = drop ? action::blocked : action::allowed;
+        result.remoteIp = ip;
+        std::lock_guard<std::mutex> guard(delivery);
+        if (!callback || WaitForSingleObject(stop, 0) != WAIT_TIMEOUT) return;
         if (drop) {
-            result.trace = std::make_shared<rules::Trace>(index->Explain(ip, layer.direction));
-            for (const auto &hit : result.trace->hits) {
-                if (!result.label.empty()) result.label += L"; ";
-                result.label += hit.source;
-                if (!hit.label.empty()) result.label += L" / " + hit.label;
+            if (lastTrace && lastTrace->ip == ip && lastTrace->direction == layer.direction &&
+                lastIndex.lock() == index) {
+                result.trace = lastTrace;
+                result.label = lastLabel;
+            } else {
+                result.trace = std::make_shared<rules::Trace>(index->Explain(ip, layer.direction));
+                for (const auto &hit : result.trace->hits) {
+                    if (!result.label.empty()) result.label += L"; ";
+                    result.label += hit.source;
+                    if (!hit.label.empty()) result.label += L" / " + hit.label;
+                }
+                lastLabel = result.label;
+                lastIndex = index;
+                lastTrace = result.trace;
             }
         }
-        std::lock_guard<std::mutex> guard(delivery);
-        if (callback && WaitForSingleObject(stop, 0) == WAIT_TIMEOUT) callback(result);
+        callback(result);
     }
-
 };
 
 NativeWfp::NativeWfp() : impl(new Impl) { impl->open(); }
@@ -312,11 +331,25 @@ HANDLE NativeWfp::stop_event() const { return impl->stop; }
 bool NativeWfp::collectsEvents() const { return impl->eventLogging; }
 DWORD NativeWfp::health() const {
     // A list transaction is already using the BFE session. Probe on the next timer tick.
-    std::unique_lock<std::mutex> lock(impl->state, std::try_to_lock);
+    std::unique_lock<std::mutex> lock(impl->transactions, std::try_to_lock);
     if (!lock.owns_lock()) return ERROR_SUCCESS;
     FWPM_SUBLAYER0 *layer = nullptr;
     DWORD result = FwpmSubLayerGetByKey0(impl->engine, &Sublayer, &layer);
     if (layer) FwpmFreeMemory0(reinterpret_cast<void**>(&layer));
+    // A bounded sample checks the installed filters as well as the session.
+    // Cycle through blocks, port exceptions and pause rules without enumerating BFE.
+    for (const auto *ids : {&impl->active.ids, &impl->pauseIds, &impl->remoteIds, &impl->localIds, &impl->updater.handles}) {
+        if (result != ERROR_SUCCESS || ids->empty()) continue;
+        FWPM_FILTER0 *rule = nullptr;
+        result = FwpmFilterGetById0(impl->engine, (*ids)[impl->probe % ids->size()], &rule);
+        if (rule) {
+            if (!IsEqualGUID(rule->subLayerKey, Sublayer) ||
+                rule->action.type != (ids == &impl->active.ids ? FWP_ACTION_BLOCK : FWP_ACTION_PERMIT))
+                result = ERROR_INVALID_DATA;
+            FwpmFreeMemory0(reinterpret_cast<void**>(&rule));
+        }
+    }
+    ++impl->probe;
     return result;
 }
 std::shared_ptr<const rules::Index> NativeWfp::currentPolicy() const {
@@ -329,26 +362,37 @@ std::uint64_t NativeWfp::blockcount() const {
 }
 bool NativeWfp::setpolicy(std::shared_ptr<const rules::Index> index) {
     auto plan = rules::MakePlan(index.get());
-    std::lock_guard<std::mutex> guard(impl->state);
+    std::lock_guard<std::mutex> serialize(impl->transactions);
     if (impl->active.index == index) return false;
-    const bool changed = impl->hasInstalledPolicy() && impl->blocks.plan != plan;
-    if (impl->hasInstalledPolicy()) {
-        Ids ids;
-        if (changed) {
-            Transaction tx(impl->engine);
-            auto next = Reconcile(impl->engine, impl->blocks, std::move(plan));
-            ids = Sorted(next);
-            tx.commit();
-            impl->blocks = std::move(next);
-        } else ids = impl->active.ids;
+    const bool installed = impl->hasInstalledPolicy();
+    const bool changed = installed && impl->blocks.plan != plan;
+    Impl::Generation previous;
+    auto publish = [&](Ids ids) {
         GetSystemTimePreciseAsFileTime(&impl->published);
+        previous = std::move(impl->retired);
         impl->retired = std::move(impl->active);
-        impl->active.ids.swap(ids);
+        impl->active.ids = std::move(ids);
+        impl->active.index = std::move(index);
+    };
+    if (changed) {
+        Transaction tx(impl->engine);
+        auto next = Reconcile(impl->engine, impl->blocks, std::move(plan));
+        auto ids = Sorted(next);
+        {
+            std::lock_guard<std::mutex> guard(impl->state);
+            tx.commit();
+            std::swap(impl->blocks, next);
+            publish(std::move(ids));
+        }
+    } else {
+        Ids ids = impl->active.ids;
+        std::lock_guard<std::mutex> guard(impl->state);
+        publish(std::move(ids));
     }
-    impl->active.index = std::move(index);
     return changed;
 }
 void NativeWfp::setblock(bool enable) {
+    std::lock_guard<std::mutex> serialize(impl->transactions);
     std::lock_guard<std::mutex> guard(impl->state);
     if (impl->enabled == enable) return;
     Transaction tx(impl->engine);
@@ -379,7 +423,7 @@ void NativeWfp::setblock(bool enable) {
     impl->enabled = enable;
 }
 void NativeWfp::setports(std::set<USHORT> local, std::set<USHORT> remote) {
-    std::lock_guard<std::mutex> guard(impl->state);
+    std::lock_guard<std::mutex> guard(impl->transactions);
     const bool localChanged = local != impl->localPorts, remoteChanged = remote != impl->remotePorts;
     if (!localChanged && !remoteChanged) return;
     if (impl->hasInstalledPolicy()) {
@@ -404,7 +448,7 @@ void NativeWfp::setUpdateAddresses(const p2p::list &list) {
     rules::Plan ranges;
     for (const auto &r : list) ranges.push_back({{r.start.ipl, r.end.ipl}, rules::Outbound});
     std::sort(ranges.begin(), ranges.end());
-    std::lock_guard<std::mutex> guard(impl->state);
+    std::lock_guard<std::mutex> guard(impl->transactions);
     if (impl->updateAddresses == ranges) return;
     if (impl->hasInstalledPolicy()) {
         Transaction tx(impl->engine);

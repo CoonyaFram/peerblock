@@ -24,17 +24,20 @@ using namespace std;
 
 // Collect a single consistent snapshot. A second call can need a larger
 // buffer when a VPN or DHCP lease changes between calls.
-void GetLocalIps(std::set<unsigned int> &ips, unsigned int types) {
+void GetLocalIps(std::set<unsigned int> &ips, unsigned int types, std::map<unsigned, unsigned> *reasons) {
     ULONG length = 15 * 1024;
     std::vector<unsigned char> data;
     ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_FRIENDLY_NAME | GAA_FLAG_SKIP_MULTICAST;
     if (types & LOCALIP_GATEWAY) flags |= GAA_FLAG_INCLUDE_GATEWAYS;
     if (!(types & LOCALIP_DNS)) flags |= GAA_FLAG_SKIP_DNS_SERVER;
-    auto add = [&](const SOCKET_ADDRESS &address) {
+    auto add = [&](const SOCKET_ADDRESS &address, unsigned reason) {
         if (address.lpSockaddr && address.lpSockaddr->sa_family == AF_INET &&
             address.iSockaddrLength >= int(sizeof(sockaddr_in))) {
             const auto ip = ntohl(reinterpret_cast<sockaddr_in*>(address.lpSockaddr)->sin_addr.s_addr);
-            if (ip) ips.insert(ip);
+            if (ip) {
+                ips.insert(ip);
+                if (reasons) (*reasons)[ip] |= reason;
+            }
         }
     };
     for (int attempt = 0; attempt < 4; ++attempt) {
@@ -47,12 +50,12 @@ void GetLocalIps(std::set<unsigned int> &ips, unsigned int types) {
         for (auto *it = first; it; it = it->Next) {
             if (it->OperStatus != IfOperStatusUp) continue;
             if (types & LOCALIP_ADAPTER)
-                for (auto *ip = it->FirstUnicastAddress; ip; ip = ip->Next) add(ip->Address);
+                for (auto *ip = it->FirstUnicastAddress; ip; ip = ip->Next) add(ip->Address, LOCALIP_ADAPTER);
             if (types & LOCALIP_DNS)
-                for (auto *ip = it->FirstDnsServerAddress; ip; ip = ip->Next) add(ip->Address);
+                for (auto *ip = it->FirstDnsServerAddress; ip; ip = ip->Next) add(ip->Address, LOCALIP_DNS);
             if (types & LOCALIP_GATEWAY)
-                for (auto *ip = it->FirstGatewayAddress; ip; ip = ip->Next) add(ip->Address);
-            if (types & LOCALIP_DHCP) add(it->Dhcpv4Server);
+                for (auto *ip = it->FirstGatewayAddress; ip; ip = ip->Next) add(ip->Address, LOCALIP_GATEWAY);
+            if (types & LOCALIP_DHCP) add(it->Dhcpv4Server, LOCALIP_DHCP);
         }
         return;
     }

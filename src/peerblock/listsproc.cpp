@@ -28,6 +28,7 @@
 
 #include "stdafx.h"
 #include "viewer.h"
+#include "rule_browser.h"
 #include "resource.h"
 using namespace std;
 

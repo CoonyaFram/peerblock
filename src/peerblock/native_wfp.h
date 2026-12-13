@@ -16,6 +16,8 @@ public:
         std::shared_ptr<const rules::Trace> trace;
         Endpoint src{}, dest{};
         int protocol = 0;
+        unsigned remoteIp = 0;
+        bool hasRemote = true;
         enum { allowed, blocked, none } type = none;
     };
     using action_function = std::function<void(const action&)>;

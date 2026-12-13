@@ -158,10 +158,22 @@ void Run() {
         auto resumed = std::chrono::steady_clock::now();
         using std::chrono::duration_cast;
         using std::chrono::milliseconds;
+        Require(filter.health() == ERROR_SUCCESS, "Installed session health failed");
+        auto revised = Policy();
+        auto revisedFeed = revised->AddSource({L"scale", L"Fixture 2", rules::Kind::Block, rules::Outbound, true});
+        for (unsigned n = 0; n < count-1; ++n)
+            revised->Add(revisedFeed, {startIp + n*4, startIp + n*4}, L"renamed");
+        revised->Build();
+        auto diffStart = std::chrono::steady_clock::now();
+        Require(filter.setpolicy(revised), "Changed plan ignored");
+        auto diffEnd = std::chrono::steady_clock::now();
+        Require(last.connectFrom(Base+1) && !server.connectFrom(Base+1), "Partial update changed wrong range");
+        Require(filter.setpolicy(scale), "Restoring removed range failed");
         std::cout << "WFP fixture: " << count << " disjoint outbound ranges, apply "
                   << duration_cast<milliseconds>(loaded-start).count() << " ms, disable "
                   << duration_cast<milliseconds>(paused-loaded).count() << " ms, enable "
-                  << duration_cast<milliseconds>(resumed-resuming).count() << " ms\n";
+                  << duration_cast<milliseconds>(resumed-resuming).count() << " ms, one removal "
+                  << duration_cast<milliseconds>(diffEnd-diffStart).count() << " ms\n";
         Require(!server.connectFrom(Base+1), "Larger update lost block");
         Require(!last.connectFrom(Base+1) && gap.connectFrom(Base+1), "Wrong coverage at end of large feed");
     }
