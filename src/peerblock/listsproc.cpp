@@ -264,9 +264,15 @@ static void OpenList(HWND hwnd, List &list) {
         g_viewer->browseSource = list.Key;
         g_ret |= LISTS_BROWSE;
         Lists_OnClose(hwnd);
-    } else if (DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LIST), hwnd,
-                              List_DlgProc, reinterpret_cast<LPARAM>(&list)) == IDOK) {
-        g_ret |= LISTS_NEEDRELOAD;
+    } else {
+        const auto before = g_config.StaticLists.size();
+        if (DialogBoxParam(GetModuleHandle(NULL), MAKEINTRESOURCE(IDD_LIST), hwnd,
+                              List_DlgProc, reinterpret_cast<LPARAM>(&list)) == IDOK) g_ret |= LISTS_NEEDRELOAD;
+        HWND rows = GetDlgItem(hwnd, IDC_LIST);
+        for (size_t i = before; i < g_config.StaticLists.size(); ++i) {
+            InsertItem(rows, ListView_GetItemCount(rows), g_config.StaticLists[i]);
+            g_ret |= LISTS_NEEDRELOAD;
+        }
     }
 }
 
@@ -499,7 +505,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 				ofn.lpstrFilter = fileTypes.c_str();
 				ofn.lpstrDefExt=_T("p2p");
 				ofn.nMaxFile=MAX_PATH;
-				ofn.Flags=OFN_HIDEREADONLY|OFN_PATHMUSTEXIST;
+				ofn.Flags=OFN_HIDEREADONLY|OFN_PATHMUSTEXIST|OFN_OVERWRITEPROMPT;
 
 				if(GetSaveFileName(&ofn))
 				{
@@ -520,8 +526,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 							LoadList(lp->File(), l);
 					}
 
-					l.optimize();
-					l.save(TSTRING_MBS(file), (ofn.nFilterIndex==1)?p2p::list::file_p2p:p2p::list::file_p2b);
+					SaveList(file, l, (ofn.nFilterIndex==1)?p2p::list::file_p2p:p2p::list::file_p2b);
 				}
 			}
 		} break;
@@ -546,7 +551,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 				ofn.lpstrDefExt=_T("p2p");
 
 				ofn.nMaxFile=MAX_PATH;
-				ofn.Flags=OFN_HIDEREADONLY|OFN_PATHMUSTEXIST;
+				ofn.Flags=OFN_HIDEREADONLY|OFN_PATHMUSTEXIST|OFN_OVERWRITEPROMPT;
 
 				if(GetSaveFileName(&ofn))
 				{
@@ -564,8 +569,7 @@ static void Lists_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify)
 					p2p::list l;
 					LoadList(dl->File(), l);
 
-					l.optimize();
-					l.save(TSTRING_MBS(file), (ofn.nFilterIndex==1)?p2p::list::file_p2p:p2p::list::file_p2b);
+					SaveList(file, l, (ofn.nFilterIndex==1)?p2p::list::file_p2p:p2p::list::file_p2b);
 
 					StaticList *sl=new StaticList;
 					sl->File=p;

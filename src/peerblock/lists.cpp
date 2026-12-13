@@ -31,9 +31,47 @@
 using namespace std;
 
 #include "tracelog.h"
+#include "safe_output.h"
 extern TraceLog g_tlog;
 
 p2p::list g_tempallow, g_tempblock;
+
+void SaveList(const std::wstring &file, const p2p::list &rows, p2p::list::file_type format) {
+    SafeOutput staged(file);
+    {
+        std::ofstream out;
+        out.exceptions(std::ios::badbit | std::ios::failbit);
+        out.open(staged.name().c_str(), std::ios::binary);
+        rows.save(out, format);
+        out.close();
+    }
+    p2p::list check;
+    feeds::Read(staged.name(), check);
+    if (rows.size() != check.size() || !std::equal(rows.begin(), rows.end(), check.begin(),
+        [](const p2p::range &a, const p2p::range &b) {
+            return a.start == b.start && a.end == b.end && a.name == b.name;
+        })) throw std::runtime_error("List verification failed. The original file was preserved.");
+    staged.commit();
+}
+
+void AddPermanent(const p2p::list &entries, bool allow) {
+    const wchar_t *relative = allow ? L"lists\\permallow.p2b" : L"lists\\permblock.p2b";
+    const auto file = path::base_dir()/relative;
+    const auto dir = path::base_dir()/L"lists";
+    if (!path::exists(dir)) path::create_directory(dir);
+    p2p::list list;
+    LoadList(file, list);
+    list.insert(entries);
+    SaveList(file.file_str(), list, p2p::list::file_p2b);
+    auto &sources = g_config.StaticLists;
+    if (std::none_of(sources.begin(), sources.end(), [&](const StaticList &s) { return s.File == relative; })) {
+        StaticList source;
+        source.Type = allow ? List::Allow : List::Block;
+        source.Description = LoadString(allow ? IDS_PERMALLOWS : IDS_PERMBLOCKS);
+        source.File = relative;
+        sources.push_back(source);
+    }
+}
 
 bool LoadList(path file, p2p::list &list) {
     if (!file.has_root()) file = path::base_dir()/file;

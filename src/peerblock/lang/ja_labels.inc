@@ -364,3 +364,6 @@
     {L"The Windows filtering session was lost. Restart PeerBlock after the Base Filtering Engine is available.", L"Windows の通信遮断セッションが切断されました。Base Filtering Engine が利用可能になってから PeerBlock を再起動してください。"},
     {L"Could not change filtering. The previous setting is still in effect. %1%", L"遮断の切り替えに失敗しました。直前の設定で動作しています。%1%"},
     {L"The filtering change is active, but the setting could not be saved. %1%", L"遮断の切り替えは反映されましたが、設定を保存できませんでした。%1%"},
+    {L"Read only - use Export to save a copy in PeerBlock format", L"読み取り専用　エクスポートで PeerBlock 形式のコピーを保存できます"},
+    {L"Complete both IPv4 addresses before creating an exception.", L"例外を作成する前に開始 IP と終了 IP を入力してください。"},
+    {L"Row %1% needs two complete IPv4 addresses in ascending order. For one IP, enter it twice.", L"%1% 行目の開始 IP と終了 IP を昇順で入力してください。単一 IP は両方に同じ値を入れます。"},

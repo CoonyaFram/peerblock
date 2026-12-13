@@ -106,6 +106,14 @@ bool parseRow(string &line, unsigned &first, unsigned &last, string &name, bool 
         return true;
     }
     // Try the full named range first. A P2P label can itself contain punctuation.
+    // Prefer an IPv4 row with its own trailing comment, even when the
+    // comment contains a colon followed by a second range.
+    const size_t hash = line.find('#');
+    if (hash != string::npos && span(line.substr(0, hash), first, last)) {
+        name = line.substr(hash+1);
+        boost::trim(name);
+        return true;
+    }
     const size_t colon = line.rfind(':');
     if (colon != string::npos && line.find('-', colon) != string::npos &&
         span(line.substr(colon + 1), first, last)) {
@@ -180,16 +188,17 @@ void list::_load_p2p(istream &stream) {
 
 void list::_save_p2p(ostream &stream) const {
 	for(list::const_iterator iter=this->begin(); iter!=this->end(); ++iter) {
-		string name;
-		name.reserve(iter->name.size());
-
-		for(wstring::size_type i=0; i<iter->name.size(); i++)
-			name+=(char)iter->name[i];
-
-		stream
-				<< name
-				<< ':'
-				<< (int)iter->start.ipb[3] << '.'
+        const wstring &label = iter->name;
+        if (label.find_first_of(L"\r\n\0", 0, 3) != wstring::npos)
+            throw p2p_error("Invalid line break or NUL in text list label");
+        const bool comment = label.find_first_of(L"#;\t") != wstring::npos || label.compare(0,2,L"//")==0 ||
+            label.compare(0, 4, L"add ") == 0 || label.compare(0, 7, L"create ") == 0 ||
+            any_of(label.begin(), label.end(), [](wchar_t c) {return c > 255;});
+        if (!comment) {
+            for (wchar_t ch : label) stream.put(static_cast<char>(ch));
+            stream.put(':');
+        }
+        stream << (int)iter->start.ipb[3] << '.'
 				<< (int)iter->start.ipb[2] << '.'
 				<< (int)iter->start.ipb[1] << '.'
 				<< (int)iter->start.ipb[0]
@@ -197,8 +206,9 @@ void list::_save_p2p(ostream &stream) const {
 				<< (int)iter->end.ipb[3] << '.'
 				<< (int)iter->end.ipb[2] << '.'
 				<< (int)iter->end.ipb[1] << '.'
-				<< (int)iter->end.ipb[0]
-				<< endl;
+				<< (int)iter->end.ipb[0];
+        if (comment) stream << " # " << wchar_utf8(label);
+        stream.put('\n');
 	}
 }
 }

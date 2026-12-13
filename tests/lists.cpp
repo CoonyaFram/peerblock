@@ -52,6 +52,20 @@ int main(int argc, char **argv)
     std::istringstream truncated(incomplete);
     try { restored.load(truncated); return 1; } catch (const std::runtime_error &) {}
     CHECK(restored.size() == 2);
+    p2p::list labels;
+    for (auto label : {L"\u4e00\u6642\u8a31\u53ef", L"\u65e5\u672c\u8a9e", L"#tag", L"//tag", L";tag", L"add group", L"foo", L"bar"})
+        labels.insert(p2p::range(label, 1, 3));
+    for (auto format : {p2p::list::file_p2p, p2p::list::file_p2b}) {
+        std::stringstream saved;
+        labels.save(saved, format);
+        p2p::list read(saved);
+        CHECK(read.size() == labels.size());
+        auto it = read.begin();
+        for (const auto &original : labels) CHECK(original.name == (it++)->name);
+        std::ostringstream failed;
+        failed.setstate(std::ios::badbit);
+        try { labels.save(failed, format); return 1; } catch (const std::exception &) {}
+    }
     p2p::list all;
     all.insert(p2p::range(L"all", 0u, 0xffffffffu));
     CHECK(p2p::compact_list(all).ip_count() == 4294967296ull);

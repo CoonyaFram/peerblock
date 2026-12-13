@@ -43,6 +43,12 @@ std::wstring EncodeHits(const Trace &trace);
 Trace DecodeHits(const std::wstring &data, unsigned sourceIp, unsigned destIp);
 std::wstring FormatIP(unsigned ip);
 bool ParseIP(const std::wstring &text, unsigned &ip);
+inline bool ParseEditorRange(const std::wstring &start, const std::wstring &end, Span &result) {
+    Span range{};
+    if (!ParseIP(start, range.first) || !ParseIP(end, range.last) || range.first > range.last) return false;
+    result = range;
+    return true;
+}
 
 class Index {
 public:

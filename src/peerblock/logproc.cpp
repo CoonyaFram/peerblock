@@ -990,6 +990,7 @@ static INT_PTR Log_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 			{
 				tstring sClipBoardData;
 				int nListItemsProcessedCounter = 0;
+                p2p::list permanent;
 
 				int nListViewItemPosition = ListView_GetNextItem(nmh->hwndFrom, -1, LVNI_SELECTED);
 				while(nListViewItemPosition != -1)
@@ -1031,41 +1032,7 @@ static INT_PTR Log_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 							g_tempallow.insert(r);
 							g_allowlist.push_back(make_pair(time(NULL)+3600, r));
 							break;
-						case ID_LIST_ALLOWPERM: {
-							path dir=path::base_dir()/_T("lists");
-
-							if(!path::exists(dir))
-								path::create_directory(dir);
-
-							path file=dir/_T("permallow.p2b");
-
-							p2p::list list;
-							LoadList(file, list);
-
-							list.insert(p2p::range(name_wchar, allowip, allowip));
-							list.optimize();
-
-							list.save(TSTRING_MBS(file.file_str()), p2p::list::file_p2b);
-
-							bool found=false;
-
-							for(vector<StaticList>::size_type i=0; i<g_config.StaticLists.size(); i++) {
-								if(g_config.StaticLists[i].File==_T("lists\\permallow.p2b")) {
-									found=true;
-									break;
-								}
-							}
-
-							if(!found) {
-								StaticList list;
-								list.Type=List::Allow;
-								list.Description=LoadString(IDS_PERMALLOWS);
-								list.File=_T("lists\\permallow.p2b");
-
-								g_config.StaticLists.push_back(list);
-							}
-
-						} break;
+						case ID_LIST_ALLOWPERM: permanent.insert(r); break;
 						case ID_LIST_BLOCKFOR15MIN:
 							g_tempblock.insert(r);
 							g_blocklist.push_back(make_pair(time(NULL)+900, r));
@@ -1074,41 +1041,7 @@ static INT_PTR Log_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 							g_tempblock.insert(r);
 							g_blocklist.push_back(make_pair(time(NULL)+3600, r));
 							break;
-						case ID_LIST_BLOCKPERM: {
-							path dir=path::base_dir()/_T("lists");
-
-							if(!path::exists(dir))
-								path::create_directory(dir);
-
-							path file=dir/_T("permblock.p2b");
-
-							p2p::list list;
-							LoadList(file, list);
-
-							list.insert(p2p::range(name_wchar, allowip, allowip));
-							list.optimize();
-
-							list.save(TSTRING_MBS(file.file_str()), p2p::list::file_p2b);
-
-							bool found=false;
-
-							for(vector<StaticList>::size_type i=0; i<g_config.StaticLists.size(); i++) {
-								if(g_config.StaticLists[i].File==_T("lists\\permblock.p2b")) {
-									found=true;
-									break;
-								}
-							}
-
-							if(!found) {
-								StaticList list;
-								list.Type=List::Block;
-								list.Description=LoadString(IDS_PERMBLOCKS);
-								list.File=_T("lists\\permblock.p2b");
-
-								g_config.StaticLists.push_back(list);
-							}
-
-						} break;
+						case ID_LIST_BLOCKPERM: permanent.insert(r); break;
 						case ID_LIST_COPYIP:
 							if(OpenClipboard(hwnd)) {
 
@@ -1144,6 +1077,7 @@ static INT_PTR Log_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 					nListViewItemPosition = ListView_GetNextItem(nmh->hwndFrom, nListViewItemPosition, LVNI_SELECTED);
 
 				} // End While
+                if (permanent.size()) AddPermanent(permanent, ret == ID_LIST_ALLOWPERM);
 			} // End If which checks if a menu item was selected
 
 			// Optimize refreshing of list (only do it once at the end)

@@ -238,7 +238,7 @@ void list::save(ostream_type &stream, file_type type) const {
             throw invalid_argument(ss.str());
         }
 	}
-//	TRACEI("[list] [save]  < Leaving routine.");
+    if (!stream) throw p2p_error("Writing the list failed");
 
 } // End of save()
 
@@ -254,6 +254,8 @@ void list::save(const path_type &file, file_type type) {
     }
 
 	this->save(fs, type);
+    fs.close();
+    if (!fs) throw p2p_error("Closing the saved list failed");
 }
 
 }

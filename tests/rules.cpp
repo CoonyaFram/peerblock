@@ -34,6 +34,13 @@ int main() {
     auto old = DecodeHits(saved, 2000, 105);
     CHECK(old.ip == 105 && old.hits.size() == 1 && old.hits[0].label == L"quoted \"text\"" && old.hits[0].range.last == 220);
     CHECK(DecodeHits(saved, 105, 2000).hits.empty());
+    Span entered{};
+    CHECK(ParseEditorRange(L"0.0.0.0", L"0.0.0.0", entered) && !entered.last);
+    CHECK(!ParseEditorRange(L"192.0.2.1", L"", entered));
+    CHECK(!ParseEditorRange(L"192.0.2.1", L"192.0.2.", entered));
+    CHECK(!ParseEditorRange(L"192.0.2.1", L"192.0.2.256", entered));
+    CHECK(!ParseEditorRange(L"192.0.2.1", L"0.0.0.0", entered));
+    CHECK(ParseEditorRange(L"192.0.2.1", L"192.0.2.1", entered) && entered.first == entered.last);
     unsigned ip;
     CHECK(ParseIP(L"255.255.255.255", ip) && ip == ~0u && FormatIP(ip) == L"255.255.255.255");
     CHECK(!ParseIP(L"192.0.2", ip) && !ParseIP(L"192.0.2.1.", ip));
