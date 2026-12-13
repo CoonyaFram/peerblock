@@ -458,13 +458,9 @@ public:
 			if(updateApp)
 			{
 				TRACEI("[UpdateThread] [_Process]    updating peerblock");
-				TCHAR buf[128];
-				swprintf_s(buf, _countof(buf), L"[UpdateThread] [_Process]    update url:[%S]", g_updateurl);
-				TRACEBUFI(buf);
-				swprintf_s(buf, _countof(buf), L"[UpdateThread] [_Process]    homepage url:[%s]", g_homepage);
-				TRACEBUFI(buf);
-				swprintf_s(buf, _countof(buf), L"[UpdateThread] [_Process]    agent string:[%S]", g_agent);
-				TRACEBUFI(buf);
+				TRACEBUFI(L"[UpdateThread] [_Process]    update url:[" + UTF8_TSTRING(g_updateurl) + L"]");
+				TRACEBUFI(tstring(L"[UpdateThread] [_Process]    homepage url:[") + g_homepage + L"]");
+				TRACEBUFI(L"[UpdateThread] [_Process]    agent string:[" + UTF8_TSTRING(g_agent) + L"]");
 
 				owned.emplace_back(new HandleData(this));
                         auto *data = owned.back().get();

@@ -862,6 +862,30 @@ def live_update(exe):
             thread.join()
 
 
+def startup_app_update(exe):
+    """Reach the main window with the packaged app's update check enabled."""
+    from unittest.mock import patch
+
+    # Reserve a local port without listening so the update check fails offline.
+    # The app must log the entire homepage URL before attempting the connection.
+    with package_directory("app-update") as root, socket.socket() as proxy:
+        proxy.bind(("127.0.0.1", 0))
+        app = root / "peerblock.exe"
+        shutil.copy2(exe, app)
+        conf = root / "peerblock.conf"
+        conf.write_text(f"""<PeerBlock>
+        <Settings><LastVersionRun>65535</LastVersionRun><RecentBlockWarntime>0</RecentBlockWarntime></Settings>
+        <Updates><UpdateAtStartup>yes</UpdateAtStartup><UpdatePeerBlock>yes</UpdatePeerBlock>
+        <UpdateLists>no</UpdateLists><UpdateInterval>0</UpdateInterval><UpdateCountdown>0</UpdateCountdown>
+        <UpdateProxy Type="http">127.0.0.1:{proxy.getsockname()[1]}</UpdateProxy></Updates>
+        </PeerBlock>""", encoding="utf-8")
+        with patch.dict("os.environ", {"NO_PROXY": ""}), running(app, "--filter") as proc:
+            close_filter(proc, wait_filter(proc))
+        log = (root / "peerblock.log").read_bytes().splitlines()
+        assert any(b"homepage url:[https://" in line and line.endswith(b"]") for line in log), log
+        assert int(ET.parse(conf).findtext("./Updates/LastUpdate")) > 0
+
+
 def startup(exe, state):
     config = b"<PeerBlock><Settings><LastVersionRun>65535</LastVersionRun></Settings><Logging><LogSize>173</LogSize></Logging></PeerBlock>"
     key = "f60b92cf-f566-4ff8-a5b7-1d60cfc087c5"
@@ -961,6 +985,8 @@ if __name__ == "__main__":
             print("PASS managed exception list editing, scoped ranges, explicit save, restarts, deleted entries and stale writers")
             live_history(exe)
             print("PASS failed archive, restart, matching deletion and clearing pending events")
+            startup_app_update(exe)
+            print("PASS startup with application updates enabled and complete homepage URL logging")
             live_update(exe)
             print("PASS GUI download, protection change, restart, guarded shrink and retained cache")
             live_traffic(exe)
