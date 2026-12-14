@@ -48,6 +48,35 @@ int main() {
     }
     std::ofstream(src.c_str()) << "192.0.0.8-192.0.0.11\n10.0.0.1\n";
     check(!Inspect(src, dst, false, false, true).review);
+    check(Inspect(src, {}, false, true, true).next.addresses == 2);
+    // Private rows cannot dilute the ratio of actual permits. Count an
+    // overlapping subnet once, and only the public half of the /23.
+    std::ofstream(dst.c_str()) << "192.168.0.0/16\n203.0.112.1\n";
+    std::ofstream(src.c_str()) << "192.168.0.0/16\n203.0.112.0/23\n203.0.112.0/25\n";
+    change = Inspect(src, dst, false, true, true);
+    check(change.review && change.previous.addresses == 1 && change.next.addresses == 256);
+    check(!Inspect(src, dst, false, true, false).review);
+    std::ofstream(dst.c_str()) << "192.168.0.0/16\n";
+    check(Inspect(src, dst, false, true, true).review);
+    std::ofstream(src.c_str()) << "192.168.0.0/16\n203.0.112.0-203.0.112.254\n";
+    check(!Inspect(src, dst, false, true, true).review);
+    std::ofstream(src.c_str()) << "0.0.0.0/0\n";
+    change = Inspect(src, {}, false, true, true);
+    check(change.review && change.next.addresses == 3702258689ULL);
+    // The same number of valid rows can cover 90% fewer in-scope entries.
+    {
+        std::ofstream old(dst.c_str()), next(src.c_str());
+        for (int i = 0; i < 10; ++i) {
+            old << "203.0.112." << i << '\n';
+            next << (i ? "10.0.0." : "203.0.112.") << i << '\n';
+        }
+    }
+    change = Inspect(src, dst, false, false, true);
+    check(change.review && change.scopedShrink && !change.lostInternet);
+    check(change.previous.scopedEntries == 10 && change.next.scopedEntries == 1);
+    check(!Inspect(src, dst, false, false, false).review);
+    std::ofstream(src.c_str()) << "203.0.112.1\n203.0.112.2\n";
+    check(!Inspect(src, dst, false, false, true).review);
     std::ofstream(dst.c_str()) << "invalid list\n";
     change = Inspect(src, dst, false, false);
     check(change.review && change.unreadable && change.next.entries == 2);

@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <cstdint>
 #include <vector>
 
 namespace rules {
@@ -34,20 +35,26 @@ inline const std::vector<Span> &NonInternetRanges() {
     return ranges;
 }
 
+// Count the in-scope part of an inclusive range, including /0 and rows
+// straddling several reserved prefixes. Callers counting a union merge first.
+inline std::uint64_t InternetAddressCount(Span range) {
+    const auto &gaps = NonInternetRanges();
+    auto it = std::lower_bound(gaps.begin(), gaps.end(), range.first,
+        [](Span gap, unsigned ip) { return gap.last < ip; });
+    std::uint64_t count = 1ULL + range.last - range.first;
+    for (; it != gaps.end() && it->first <= range.last; ++it)
+        count -= 1ULL + (std::min)(range.last, it->last) - (std::max)(range.first, it->first);
+    return count;
+}
+
 // Describe the original rows before explicit exceptions or competing rules.
 struct InternetCoverage {
     bool internet = false, excluded = false;
     void Include(Span range) {
         if (internet && excluded) return;
-        const auto &gaps = NonInternetRanges();
-        const auto it = std::lower_bound(gaps.begin(), gaps.end(), range.first,
-            [](Span gap, unsigned ip) { return gap.last < ip; });
-        if (it == gaps.end() || it->first > range.last) internet = true;
-        else {
-            excluded = true;
-            // A single coalesced gap must cover the entire row to exclude it all.
-            if (range.first < it->first || range.last > it->last) internet = true;
-        }
+        const auto included = InternetAddressCount(range);
+        internet |= included != 0;
+        excluded |= included != 1ULL + range.last - range.first;
     }
 };
 }

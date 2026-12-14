@@ -295,22 +295,22 @@ static void DecodeHttpGzip(const Path &staged) {
     }
 }
 
-static Metrics Measure(const Path &file, bool coverage, bool internetOnly) {
+static Metrics Measure(const Path &file, bool allow, bool internetOnly) {
     p2p::list rows;
     Read(file, rows);
-    Metrics result{rows.size(), 0};
-    if (internetOnly) {
-        rules::InternetCoverage scope;
-        for (const auto &r : rows) {
-            scope.Include({r.start.ipl, r.end.ipl});
-            if (scope.internet) break;
-        }
-        result.hasInternet = scope.internet;
-    }
-    if (coverage) {
+    Metrics result;
+    result.entries = rows.size();
+    if (allow) {
+        // Count permits once, after removing out-of-scope addresses. A large
+        // private prefix must not mask growth of the actual Internet permit.
         rows.optimize(true);
-        for (const auto &r : rows) result.addresses += 1ULL + r.end.ipl - r.start.ipl;
-    }
+        for (const auto &r : rows)
+            result.addresses += internetOnly ? rules::InternetAddressCount({r.start.ipl, r.end.ipl})
+                                             : 1ULL + r.end.ipl - r.start.ipl;
+    } else if (internetOnly) {
+        for (const auto &r : rows)
+            if (rules::InternetAddressCount({r.start.ipl, r.end.ipl})) ++result.scopedEntries;
+    } else result.scopedEntries = result.entries;
     return result;
 }
 
@@ -335,8 +335,11 @@ Change Inspect(const Path &staged, const Path &current, bool httpGzip, bool allo
         const auto &before = change.previous;
         const auto &after = change.next;
         // A tripwire for valid but unexpectedly short responses and broad permits.
-        change.lostInternet = before.hasInternet && !after.hasInternet;
-        change.review = change.lostInternet || (!allow && before.entries >= 10 && after.entries * 10ULL <= before.entries)
+        const auto shrank = [](size_t oldSize, size_t newSize) { return oldSize >= 10 && newSize <= oldSize / 10; };
+        change.lostInternet = internetOnly && (allow ? before.addresses && !after.addresses
+                                                    : before.scopedEntries && !after.scopedEntries);
+        change.scopedShrink = !allow && internetOnly && shrank(before.scopedEntries, after.scopedEntries);
+        change.review = change.lostInternet || change.scopedShrink || (!allow && shrank(before.entries, after.entries))
             || (allow && after.addresses >= 256 && after.addresses >= 4 * before.addresses);
     } else if (allow && change.next.addresses >= 65536) change.review = true;
     return change;

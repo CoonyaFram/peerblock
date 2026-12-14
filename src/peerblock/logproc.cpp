@@ -1263,16 +1263,16 @@ INT_PTR CALLBACK Log_DlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 return TRUE;
 			case WM_SHOWWINDOW:
                 if (wParam && g_log) g_log->ShowRecent();
-                break;
+                return FALSE; // Let the dialog manager finish handling visibility.
             case HistoryCleaned:
                 g_config.LastArchived = time(nullptr);
-                break;
+                return TRUE;
             case HistoryError:
                 if (wParam) {
                     const auto msg = std::to_wstring(wParam) + L" " + ui::Text(L"events lost (history queue full).");
                     SetDlgItemText(hwnd, IDC_LAST_UPDATE, msg.c_str());
                 } else SetDlgItemText(hwnd, IDC_LAST_UPDATE, ui::Text(L"History save or cleanup failed. Retrying."));
-                break;
+                return TRUE;
             case WM_LOG_DELIVER:
                 if (g_log) g_log->NotifyLoss();
 				if (g_log) g_log->Drain();

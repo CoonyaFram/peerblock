@@ -13,6 +13,9 @@ static int TestInternetScope() {
     all.sources[id].internetOnly = true;
     all.Add(id, {0, ~0u}, L"all IPv4");
     all.Build();
+    CHECK(InternetAddressCount({0, ~0u}) == all.addressCount);
+    CHECK(InternetAddressCount({IPv4(192,0,0,8), IPv4(192,0,0,11)}) == 2);
+    CHECK(InternetAddressCount({~0u, ~0u}) == 0);
     CHECK(all.sources[id].coverage.internet && all.sources[id].coverage.excluded);
     CHECK(all.entries.size() == 1 && all.entries.front().range.last == ~0u);
     for (const auto *text : {L"0.0.0.0", L"0.255.255.255", L"10.1.1.1", L"100.64.0.0", L"100.127.255.255",

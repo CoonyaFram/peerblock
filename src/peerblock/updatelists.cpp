@@ -319,15 +319,20 @@ public:
             const auto &stats = c.stats;
             c.approved = !stats.review;
             if (stats.review && !autoupdate) {
-                const tstring prompt = stats.unreadable
-                    ? tstring(ui::Text(L"The previous list could not be read. Replace it with the verified download?"))
-                    : stats.lostInternet
-                    ? tstring(ui::Text(L"This update would leave no Internet IPs in scope. Replace the previous list?"))
-                    : ui::Format(item.Type == List::Allow
-                    ? L"Allowed IPv4 addresses increased from %1% to %2%. Apply this list?"
-                    : L"List shrank from %1% to %2% entries. Apply this list?",
-                    {std::to_wstring(item.Type == List::Allow ? stats.previous.addresses : stats.previous.entries),
-                     std::to_wstring(item.Type == List::Allow ? stats.next.addresses : stats.next.entries)});
+                tstring prompt;
+                if (stats.unreadable)
+                    prompt = ui::Text(L"The previous list could not be read. Replace it with the verified download?");
+                else if (stats.lostInternet)
+                    prompt = ui::Text(L"This update would leave no Internet IPs in scope. Replace the previous list?");
+                else if (stats.scopedShrink)
+                    prompt = ui::Format(L"Entries with Internet IPs decreased from %1% to %2%. Apply this list?",
+                        {std::to_wstring(stats.previous.scopedEntries), std::to_wstring(stats.next.scopedEntries)});
+                else if (item.Type == List::Allow)
+                    prompt = ui::Format(L"Allowed IPv4 addresses increased from %1% to %2%. Apply this list?",
+                        {std::to_wstring(stats.previous.addresses), std::to_wstring(stats.next.addresses)});
+                else
+                    prompt = ui::Format(L"List shrank from %1% to %2% entries. Apply this list?",
+                        {std::to_wstring(stats.previous.entries), std::to_wstring(stats.next.entries)});
                 c.approved = MessageBox(hwnd, prompt.c_str(), item.DisplayUrl().c_str(),
                     MB_ICONWARNING | MB_YESNO | MB_DEFBUTTON2) == IDYES;
             }

@@ -384,6 +384,7 @@
     {L"exclusions belong to the original list. They will not be copied to the new source. Continue?", L"件の除外は元のリストに残ります。新しい参照先には引き継ぎません。続けますか？"},
     {L"Allowed IPv4 addresses increased from %1% to %2%. Apply this list?", L"許可するIPv4の数が %1% から %2% に増加しました。反映しますか？"},
     {L"List shrank from %1% to %2% entries. Apply this list?", L"リストが %1% 件から %2% 件に減少しました。反映しますか？"},
+    {L"Entries with Internet IPs decreased from %1% to %2%. Apply this list?", L"インターネットIPを含む項目が %1% 件から %2% 件に減少しました。反映しますか？"},
     {L"Verified %1% entries", L"%1% 件を検証済み"},
     {L"On hold. Review with manual update.", L"保留中。手動更新で確認してください。"},
     {L"Loaded %1%", L"読込 %1%件"},

@@ -929,6 +929,69 @@ def live_update(exe):
             thread.join()
 
 
+def scoped_update(exe):
+    """Unchanged private rows must not hide a large increase in actual permits."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+
+    original = b"192.168.0.0/16\n203.0.112.1\n"
+    replacement = b"192.168.0.0/16\n203.0.112.0/23\n"
+    requested = threading.Event()
+
+    class Origin(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(replacement)))
+            self.end_headers()
+            self.wfile.write(replacement)
+            requested.set()
+
+    with package_directory("scoped-update") as root, ThreadingHTTPServer(("127.0.0.1", 0), Origin) as server:
+        app = root / "peerblock.exe"
+        shutil.copy2(exe, app)
+        key = "0a50d38b-f9fa-4b92-ab51-89b0099197da"
+        url = f"http://127.0.0.1:{server.server_port}/scoped"
+        (root / "lists").mkdir()
+        cache = root / "lists" / (key + ".list")
+        cache.write_bytes(original)
+        conf = root / "peerblock.conf"
+        conf.write_text(f"""<PeerBlock>
+        <Settings><LastVersionRun>65535</LastVersionRun><RecentBlockWarntime>0</RecentBlockWarntime></Settings>
+        <Updates><UpdateAtStartup>yes</UpdateAtStartup><UpdateLists>yes</UpdateLists>
+        <UpdatePeerBlock>no</UpdatePeerBlock><UpdateInterval>0</UpdateInterval><UpdateCountdown>0</UpdateCountdown></Updates>
+        <Lists><List><Type>allow</Type><Key>{key}</Key><Url>{url}</Url>
+        <CacheByKey>yes</CacheByKey><InternetOnly>yes</InternetOnly></List></Lists></PeerBlock>""")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with running(app, "--filter") as proc:
+                main = wait_filter(proc)
+                assert requested.wait(15), "No startup request"
+                until = time.monotonic() + 15
+                while "Updating" in process_windows(proc.pid):
+                    assert time.monotonic() < until, "Automatic update did not finish unattended"
+                    time.sleep(.05)
+                assert cache.read_bytes() == original, "Unexpected permits published without review"
+                update = next(h for h, _, _, cid in controls(main) if cid == 1003)
+                assert user.PostMessageW(update, 0x00F5, 0, 0)
+                prompt = wait_dialog(proc, url, "increased from 1 to 256")
+                assert cache.read_bytes() == original
+                command(prompt, 6)  # Yes
+                until = time.monotonic() + 15
+                while cache.read_bytes() != replacement or "Updating" in process_windows(proc.pid):
+                    assert time.monotonic() < until, "Approved update was not applied"
+                    time.sleep(.05)
+                close_filter(proc, main)
+            assert cache.with_suffix(".list.previous").read_bytes() == original
+            assert ET.parse(conf).findtext("./Lists/List/InternetOnly") == "yes"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
 def startup_app_update(exe):
     """Reach the main window with the packaged app's update check enabled."""
     from unittest.mock import patch
@@ -1056,6 +1119,8 @@ if __name__ == "__main__":
             print("PASS startup with application updates enabled and complete homepage URL logging")
             live_update(exe)
             print("PASS GUI download, protection change, restart, guarded shrink and retained cache")
+            scoped_update(exe)
+            print("PASS automatic hold, scoped permit counts, manual approval and retained previous download")
             internet_scope(exe)
             print("PASS Internet-only imports, legacy feed edit, preserved LAN rules and cache across restart")
             live_traffic(exe)

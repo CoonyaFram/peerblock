@@ -33,14 +33,15 @@ constexpr size_t MaxBytes = 128u * 1024 * 1024;
 void Read(const Path &file, p2p::list &destination);
 struct Metrics {
     size_t entries = 0;
-    unsigned long long addresses = 0;
-    bool hasInternet = false;
+    size_t scopedEntries = 0; // Block rows with at least one applicable address.
+    unsigned long long addresses = 0; // Distinct applicable addresses in an allow list.
 };
 struct Change {
     Metrics previous, next;
     bool review = false;
     bool unreadable = false;
     bool lostInternet = false;
+    bool scopedShrink = false;
 };
 Change Inspect(const Path &staged, const Path &current, bool httpGzip, bool allow, bool internetOnly = false);
 void Publish(const Path &staged, const Path &destination, bool backup);
