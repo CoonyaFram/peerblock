@@ -185,8 +185,7 @@ struct Browser {
                     result.unavailable = unavailable;
                 }
                 result.query = q;
-                result.byIPv6=p2p::parse6(q.text,result.ip6);
-                result.byIP = result.byIPv6 || ParseIP(q.text, result.ip);
+                result.byIP = ParseSearchIP(q.text, result.ip, result.ip6, result.byIPv6);
                 result.identity = q.text.empty() && !q.dir && !q.state && sourceKey.empty();
                 if (q.index && !result.identity) {
                     const Index &index = *q.index;

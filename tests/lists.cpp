@@ -66,6 +66,17 @@ int main(int argc, char **argv)
     std::istringstream drop("{\"cidr\":\"2001:db8::/32\",\"sblid\":\"SBL55\",\"rir\":\"arin\"}\n"
         "{\"type\":\"metadata\",\"timestamp\":1,\"size\":10,\"records\":1,\"copyright\":\"x\",\"terms\":\"u\"}\n");
     CHECK(p2p::list(drop).ipv6().front().name==L"SBL55");
+    const std::string record="{\"cidr\":\"192.0.2.0/24\",\"sblid\":\"SBL1\",\"rir\":null}\n";
+    const std::string footer="{\"type\":\"metadata\",\"timestamp\":1,\"size\":1,\"records\":1,\"copyright\":\"x\",\"terms\":\"u\"}\n";
+    std::istringstream nullable(record+footer);
+    CHECK(p2p::list(nullable).begin()->name==L"SBL1");
+    for (auto bad : {record, record+record+footer, record+footer+record,
+                     std::string("# DShield.org Recommended Block List\n192.0.2.0\t192.0.2.9\t24\t10\n"),
+                     std::string("# IPsum Threat Intelligence Feed\n192.0.2.7\tbad\n")}) {
+        std::istringstream input(bad);
+        try { both.load(input); return 1; } catch(const std::runtime_error &) {}
+        CHECK(both.ipv4_size()==1 && both.ipv6().size()==3);
+    }
     std::istringstream shield("# DShield.org Recommended Block List\n192.0.2.0\t192.0.2.255\t24\t10\texample\tUS\tabuse@example.org\n");
     CHECK(p2p::list(shield).begin()->end.ipl==0xc00002ff);
     std::istringstream scores("# IPsum Threat Intelligence Feed\n192.0.2.7\t5\n");

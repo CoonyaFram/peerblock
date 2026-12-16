@@ -49,10 +49,13 @@ void SaveList(const std::wstring &file, const p2p::list &rows, p2p::list::file_t
     }
     p2p::list check;
     feeds::Read(staged.name(), check);
-    if (rows.size() != check.size() || !std::equal(rows.begin(), rows.end(), check.begin(),
-        [](const p2p::range &a, const p2p::range &b) {
+    if (rows.ipv4_size() != check.ipv4_size() || rows.ipv6().size() != check.ipv6().size() ||
+        !std::equal(rows.begin(), rows.end(), check.begin(), [](const p2p::range &a, const p2p::range &b) {
             return a.start == b.start && a.end == b.end && a.name == b.name;
-        })) throw std::runtime_error("List verification failed. The original file was preserved.");
+        }) || !std::equal(rows.ipv6().begin(), rows.ipv6().end(), check.ipv6().begin(),
+            [](const p2p::range6 &a, const p2p::range6 &b) {
+                return a.range.first == b.range.first && a.range.last == b.range.last && a.name == b.name;
+            })) throw std::runtime_error("List verification failed. The original file was preserved.");
     staged.commit();
 }
 

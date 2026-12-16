@@ -106,6 +106,7 @@ Rows Decode(const std::string &data) {
             else if (direction == "outbound") ex.direction = rules::Outbound;
             else if (direction == "both") ex.direction = rules::Both;
             else throw std::runtime_error(Invalid);
+            ex.normalizeMapped();
             ex.target = ReadTarget(line.substr(c + 1));
             rows.push_back(std::move(ex));
         }

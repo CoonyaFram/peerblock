@@ -648,9 +648,9 @@ static INT_PTR List_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 				boost::to_lower(s);
 
 				unsigned ip = 0;
-                const bool byIp = rules::ParseIP(fi.lvfi.psz, ip);
                 p2p::ip6 v6;
-                const bool byV6=p2p::parse6(s,v6);
+                bool byV6 = false;
+                const bool byIp = rules::ParseSearchIP(s, ip, v6, byV6) && !byV6;
 
 				int end=(int)g_rows.size();
 

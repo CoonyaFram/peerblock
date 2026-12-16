@@ -34,6 +34,8 @@ int main() {
     CHECK(Fails([&]{ Decode(begin+v6+end); }));
     CHECK(Fails([&]{ Decode(dual+"::2\t::1\tboth\tall\n"+end); }));
     CHECK(Fails([&]{ Decode(dual+"::2\t1.2.3.4\tboth\tall\n"+end); }));
+    const auto alias=Decode(dual+"::ffff:192.0.2.1\t::ffff:c000:202\tboth\tall\n"+end);
+    CHECK(alias.size()==1 && !alias[0].ipv6 && alias[0].firstText()==L"192.0.2.1" && alias[0].lastText()==L"192.0.2.2");
     auto dualRows=Decode(dual+v6+end);
     CHECK(dualRows.size()==1 && dualRows[0].ipv6 && dualRows[0].direction==Outbound);
     CHECK(dualRows[0].firstText()==L"2001:db8::1" && dualRows[0].lastText()==L"2001:db8::ff");

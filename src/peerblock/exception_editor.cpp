@@ -62,6 +62,7 @@ INT_PTR CALLBACK EntryProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         const auto &key = *reinterpret_cast<const wstring*>(item);
         const unsigned direction = ReadListDirection(hwnd);
         Exception proposed{key, range, direction,ipv6,v6};
+        proposed.normalizeMapped();
         if (proposed.firstText()!=proposed.lastText() && (!entry->existing || !(entry->row == proposed))) {
             rules::Count6 number;
             if (ipv6) number.include(v6);

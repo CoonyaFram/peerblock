@@ -20,6 +20,13 @@ struct Exception {
     unsigned direction;
     bool ipv6=false;
     Span6 range6{};
+    void normalizeMapped() {
+        if (ipv6 && p2p::mapped6(range6.first) && p2p::mapped6(range6.last)) {
+            range = {p2p::mappedAddress(range6.first), p2p::mappedAddress(range6.last)};
+            ipv6 = false;
+            range6 = {};
+        }
+    }
     std::wstring firstText() const { return ipv6 ? p2p::format6w(range6.first) : FormatIP(range.first); }
     std::wstring lastText() const { return ipv6 ? p2p::format6w(range6.last) : FormatIP(range.last); }
 };
@@ -72,6 +79,16 @@ struct Trace {
 std::wstring EncodeHits(const Trace &trace);
 Trace DecodeHits(const std::wstring &data, unsigned sourceIp, unsigned destIp);
 bool ParseIP(const std::wstring &text, unsigned &ip);
+// Keep address searches consistent with how mapped endpoints are imported.
+inline bool ParseSearchIP(const std::wstring &text, unsigned &ip, IP6 &ip6, bool &ipv6) {
+    ipv6 = p2p::parse6(text, ip6);
+    if (!ipv6) return ParseIP(text, ip);
+    if (p2p::mapped6(ip6)) {
+        ip = p2p::mappedAddress(ip6);
+        ipv6 = false;
+    }
+    return true;
+}
 inline bool ParseEditorRange(const std::wstring &start, const std::wstring &end, Span &result) {
     Span range{};
     if (!ParseIP(start, range.first) || !ParseIP(end, range.last) || range.first > range.last) return false;

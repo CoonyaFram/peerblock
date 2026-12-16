@@ -498,7 +498,7 @@ def exception_list_test(exe):
             set_text(entry, 4943, "198.51.100.12")
             set_text(entry, 4944, "198.51.100.1")
             command(entry, 1)
-            dismiss(proc, "Invalid list entry", "ending address")
+            dismiss(proc, "Invalid list entry", "ordered addresses of the same family")
             set_text(entry, 4943, "198.51.100.1")
             set_text(entry, 4944, "198.51.100.12")
             command(entry, 1)
@@ -730,6 +730,10 @@ def native_ipv6(exe):
             main = wait_dialog(proc, VIEWER, "1 lists, 2 entries")
             command(main, 4912)
             browser = wait_dialog(proc, BROWSER, "2 entries")
+            set_text(browser, 4913, "::ffff:127.77.0.3")
+            wait_dialog(proc, BROWSER, "1 entries")
+            set_text(browser, 4913, "")
+            wait_dialog(proc, BROWSER, "2 entries")
             set_text(browser, 4913, "::1")
             wait_dialog(proc, BROWSER, "1 entries")
             command(browser, 2)
@@ -751,8 +755,27 @@ def native_ipv6(exe):
             assert tcp4() and loopback6(tcp) and loopback6(udp), "Internet scope included loopback"
             close_filter(proc, main)
         conf.write_text(settings)
-        (root / "lists/exceptions.tsv").write_text("First IP\tLast IP\tDirection\tTarget\n"
-            "::1\t::1\toutbound\tall\n# End of PeerBlock exceptions\n")
+        with running(app, "--view") as proc:
+            main = wait_dialog(proc, VIEWER, "1 lists, 2 entries")
+            manager, editor = exception_editor(proc, main)
+            command(editor, 1026)
+            entry = wait_dialog(proc, "Allow or exclude an IP range", "Starting IP")
+            message(user.GetDlgItem(entry, 4910), 0x014E, 1)  # outbound
+            set_text(entry, 4943, "::1")
+            set_text(entry, 4944, "127.77.0.3")
+            command(entry, 1)
+            dismiss(proc, "Invalid list entry", "ordered addresses of the same family")
+            set_text(entry, 4944, "")
+            command(entry, 1)
+            wait_closed(entry)
+            command(editor, 1)
+            wait_closed(editor)
+            assert user.PostMessageW(manager, 0x0010, 0, 0)
+            wait_closed(manager)
+            command(main, 2)
+            assert proc.wait(timeout=15) == 0
+        assert (root / "lists/exceptions.tsv").read_text().splitlines() == [
+            "First IP\tLast IP\tDirection\tTarget", "::1\t::1\toutbound\tall", "# End of PeerBlock exceptions"]
         with running(app) as proc:
             main = wait_filter(proc)
             assert not tcp4() and loopback6(tcp) and loopback6(udp), "IPv6 allow exception crossed families"
