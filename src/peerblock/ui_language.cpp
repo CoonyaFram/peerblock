@@ -174,9 +174,12 @@ bool ChooseLanguage(HWND owner, UINT command) {
 }
 
 std::wstring Diagnostic(const std::wstring &detail) {
-    constexpr wchar_t prefix[] = L"Unsupported or invalid IPv4 list entry at line ";
+    constexpr wchar_t prefix[] = L"Unsupported or invalid IP list entry at line ";
     constexpr size_t length = sizeof(prefix) / sizeof(*prefix) - 1;
-    if (detail.compare(0, length, prefix) == 0) return Format(L"Unsupported or invalid IPv4 list entry at line %1%", {detail.substr(length)});
+    if (detail.compare(0, length, prefix) == 0) return Format(L"Unsupported or invalid IP list entry at line %1%", {detail.substr(length)});
+    constexpr wchar_t invalid[] = L"Invalid IP list entry at line ";
+    constexpr size_t invalidLength = sizeof(invalid) / sizeof(*invalid) - 1;
+    if (detail.compare(0, invalidLength, invalid) == 0) return Format(L"Invalid IP list entry at line %1%", {detail.substr(invalidLength)});
     return Text(detail.c_str());
 }
 std::wstring Diagnostic(const char *utf8) {

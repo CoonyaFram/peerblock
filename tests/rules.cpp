@@ -78,8 +78,61 @@ static int TestInternetScope() {
     return 0;
 }
 
+static int TestNativeIPv6() {
+    Index index;
+    auto block=index.AddSource({L"feed",L"dual",Kind::Block,Both,true});
+    auto lan=index.AddSource({L"lan",L"manual",Kind::Block,Inbound,true});
+    auto permit=index.AddSource({L"allow",L"permit",Kind::Allow,Outbound,true});
+    auto overrideId=index.AddSource({L"",L"global",Kind::OverrideAllow,Inbound,true});
+    index.sources[block].internetOnly=true;
+    index.Add(block,{IPv4(8,0,0,1),IPv4(8,0,0,5)},L"v4");
+    index.Add6(block,p2p::prefix6(Literal6("::"),0),L"all");
+    index.Add6(block,p2p::prefix6(Literal6("::"),0),L"all");
+    index.Add6(lan,p2p::prefix6(Literal6("fd00::"),8),L"ULA");
+    index.Add6(permit,p2p::prefix6(Literal6("2606:4700::"),32),L"v6");
+    index.Add6(overrideId,p2p::prefix6(Literal6("fd00::7"),128),L"except");
+    index.exceptions.push_back({L"feed",{},Inbound,true,p2p::prefix6(Literal6("2606:4700::4"),127)});
+    index.Build();
+    CHECK(index.addressCount==5 && index.totalEntries()==5);
+    CHECK(index.sources[block].coverage.internet && index.sources[block].coverage.excluded);
+    auto mask=[&](const char *value) {
+        auto ip=Literal6(value);
+        unsigned result=0;
+        for (auto dir : {Inbound,Outbound}) if (!index.Contributors6(ip,dir).empty()) result|=dir;
+        return result;
+    };
+    for (auto text : {"::","::1","::ffff:1.2.3.4","ff02::fb","fe80::10","fc00::","2001:db8::","3fff::1",
+                       "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff","2001:2::1","fd00::7"}) CHECK(!mask(text));
+    for (auto text : {"2001:4860::1","2001:1::3","2001:3::","2600::","64:ff9b::1","3000::"}) CHECK(mask(text)==Both);
+    CHECK(mask("fd00::8")==Inbound && mask("2606:4700::6")==Inbound && !mask("2606:4700::5"));
+    auto next=index;
+    next.sources[block].internetOnly=false;
+    next.Build();
+    CHECK(!next.Contributors6(Literal6("::1"),Outbound).empty());
+    CHECK(!next.Contributors6(Literal6("ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"),Inbound).empty());
+    CHECK(next.Contributors6(Literal6("::ffff:127.0.0.1"),Inbound).empty());
+    Index copy;
+    copy.sources=index.sources;
+    copy.exceptions=index.exceptions;
+    copy.Reuse(index,{0,1,2,3});
+    copy.Build();
+    CHECK(copy.policy6==index.policy6 && copy.entries6.size()==index.entries6.size());
+    CHECK(copy.labels[copy.entries6[0].label]==L"all");
+    Count6 n;
+    n.include(p2p::prefix6(Literal6("::"),0));
+    CHECK(n.text()==L"340282366920938463463374607431768211456");
+    CHECK(n.times4().text()==L"1361129467683753853853498429727072845824");
+    for (unsigned prefix=0;prefix<=128;++prefix) {
+        const auto span=p2p::prefix6(Literal6("2abc:203:1a:b:0:20:ff01:ffff"),prefix);
+        CHECK(Literal6(p2p::format6(span.first).c_str())==span.first);
+        CHECK(Literal6(p2p::format6(span.last).c_str())==span.last);
+    }
+    return 0;
+}
+
 int main() {
     CHECK(TestInternetScope() == 0);
+    CHECK(TestNativeIPv6()==0);
     Index index;
     auto a = index.AddSource({L"a", L"Scanners", Kind::Block, Inbound, true});
     auto b = index.AddSource({L"b", L"Servers", Kind::Block, Both, true});

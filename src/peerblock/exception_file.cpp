@@ -7,6 +7,7 @@ namespace exception_file {
 namespace {
 constexpr size_t MaxBytes = 128u * 1024 * 1024;
 const char Header[] = "First IPv4\tLast IPv4\tDirection\tTarget";
+const char DualHeader[] = "First IP\tLast IP\tDirection\tTarget";
 const char End[] = "# End of PeerBlock exceptions";
 const char Invalid[] = "Invalid allow and exclusion list. Check lists\\exceptions.tsv.";
 const char TooLarge[] = "The allow and exclusion list exceeds the size limit.";
@@ -58,11 +59,11 @@ std::wstring ReadTarget(const std::string &text) {
 }
 
 std::string Encode(const Rows &rows) {
-    std::string result(Header);
+    std::string result(std::any_of(rows.begin(),rows.end(),[](const rules::Exception &e){ return e.ipv6; }) ? DualHeader : Header);
     result += "\r\n";
     for (const auto &ex : rows) {
-        if (ex.range.first > ex.range.last) throw std::runtime_error(Invalid);
-        result += wchar_utf8(rules::FormatIP(ex.range.first)) + "\t" + wchar_utf8(rules::FormatIP(ex.range.last)) +
+        if (ex.ipv6 ? ex.range6.first>ex.range6.last : ex.range.first > ex.range.last) throw std::runtime_error(Invalid);
+        result += wchar_utf8(ex.firstText()) + "\t" + wchar_utf8(ex.lastText()) +
                   "\t" + Direction(ex.direction) + "\t" + Target(ex.target) + "\r\n";
         if (result.size() + sizeof(End) + 1 > MaxBytes) throw std::length_error(TooLarge);
     }
@@ -73,7 +74,7 @@ Rows Decode(const std::string &data) {
     if (data.size() > MaxBytes) throw std::length_error(TooLarge);
     Rows rows;
     size_t start = data.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0;
-    bool header = false, finished = false;
+    bool header = false, finished = false, dual = false;
     while (start < data.size()) {
         size_t end = data.find('\n', start);
         if (end == std::string::npos) end = data.size();
@@ -81,7 +82,8 @@ Rows Decode(const std::string &data) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         start = end + 1;
         if (!header) {
-            if (line != Header) throw std::runtime_error(Invalid);
+            dual=line==DualHeader;
+            if (!dual && line != Header) throw std::runtime_error(Invalid);
             header = true;
         } else if (line == End && !finished) {
             finished = true;
@@ -91,8 +93,13 @@ Rows Decode(const std::string &data) {
             const auto b = a == line.npos ? a : line.find('\t', a + 1);
             const auto c = b == line.npos ? b : line.find('\t', b + 1);
             rules::Exception ex{};
-            if (c == line.npos || !rules::ParseIP(utf8_wchar(line.substr(0, a)), ex.range.first) ||
-                !rules::ParseIP(utf8_wchar(line.substr(a + 1, b-a-1)), ex.range.last) || ex.range.first > ex.range.last)
+            if (c==line.npos) throw std::runtime_error(Invalid);
+            const auto first=line.substr(0,a),last=line.substr(a+1,b-a-1);
+            ex.ipv6=dual && first.find(':')!=std::string::npos;
+            if (ex.ipv6) {
+                if (!p2p::parse6(first,ex.range6.first) || !p2p::parse6(last,ex.range6.last) ||
+                    ex.range6.first>ex.range6.last) throw std::runtime_error(Invalid);
+            } else if (!rules::ParseEditorRange(utf8_wchar(first),utf8_wchar(last),ex.range))
                 throw std::runtime_error(Invalid);
             const auto direction = line.substr(b + 1, c-b-1);
             if (direction == "inbound") ex.direction = rules::Inbound;

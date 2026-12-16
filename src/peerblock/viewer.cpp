@@ -20,7 +20,7 @@ void UpdateStatus(HWND hwnd, const wchar_t *message = nullptr) {
     std::wstring status;
     if (!lists) status = ui::Text(L"No lists yet. Open the example or add a local file in List manager.");
     else {
-        status = ui::Format(L"%1% lists, %2% entries.", {std::to_wstring(lists), std::to_wstring(g_viewer->index->entries.size())});
+        status = ui::Format(L"%1% lists, %2% entries.", {std::to_wstring(lists), std::to_wstring(g_viewer->index->totalEntries())});
         if (g_viewer->unavailable)
             status += ui::Format(L" Unavailable: %1%. %2% (%3%)", {std::to_wstring(g_viewer->unavailable),
                                 g_viewer->unavailableSource, ui::Diagnostic(g_viewer->firstError)});

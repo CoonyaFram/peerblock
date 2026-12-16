@@ -39,6 +39,21 @@ LPCTSTR const g_presets[]={
 	_T("http://list.iblocklist.com/lists/bluetack/for-non-lan-computers"),
     L"https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/blocklist_de.ipset",
     L"https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset",
+    L"https://www.spamhaus.org/drop/drop_v4.json",
+    L"https://www.spamhaus.org/drop/drop_v6.json",
+    L"https://lists.blocklist.de/lists/all.txt",
+    L"https://feeds.dshield.org/block.txt",
+    L"https://feodotracker.abuse.ch/downloads/ipblocklist.txt",
+    L"https://raw.githubusercontent.com/stamparm/ipsum/master/levels/3.txt",
+    L"https://rules.emergingthreats.net/blockrules/compromised-ips.txt",
+    L"https://cinsscore.com/list/ci-badguys.txt",
+    L"https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level2.netset",
+    L"https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level3.netset",
+    L"https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_webserver.netset",
+    L"https://www.team-cymru.org/Services/Bogons/fullbogons-ipv4.txt",
+    L"https://www.team-cymru.org/Services/Bogons/fullbogons-ipv6.txt",
+    L"https://raw.githubusercontent.com/borestad/blocklist-abuseipdb/main/abuseipdb-s100-7d.ipv4",
+    L"https://www.binarydefense.com/banlist.txt",
 };
 
 const size_t g_presetcount=_countof(g_presets);

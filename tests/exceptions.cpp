@@ -28,6 +28,17 @@ int main() {
                             "300.1.1.1\t0.0.0.2\tinbound\tall", "1.2.3.4\t1.2.3.4\tboth\tlist:a\\x",
                             "1.2.3.4\t1.2.3.4\tboth\tall\tunknown"})
         CHECK(Fails([&]{ Decode(begin + bad + "\n" + end); }));
+    CHECK(begin.find("First IPv4\t")==0);
+    const std::string dual="First IP\tLast IP\tDirection\tTarget\r\n";
+    const std::string v6="2001:db8::1\t2001:db8::ff\toutbound\tlist:v6\r\n";
+    CHECK(Fails([&]{ Decode(begin+v6+end); }));
+    CHECK(Fails([&]{ Decode(dual+"::2\t::1\tboth\tall\n"+end); }));
+    CHECK(Fails([&]{ Decode(dual+"::2\t1.2.3.4\tboth\tall\n"+end); }));
+    auto dualRows=Decode(dual+v6+end);
+    CHECK(dualRows.size()==1 && dualRows[0].ipv6 && dualRows[0].direction==Outbound);
+    CHECK(dualRows[0].firstText()==L"2001:db8::1" && dualRows[0].lastText()==L"2001:db8::ff");
+    dualRows.insert(dualRows.end(),rules.begin(),rules.end());
+    CHECK(Encode(dualRows).find(dual+v6)==0 && Decode(Encode(dualRows))==dualRows);
     CHECK(Fails([&]{ Decode(contents + "trailing"); }));
     CHECK(Fails([&]{ Encode({{L"", {3,1}, Both}}); }));
     CHECK(Fails([&]{ Encode({{L"", {1,1}, 0}}); }));

@@ -26,7 +26,12 @@ wstring RangeName(Span range) {
     auto first = FormatIP(range.first);
     return range.first == range.last ? first : first + L" - " + FormatIP(range.last);
 }
-bool Permit(HWND owner, const Hit &hit, unsigned ip, unsigned direction, bool whole, bool global) {
+wstring RangeName6(const Span6 &range) {
+    const auto first=p2p::format6w(range.first);
+    return range.first==range.last ? first : first+L" - "+p2p::format6w(range.last);
+}
+bool Permit(HWND owner, const Hit &hit, unsigned ip, unsigned direction, bool whole, bool global,
+            const Span6 *v6=nullptr) {
     Exception ex{global ? L"" : hit.key, whole ? hit.range : Span{ip, ip}, direction};
     if (!global) {
         const auto current = ActiveRules();
@@ -36,10 +41,17 @@ bool Permit(HWND owner, const Hit &hit, unsigned ip, unsigned direction, bool wh
             return false;
         }
     }
-    const auto count = static_cast<uint64_t>(ex.range.last) - ex.range.first + 1;
+    wstring count;
+    if (v6) {
+        ex.ipv6=true;
+        ex.range6=*v6;
+        Count6 size;
+        size.include(*v6);
+        count=size.text();
+    } else count=std::to_wstring(static_cast<uint64_t>(ex.range.last)-ex.range.first+1);
     wstring message = global ? ui::Text(L"Allow across all lists") : ui::Format(L"Exclude from %1%", {hit.source});
-    message += L"\n\n" + RangeName(ex.range) + L"\n";
-    message += ui::Format(L"%1% address(es), %2%", {std::to_wstring(count), DirectionName(direction)});
+    message += L"\n\n" + (v6 ? RangeName6(*v6) : RangeName(ex.range)) + L"\n";
+    message += ui::Format(L"%1% address(es), %2%", {count, DirectionName(direction)});
     message += L"\n\n";
     message += ui::Text(IsViewerMode() ? L"Try this exception? To keep it, open the allow and exclusion list in List Manager and select Save list." : L"Save this exception to the allow and exclusion list?");
     if (MessageBoxW(owner, message.c_str(), ui::Text(L"Confirm exception"), MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDYES) return false;
@@ -91,7 +103,8 @@ struct Result {
     Query query;
     std::vector<unsigned> rows;
     std::array<std::vector<unsigned>, 2> contributors;
-    bool identity = false, byIP = false;
+    bool identity = false, byIP = false, byIPv6=false;
+    IP6 ip6{};
     size_t unavailable = 0;
     unsigned ip = 0;
 };
@@ -172,7 +185,8 @@ struct Browser {
                     result.unavailable = unavailable;
                 }
                 result.query = q;
-                result.byIP = ParseIP(q.text, result.ip);
+                result.byIPv6=p2p::parse6(q.text,result.ip6);
+                result.byIP = result.byIPv6 || ParseIP(q.text, result.ip);
                 result.identity = q.text.empty() && !q.dir && !q.state && sourceKey.empty();
                 if (q.index && !result.identity) {
                     const Index &index = *q.index;
@@ -195,16 +209,26 @@ struct Browser {
                             labels[i] = ContainsText(index.labels[i], q.text);
                         }
                     }
-                    auto accept = [&](unsigned id) {
-                        const auto &e = index.entries[id];
-                        if (sources[e.source] && (named[e.source] || (!labels.empty() && labels[e.label]))) result.rows.push_back(id);
+                    const auto offset=static_cast<unsigned>(index.entries.size());
+                    auto accept=[&](unsigned id) {
+                        auto test=[&](const auto &e) {
+                            if (sources[e.source] && (named[e.source] || (!labels.empty() && labels[e.label])))
+                                result.rows.push_back(id);
+                        };
+                        if (id<offset) test(index.entries[id]);
+                        else test(index.entries6[id-offset]);
                     };
-                    if (result.byIP) {
+                    if (result.byIPv6) {
+                        for (auto id : index.Containing6(result.ip6)) accept(offset+id);
+                        for (unsigned d=0;d<2;++d)
+                            for (auto id : index.Contributors6(result.ip6,1u<<d))
+                                result.contributors[d].push_back(offset+id);
+                    } else if (result.byIP) {
                         for (unsigned id : index.Containing(result.ip)) accept(id);
                         result.contributors[0] = index.Contributors(result.ip, Inbound);
                         result.contributors[1] = index.Contributors(result.ip, Outbound);
-                    } else for (unsigned id = 0; id < index.entries.size(); ++id) {
-                        if (!(id % 512) && (version != last || closing)) break;
+                    } else for (unsigned id=0;id<index.totalEntries();++id) {
+                        if (!(id % 512) && (version!=last || closing)) break;
                         accept(id);
                     }
                 }
@@ -227,7 +251,7 @@ struct Browser {
             if (!error.empty()) { SetDlgItemTextW(hwnd, IDC_RULE_COUNT, ui::Text(L"Search failed; narrow the search and retry.")); return; }
             if (ready.query.version != version || !ready.query.index) return;
             shown = std::move(ready);
-            count = shown.identity ? shown.query.index->entries.size() : shown.rows.size();
+            count = shown.identity ? shown.query.index->totalEntries() : shown.rows.size();
         }
         ListView_SetItemState(list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
         ListView_SetItemCountEx(list, static_cast<int>(count), 0);
@@ -237,8 +261,16 @@ struct Browser {
             ui::Format(L"%1% entries", {std::to_wstring(count)});
         SetDlgItemTextW(hwnd, IDC_RULE_COUNT, text.c_str());
     }
-    const Entry &At(size_t row) const {
-        return shown.query.index->entries[shown.identity ? row : shown.rows[row]];
+    struct DisplayRow { unsigned source,label; Span range; bool ipv6; Span6 range6; };
+    DisplayRow At(size_t row) const {
+        const auto id=shown.identity ? row : shown.rows[row];
+        const auto &index=*shown.query.index;
+        if (id<index.entries.size()) {
+            const auto &e=index.entries[id];
+            return {e.source,e.label,e.range,false,{}};
+        }
+        const auto &e=index.entries6.at(id-index.entries.size());
+        return {e.source,e.label,{},true,e.range};
     }
     wstring Cell(size_t row, int col) const {
         if (event) {
@@ -257,11 +289,12 @@ struct Browser {
         switch (col) {
         case 0: return SourceTitle(s);
         case 1: return IsException(s) ? ui::Text(index.labels[e.label].c_str()) : index.labels[e.label];
-        case 2: return RangeName(e.range);
+        case 2: return e.ipv6 ? RangeName6(e.range6) : RangeName(e.range);
         case 3:
             if (s.enabled && s.internetOnly) {
                 InternetCoverage scope;
-                scope.Include(shown.byIP ? Span{shown.ip, shown.ip} : e.range);
+                if (e.ipv6) scope.Include6(shown.byIPv6 ? Span6{shown.ip6,shown.ip6} : e.range6);
+                else scope.Include(shown.byIP ? Span{shown.ip, shown.ip} : e.range);
                 if (!scope.internet) return ui::Text(L"Outside scope");
                 if (scope.excluded) return wstring(State(s)) + L" / " + ui::Text(L"Internet only");
             }
@@ -281,7 +314,8 @@ struct Browser {
         if (row < 0) return;
         Hit hit;
         unsigned ip = 0, dir;
-        bool single;
+        bool single, ipv6=false;
+        Span6 span6{};
         if (event) {
             hit = event->hits.at(row);
             ip = event->ip;
@@ -292,8 +326,8 @@ struct Browser {
             const auto &entry = At(row);
             const auto &source = shown.query.index->sources[entry.source];
             if (IsException(source)) {
-                Exception ex{source.key, entry.range, source.direction};
-                if (MessageBoxW(hwnd, ui::Format(L"Remove the exception for %1% (%2%)?", {RangeName(ex.range), DirectionName(ex.direction)}).c_str(), ui::Text(L"Remove exception"), MB_YESNO | MB_DEFBUTTON2) == IDYES) {
+                Exception ex{source.key,entry.range,source.direction,entry.ipv6,entry.range6};
+                if (MessageBoxW(hwnd, ui::Format(L"Remove the exception for %1% (%2%)?", {ex.ipv6 ? RangeName6(ex.range6) : RangeName(ex.range), DirectionName(ex.direction)}).c_str(), ui::Text(L"Remove exception"), MB_YESNO | MB_DEFBUTTON2) == IDYES) {
                     SaveRuleException(hwnd, ex, true);
                     Search();
                 }
@@ -302,19 +336,23 @@ struct Browser {
             if (!IsBlock(source.kind) || !source.enabled) { SetDlgItemTextW(hwnd, IDC_RULE_COUNT, ui::Text(L"Select an enabled block entry or a saved exception.")); return; }
             hit = {source.key, source.name, shown.query.index->labels[entry.label], entry.range, source.direction};
             dir = shown.query.dir ? shown.query.dir : source.direction;
-            single = shown.byIP || hit.range.first == hit.range.last;
+            ipv6=entry.ipv6;
+            span6=entry.range6;
+            single=shown.byIP || (ipv6 ? span6.first==span6.last : hit.range.first==hit.range.last);
             ip = shown.byIP ? shown.ip : hit.range.first;
         }
         HMENU menu = CreatePopupMenu();
-        AddActions(menu, FirstSource, single, hit.range.first != hit.range.last);
+        AddActions(menu,FirstSource,single,ipv6 ? span6.first!=span6.last : hit.range.first!=hit.range.last);
         if (single) AppendMenuW(menu, MF_STRING, GlobalIP, ui::Text(L"Allow only this IP across all lists..."));
         if (!single) AppendMenuW(menu, MF_GRAYED, 0, ui::Text(L"Search an IP to permit just that address"));
         POINT point;
         GetCursorPos(&point);
         UINT cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, point.x, point.y, 0, hwnd, nullptr);
         DestroyMenu(menu);
-        if (cmd && Permit(hwnd, hit, ip, dir, cmd == FirstSource+1 || cmd == FirstSource+2,
-                          cmd == GlobalIP || cmd == FirstSource+2) && !event) Search();
+        const bool whole=cmd==FirstSource+1 || cmd==FirstSource+2;
+        if (ipv6 && !whole && shown.byIPv6) span6={shown.ip6,shown.ip6};
+        if (cmd && Permit(hwnd,hit,ip,dir,whole,cmd==GlobalIP || cmd==FirstSource+2,
+                          ipv6 ? &span6 : nullptr) && !event) Search();
     }
     ~Browser() {
         { std::lock_guard<std::mutex> guard(lock); closing = true; }
@@ -332,7 +370,7 @@ INT_PTR CALLBACK Dialog(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             b->hwnd = hwnd;
             b->list = GetDlgItem(hwnd, IDC_LIST);
             ListView_SetExtendedListViewStyle(b->list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
-            const wchar_t *titles[] = {L"List", L"Entry / description", L"IPv4 range", L"State", L"Direction"};
+            const wchar_t *titles[] = {L"List", L"Entry / description", L"IP range", L"State", L"Direction"};
             const int widths[] = {168, 140, 210, 122, 88};
             for (int i = 0; i < 5; ++i) {
                 LVCOLUMNW col = {};

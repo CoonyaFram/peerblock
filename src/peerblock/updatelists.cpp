@@ -104,7 +104,7 @@ private:
 		}
 	};
 
-	set<unsigned int> allowed;
+	struct UpdateTargets { std::set<unsigned> v4; bool v6=false; } allowed;
 
 	vector<HandleData*> hdata;
 	double progressmod, maxprogress;
@@ -140,9 +140,18 @@ private:
 	/// </summary>
 	//
 	static void preconnect_func(void *clientp, sockaddr *addr, int addrlen) {
-        if (addrlen < sizeof(sockaddr_in) || addr->sa_family != AF_INET || !g_filter) return;
+        if (!g_filter || addrlen<static_cast<int>(sizeof(sockaddr_in))) return;
+        auto &state=*static_cast<UpdateTargets*>(clientp);
+        if (addr->sa_family==AF_INET6 && addrlen>=static_cast<int>(sizeof(sockaddr_in6))) {
+            rules::IP6 address;
+            memcpy(address.data(),&reinterpret_cast<sockaddr_in6*>(addr)->sin6_addr,16);
+            g_filter->addUpdateAddress6(address);
+            state.v6=true;
+            return;
+        }
+        if (addr->sa_family!=AF_INET) return;
         const auto ip = ntohl(reinterpret_cast<sockaddr_in*>(addr)->sin_addr.s_addr);
-        auto &targets = *static_cast<std::set<unsigned>*>(clientp);
+        auto &targets = state.v4;
         auto added = targets.insert(ip);
         if (!added.second) return;
         try { g_filter->addUpdateAddress(ip); }
@@ -322,6 +331,11 @@ public:
                 tstring prompt;
                 if (stats.unreadable)
                     prompt = ui::Text(L"The previous list could not be read. Replace it with the verified download?");
+                else if (stats.familyLoss)
+                    prompt = ui::Text(L"IPv4 or IPv6 coverage dropped sharply or disappeared. Replace the previous list?");
+                else if (stats.growth6)
+                    prompt = ui::Format(L"Allowed IPv6 addresses increased from %1% to %2%. Apply this list?",
+                        {stats.previous.addresses6.text(), stats.next.addresses6.text()});
                 else if (stats.lostInternet)
                     prompt = ui::Text(L"This update would leave no Internet IPs in scope. Replace the previous list?");
                 else if (stats.scopedShrink)
@@ -386,9 +400,10 @@ public:
     }
 
     void ClearUpdateAddresses() {
-        if (!allowed.empty()) {
+        if (!allowed.v4.empty() || allowed.v6) {
             if (g_filter) g_filter->setUpdateAddresses(p2p::list());
-            allowed.clear();
+            allowed.v4.clear();
+            allowed.v6=false;
         }
     }
 

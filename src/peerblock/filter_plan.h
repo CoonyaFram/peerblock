@@ -37,8 +37,8 @@ inline Plan MakePlan(const Index *index) {
 
 // Both sequences are in direction/start/end order. The callbacks are the only
 // operations touching Windows, so the diff can also be exercised off Windows.
-template<class Erase, class Insert, class Retain>
-void ComparePlans(const Plan &before, const Plan &after, Erase erase, Insert insert, Retain retain) {
+template<class Erase, class Insert, class Retain, class T=Plan>
+void ComparePlans(const T &before, const T &after, Erase erase, Insert insert, Retain retain) {
     size_t i = 0, j = 0;
     while (i != before.size() || j != after.size()) {
         if (j == after.size() || (i != before.size() && before[i] < after[j])) erase(i++);

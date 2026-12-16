@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include "ipv6_scope.h"
 #include <cstdint>
 #include <vector>
 
@@ -50,6 +51,14 @@ inline std::uint64_t InternetAddressCount(Span range) {
 // Describe the original rows before explicit exceptions or competing rules.
 struct InternetCoverage {
     bool internet = false, excluded = false;
+    void Include6(Span6 span) {
+        if (internet && excluded) return;
+        const auto &holes=ScopeHoles6(true);
+        const auto h=EndingAt6(holes,span.first);
+        const bool overlaps=h!=holes.end() && h->first<=span.last;
+        excluded |= overlaps;
+        internet |= !overlaps || span.first<h->first || span.last>h->last;
+    }
     void Include(Span range) {
         if (internet && excluded) return;
         const auto included = InternetAddressCount(range);

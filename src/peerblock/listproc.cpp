@@ -54,6 +54,9 @@ private:
 public:
 	tstring name, start, end;
 	unsigned int lstart, lend;
+    bool ipv6=false;
+    ListRow(const p2p::range6 &r) : name(r.name), start(p2p::format6w(r.range.first)),
+        end(p2p::format6w(r.range.last)), lstart(0), lend(0), ipv6(true) {}
 
 	ListRow()
 		: lstart(0)
@@ -547,10 +550,6 @@ static BOOL List_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
         editable = CanEdit(p);
         if (!editable) SetWindowTextW(hwnd, ui::Text(L"Read only - use Export to save a copy in PeerBlock format"));
     }
-    if (!editable) {
-        for (int id : {IDC_ADD, IDC_REMOVE, IDOK}) DestroyWindow(GetDlgItem(hwnd, id));
-        SetDlgItemText(hwnd, IDCANCEL, LoadString(IDS_CLOSE).c_str());
-    }
 	if(!p.empty() && path::exists(p))
 	{
 		p2p::list l;
@@ -558,10 +557,19 @@ static BOOL List_OnInitDialog(HWND hwnd, HWND hwndFocus, LPARAM lParam)
 
 		g_rows.reserve(l.size());
 		g_rows.assign(l.begin(), l.end());
+        if (!l.ipv6().empty()) {
+            editable=false;
+            for (const auto &r : l.ipv6()) g_rows.emplace_back(r);
+            SetWindowTextW(hwnd,ui::Text(L"IPv6 and mixed lists are read only. Export as text to keep IPv6."));
+        }
 		ListView_SetItemCount(list, g_rows.size());
 	}
 
-	g_oldlvproc=(WNDPROC)SetWindowLongPtr(list, GWLP_WNDPROC, (LONG_PTR)ListView_SubProc);
+	if (!editable) {
+        for (int id : {IDC_ADD, IDC_REMOVE, IDOK}) DestroyWindow(GetDlgItem(hwnd,id));
+        SetDlgItemText(hwnd,IDCANCEL,LoadString(IDS_CLOSE).c_str());
+    }
+    g_oldlvproc=(WNDPROC)SetWindowLongPtr(list, GWLP_WNDPROC, (LONG_PTR)ListView_SubProc);
 
 	if( g_config.ListEditorWindowPos.left!=0 || g_config.ListEditorWindowPos.top!=0 ||
 		g_config.ListEditorWindowPos.right!=0 || g_config.ListEditorWindowPos.bottom!=0	)
@@ -641,12 +649,18 @@ static INT_PTR List_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 
 				unsigned ip = 0;
                 const bool byIp = rules::ParseIP(fi.lvfi.psz, ip);
+                p2p::ip6 v6;
+                const bool byV6=p2p::parse6(s,v6);
 
 				int end=(int)g_rows.size();
 
 				for(int i=fi.iStart; i<end; i++)
 				{
-					if(byIp && !g_rows[i].start.empty() && !g_rows[i].end.empty() && g_rows[i].lstart<=ip && ip<=g_rows[i].lend)
+					p2p::ip6 low,high;
+                    if ((byV6 && g_rows[i].ipv6 && p2p::parse6(g_rows[i].start,low) &&
+                         p2p::parse6(g_rows[i].end,high) && low<=v6 && v6<=high) ||
+                        (byIp && !g_rows[i].ipv6 && !g_rows[i].start.empty() && !g_rows[i].end.empty() &&
+                         g_rows[i].lstart<=ip && ip<=g_rows[i].lend))
 					{
 						SetWindowLongPtr(hwnd, DWLP_MSGRESULT, i);
 						return i;
@@ -772,6 +786,10 @@ static INT_PTR List_OnNotify(HWND hwnd, int idCtrl, NMHDR *nmh)
 					for(int index=ListView_GetNextItem(nmh->hwndFrom, -1, LVNI_SELECTED); index!=-1; index=ListView_GetNextItem(nmh->hwndFrom, index, LVNI_SELECTED))
 					{
                         const auto &row = g_rows.at(index);
+                        if (row.ipv6) {
+                            MessageBoxW(hwnd, ui::Text(L"Use Browse filter lists to add IPv6 exceptions."), L"PeerBlock", MB_ICONINFORMATION);
+                            return 0;
+                        }
                         rules::Span range{};
                         if (!rules::ParseEditorRange(row.start, row.end, range)) {
                             MessageBoxW(hwnd, ui::Text(L"Complete both IPv4 addresses before creating an exception."), L"PeerBlock", MB_ICONWARNING);

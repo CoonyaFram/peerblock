@@ -34,6 +34,7 @@ void list::insert(const range &r) {
 
 void list::insert(const list &l) {
 	this->_ranges.insert(this->_ranges.end(), l._ranges.begin(), l._ranges.end());
+    _v6.insert(_v6.end(), l._v6.begin(), l._v6.end());
 }
 
 template<class T>
@@ -189,7 +190,7 @@ void list::load(istream_type &stream, file_type type) {
 	}
     if (parsed.size() > max_file_ranges || size() > max_file_ranges - parsed.size())
         throw p2p_error("Too many ranges in input file");
-    _ranges.splice(_ranges.end(), parsed._ranges);
+    append(parsed);
 }
 
 void list::load(const path_type &file, file_type type) {
@@ -225,6 +226,7 @@ void list::save(ostream_type &stream, file_type type) const {
 		break;
 	case file_p2b:
 //			TRACEI("[list] [save]    saving p2b file.");
+		if (!_v6.empty()) throw p2p_error("P2B supports IPv4 only. Export as text to preserve IPv6.");
 		this->_save_p2b(stream);
 		break;
 	default:
@@ -245,6 +247,7 @@ void list::save(ostream_type &stream, file_type type) const {
 
 
 void list::save(const path_type &file, file_type type) {
+    if (type == file_p2b && !_v6.empty()) throw p2p_error("P2B supports IPv4 only. Export as text to preserve IPv6.");
     _savepath = file;
 	ofstream fs(file.c_str(), ofstream::binary);
 	if(!fs.is_open()) {

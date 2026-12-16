@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <boost/scoped_array.hpp>
 #include <p2p/range.hpp>
+#include <p2p/ipv6.hpp>
 #include <p2p/compact_list.hpp>
 
 namespace p2p {
@@ -55,6 +56,7 @@ public:
 
 private:
 	list_type _ranges;
+    std::list<range6> _v6;
     path_type _loadpath;
     path_type _savepath;
 
@@ -65,7 +67,12 @@ private:
 	void _save_p2b(ostream_type &stream) const;
 
 public:
-	void append(list &parsed) { _ranges.splice(_ranges.end(), parsed._ranges); }
+	const std::list<range6> &ipv6() const { return _v6; }
+    size_type ipv4_size() const { return _ranges.size(); }
+    void append(list &parsed) {
+        _ranges.splice(_ranges.end(), parsed._ranges);
+        _v6.splice(_v6.end(), parsed._v6);
+    }
 	void insert(const range &r);
 	void insert(const list &l);
 	void erase(const range &r);
@@ -88,10 +95,11 @@ public:
 	}
 
 	size_type size() const {
-		return this->_ranges.size();
+		return this->_ranges.size()+_v6.size();
 	}
 	void clear() {
 		this->_ranges.clear();
+        _v6.clear();
 	}
 
 	void load(istream_type &stream, file_type type=file_auto);

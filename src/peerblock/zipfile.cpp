@@ -300,6 +300,22 @@ static Metrics Measure(const Path &file, bool allow, bool internetOnly) {
     Read(file, rows);
     Metrics result;
     result.entries = rows.size();
+    result.v4=rows.ipv4_size();
+    result.v6=rows.ipv6().size();
+    const auto &holes=rules::ScopeHoles6(internetOnly);
+    rules::Spans6 ipv6;
+    for (const auto &r : rows.ipv6()) {
+        bool included=false;
+        rules::Without6(r.range,holes,[&](rules::Span6 part){
+            included=true;
+            if (allow) ipv6.push_back(part);
+        });
+        if (included) ++result.scoped6;
+    }
+    if (allow) {
+        rules::Union6(ipv6);
+        for (const auto &s : ipv6) result.addresses6.include(s);
+    }
     if (allow) {
         // Count permits once, after removing out-of-scope addresses. A large
         // private prefix must not mask growth of the actual Internet permit.
@@ -310,7 +326,7 @@ static Metrics Measure(const Path &file, bool allow, bool internetOnly) {
     } else if (internetOnly) {
         for (const auto &r : rows)
             if (rules::InternetAddressCount({r.start.ipl, r.end.ipl})) ++result.scopedEntries;
-    } else result.scopedEntries = result.entries;
+    } else result.scopedEntries = result.v4;
     return result;
 }
 
@@ -339,9 +355,19 @@ Change Inspect(const Path &staged, const Path &current, bool httpGzip, bool allo
         change.lostInternet = internetOnly && (allow ? before.addresses && !after.addresses
                                                     : before.scopedEntries && !after.scopedEntries);
         change.scopedShrink = !allow && internetOnly && shrank(before.scopedEntries, after.scopedEntries);
-        change.review = change.lostInternet || change.scopedShrink || (!allow && shrank(before.entries, after.entries))
+        const auto loss=[&](size_t oldSize,size_t newSize) {
+            return (oldSize && !newSize) || (!allow && shrank(oldSize,newSize));
+        };
+        change.familyLoss=(before.v6 || after.v6) && (loss(before.v6,after.v6) || loss(before.scoped6,after.scoped6) ||
+            loss(before.v4,after.v4) || (!allow && loss(before.scopedEntries,after.scopedEntries)));
+        change.growth6=allow && after.addresses6.bytes>=rules::Count6(256).bytes &&
+            after.addresses6.bytes>=before.addresses6.times4().bytes;
+        change.review = change.familyLoss || change.growth6 || change.lostInternet || change.scopedShrink || (!allow && shrank(before.entries, after.entries))
             || (allow && after.addresses >= 256 && after.addresses >= 4 * before.addresses);
-    } else if (allow && change.next.addresses >= 65536) change.review = true;
+    } else if (allow) {
+        change.growth6=change.next.addresses6.bytes>=rules::Count6(65536).bytes;
+        change.review=change.growth6 || change.next.addresses>=65536;
+    }
     return change;
 }
 

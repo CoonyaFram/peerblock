@@ -21,6 +21,7 @@
 */
 
 #include "stdafx.h"
+#include <map>
 using namespace std;
 
 namespace {
@@ -70,8 +71,129 @@ bool span(const string &field, unsigned &first, unsigned &last) {
     return !*p;
 }
 
-bool parseRow(string &line, unsigned &first, unsigned &last, string &name, bool &emit, bool &legacy) {
-    // ipset save is parsed as data. Only IPv4 address sets and positive entries are meaningful here.
+bool span6(const string &input, p2p::span6 &out) {
+    const auto split=input.find_first_of("/-");
+    auto start=input.substr(0,split);
+    boost::trim(start);
+    if (!p2p::parse6(start,out.first)) return false;
+    if (split==string::npos) { out.last=out.first; return true; }
+    auto tail=input.substr(split+1);
+    boost::trim(tail);
+    if (input[split]=='-') return p2p::parse6(tail,out.last) && out.first<=out.last;
+    const char *bits=tail.c_str();
+    unsigned n;
+    if (!decimal(bits,128,n) || *bits) return false;
+    out=p2p::prefix6(out.first,n);
+    return true;
+}
+
+// The DROP files contain flat JSON objects, one per line. Accept only that
+// schema, including the final record count. Never scrape arbitrary JSON for IPs.
+struct DropFile {
+    size_t rows=0;
+    bool finished=false;
+    bool read(const string &line,string &cidr,string &label) {
+        if (finished || line.front()!='{') return false;
+        const char *p=line.c_str()+1;
+        auto quoted=[&](string &out) {
+            if (*p!='"') return false;
+            ++p;
+            while (*p && *p!='"') {
+                if (static_cast<unsigned char>(*p)<32) return false;
+                if (*p=='\\') {
+                    ++p;
+                    if (*p!='"' && *p!='\\' && *p!='/') return false;
+                }
+                out+=*p++;
+            }
+            if (!*p) return false;
+            ++p;
+            return true;
+        };
+        map<string,string> fields;
+        for (;;) {
+            string key,value;
+            spaces(p);
+            if (!quoted(key)) return false;
+            spaces(p);
+            if (*p!=':') return false;
+            ++p;
+            spaces(p);
+            if (key=="timestamp" || key=="size" || key=="records") {
+                if (*p<'0' || *p>'9' || (*p=='0' && p[1]>='0' && p[1]<='9')) return false;
+                while (*p>='0' && *p<='9') value+=*p++;
+            } else if (key=="rir" && !strncmp(p,"null",4)) p+=4;
+            else if (!quoted(value)) return false;
+            if (!fields.emplace(key,value).second || fields.size()>6) return false;
+            spaces(p);
+            if (*p=='}') { ++p; break; }
+            if (*p!=',') return false;
+            ++p;
+        }
+        if (*p) return false;
+        if (fields.count("type")) {
+            if (fields["type"]!="metadata" || fields.size()!=6 || !fields.count("timestamp") ||
+                !fields.count("size") || !fields.count("copyright") || !fields.count("terms") ||
+                fields["records"]!=to_string(rows)) return false;
+            finished=true;
+            return true;
+        }
+        if (fields.size()!=3 || !fields.count("rir") || !fields.count("sblid") || !fields.count("cidr")) return false;
+        cidr=fields["cidr"];
+        label=fields["sblid"];
+        if (cidr.find('/')==string::npos || label.compare(0,3,"SBL") || label.size()<4 ||
+            label.find_first_not_of("0123456789",3)!=string::npos) return false;
+        ++rows;
+        return true;
+    }
+};
+
+enum class Layout { Plain, Drop, DShield, IPsum };
+bool tabRow(const string &line,Layout layout,unsigned &first,unsigned &last,string &name) {
+    istringstream in(line);
+    string a,b,c,d;
+    if (!getline(in,a,'\t') || !getline(in,b,'\t')) return false;
+    auto number=[](const string &s,unsigned maxValue,unsigned &n) {
+        const char *p=s.c_str();
+        return decimal(p,maxValue,n) && !*p;
+    };
+    auto ip=[](const string &s,unsigned &n) {
+        const char *p=s.c_str();
+        return address(p,n) && !*p;
+    };
+    unsigned count;
+    if (!ip(a,first)) return false;
+    if (layout==Layout::IPsum) {
+        if (!in.eof() || !number(b,UINT_MAX,count) || !count) return false;
+        last=first;
+        name="IPsum "+b;
+        return true;
+    }
+    unsigned bits;
+    if (!ip(b,last) || !getline(in,c,'\t') || !getline(in,d,'\t') ||
+        !number(c,32,bits) || !number(d,UINT_MAX,count)) return false;
+    const unsigned mask=bits ? (~0u << (32-bits)) : 0;
+    if (first!=(first & mask) || (first | ~mask)!=last) return false;
+    getline(in,name,'\t');
+    return true;
+}
+
+struct Parsed {
+    unsigned first=0,last=0;
+    p2p::span6 v6{};
+    string name;
+    bool emit=true,legacy=false,ipv6=false;
+    bool parseSpan(const string &s) {
+        ipv6=s.find(':')!=string::npos;
+        return ipv6 ? span6(s,v6) : span(s,first,last);
+    }
+};
+
+bool parseRow(string &line, Parsed &row, map<string,bool> &sets) {
+    auto &first=row.first, &last=row.last;
+    auto &name=row.name;
+    auto &emit=row.emit, &legacy=row.legacy;
+    // ipset save is data, never executable instructions.
     if ((line.compare(0, 6, "create") == 0 && line.size() > 6 && (line[6] == ' ' || line[6] == '\t')) ||
         (line.compare(0, 3, "add") == 0 && line.size() > 3 && (line[3] == ' ' || line[3] == '\t'))) {
         istringstream fields(line);
@@ -79,18 +201,22 @@ bool parseRow(string &line, unsigned &first, unsigned &last, string &name, bool 
         if (!(fields >> cmd >> set >> value)) return false;
         if (cmd == "create") {
             emit = false;
+            bool ipv6=false;
             if (value != "hash:net" && value != "hash:ip") return false;
             while (fields >> option) {
                 if (option.front() == '#') break;
                 if (option == "comment" || option == "counters") continue;
                 if (!(fields >> arg)) return false;
-                if (option == "family") { if (arg != "inet") return false; }
+                if (option == "family") { if (arg!="inet" && arg!="inet6") return false; ipv6=arg=="inet6"; }
                 else if (option != "hashsize" && option != "maxelem" && option != "timeout" &&
                          option != "bucketsize" && option != "initval") return false;
             }
-            return true;
+            const auto added=sets.emplace(set,ipv6);
+            return added.second || added.first->second==ipv6;
         }
-        if (!span(value, first, last)) return false;
+        if (!row.parseSpan(value)) return false;
+        const auto known=sets.find(set);
+        if (known!=sets.end() && known->second!=row.ipv6) return false;
         name = set;
         while (fields >> option) {
             if (option.front() == '#') break;
@@ -102,6 +228,16 @@ bool parseRow(string &line, unsigned &first, unsigned &last, string &name, bool 
                 if (option != "timeout" && option != "packets" && option != "bytes") return false;
                 if (!(fields >> arg) || arg.find_first_not_of("0123456789") != string::npos) return false;
             }
+        }
+        return true;
+    }
+    // A native range may have many colons. Do not mistake it for a P2P label.
+    const auto end=line.find_first_of("#;");
+    if (line.find(':')<end && span6(line.substr(0,end),row.v6)) {
+        row.ipv6=true;
+        if (end!=string::npos) {
+            name=line.substr(end+1);
+            boost::trim(name);
         }
         return true;
     }
@@ -154,36 +290,51 @@ namespace p2p {
 void list::_load_p2p(istream &stream) {
     string line;
     size_t lineNumber = 0;
+    Layout layout=Layout::Plain;
+    DropFile drop;
+    map<string,bool> sets;
     while (getline(stream, line)) {
         ++lineNumber;
         if (lineNumber == 1 && line.compare(0, 3, "\xef\xbb\xbf") == 0) line.erase(0, 3);
         boost::trim(line);
-        if (line.empty() || line[0] == '#' || line[0] == ';' || line.compare(0, 2, "//") == 0) continue;
-        unsigned first, last;
-        string name;
-        bool emit = true, legacy = false;
-        if (line.size() > 65536 || line.find('\0') != string::npos ||
-            !parseRow(line, first, last, name, emit, legacy))
-            throw p2p_error("Unsupported or invalid IPv4 list entry at line " + to_string(lineNumber));
-        if (emit) {
-            if (size() >= max_file_ranges) throw p2p_error("Too many IPv4 list entries");
-            range r;
-            r.start = first;
-            r.end = last;
-            r.name.reserve(name.size());
-            if (legacy) { // PeerGuardian text uses ISO-8859-1.
-                for (unsigned char c : name) r.name.push_back(c);
-            } else {
-                try { utf8_wchar(name, r.name); }
-                catch (const utf8_error &) {
-                    r.name.clear();
-                    for (unsigned char c : name) r.name.push_back(c);
-                }
+        if (line.empty()) continue;
+        if (line.size()>65536 || line.find('\0')!=string::npos)
+            throw p2p_error("Invalid IP list entry at line "+to_string(lineNumber));
+        if (line[0]=='#' || line[0]==';' || line.compare(0,2,"//")==0) {
+            if (!size() && layout==Layout::Plain) {
+                if (line.find("DShield.org Recommended Block List")!=string::npos) layout=Layout::DShield;
+                else if (line.find("IPsum Threat Intelligence Feed")!=string::npos) layout=Layout::IPsum;
             }
-            insert(r);
+            continue;
         }
+        if (line.front()=='{' && line.back()=='}' && !size() && layout==Layout::Plain) layout=Layout::Drop;
+        Parsed row;
+        bool valid;
+        if (layout==Layout::Drop) {
+            string cidr;
+            valid=drop.read(line,cidr,row.name) && (drop.finished || row.parseSpan(cidr));
+            row.emit=!drop.finished;
+        } else if (layout!=Layout::Plain) valid=tabRow(line,layout,row.first,row.last,row.name);
+        else valid=parseRow(line,row,sets);
+        if (!valid) throw p2p_error("Unsupported or invalid IP list entry at line " + to_string(lineNumber));
+        if (!row.emit) continue;
+        if (size()>=max_file_ranges) throw p2p_error("Too many IP list entries");
+        wstring label;
+        if (!row.legacy) {
+            try { utf8_wchar(row.name,label); }
+            catch (const utf8_error &) { row.legacy=true; label.clear(); }
+        }
+        if (row.legacy) for (unsigned char ch : row.name) label.push_back(ch);
+        if (row.ipv6 && mapped6(row.v6.first) && mapped6(row.v6.last)) {
+            row.first=mappedAddress(row.v6.first);
+            row.last=mappedAddress(row.v6.last);
+            row.ipv6=false;
+        }
+        if (row.ipv6) _v6.push_back({row.v6,std::move(label)});
+        else insert(range(label,row.first,row.last));
     }
-    if (stream.bad()) throw p2p_error("Error reading IPv4 list");
+    if (layout==Layout::Drop && !drop.finished) throw p2p_error("Missing DROP metadata");
+    if (stream.bad()) throw p2p_error("Error reading IP list");
 }
 
 void list::_save_p2p(ostream &stream) const {
@@ -210,5 +361,12 @@ void list::_save_p2p(ostream &stream) const {
         if (comment) stream << " # " << wchar_utf8(label);
         stream.put('\n');
 	}
+    for (const auto &r : _v6) {
+        if (r.name.find_first_of(L"\r\n\0",0,3)!=wstring::npos) throw p2p_error("Invalid text list label");
+        stream << format6(r.range.first);
+        if (r.range.first!=r.range.last) stream << '-' << format6(r.range.last);
+        if (!r.name.empty()) stream << " # " << wchar_utf8(r.name);
+        stream << '\n';
+    }
 }
 }

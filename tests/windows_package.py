@@ -303,7 +303,7 @@ def language_test(exe, key, choose):
             command(manager, 1064)
             editor = wait_dialog(proc, "許可・除外リスト", "リストを保存")
             command(editor, 1026)
-            entry = wait_dialog(proc, "許可・除外する IP 範囲", "開始 IPv4")
+            entry = wait_dialog(proc, "許可・除外する IP 範囲", "開始 IP")
             assert "全リストで許可" in dialog_text(entry)
             command(entry, 2)
             wait_closed(entry)
@@ -686,6 +686,77 @@ def internet_scope(exe):
             assert udp_delivered(1, 3) and not udp_delivered(8, 15)
             close_filter(proc, main)
         assert cache.read_bytes() == original
+
+
+def native_ipv6(exe):
+    """Only use loopback. Exercise packaged list browsing, WFP and exception reload."""
+    def tcp4():
+        return connects("127.77.0.1", "127.77.0.3")
+
+    def loopback6(kind):
+        with socket.socket(socket.AF_INET6, kind) as server, socket.socket(socket.AF_INET6, kind) as client:
+            server.bind(("::1", 0))
+            server.settimeout(1.5)
+            client.settimeout(1.5)
+            if kind == socket.SOCK_STREAM:
+                server.listen(1)
+            try:
+                client.connect(server.getsockname())
+                client.send(b"PB")
+                if kind == socket.SOCK_DGRAM:
+                    return server.recv(2) == b"PB"
+                peer, _ = server.accept()
+                with peer:
+                    peer.settimeout(1.5)
+                    return peer.recv(2) == b"PB"
+            except (TimeoutError, PermissionError, ConnectionRefusedError, ConnectionResetError):
+                return False
+
+    tcp, udp = socket.SOCK_STREAM, socket.SOCK_DGRAM
+    assert tcp4() and loopback6(tcp) and loopback6(udp), "Baseline loopback failed"
+    with package_directory("ipv6") as root:
+        app = root / "peerblock.exe"
+        shutil.copy2(exe, app)
+        (root / "lists").mkdir()
+        (root / "dual.netset").write_text("127.77.0.3\n::1\n")
+        conf = root / "peerblock.conf"
+        settings = """<PeerBlock>
+            <Settings><LastVersionRun>65535</LastVersionRun><AllowLocal>no</AllowLocal><RecentBlockWarntime>0</RecentBlockWarntime></Settings>
+            <Updates><UpdateAtStartup>no</UpdateAtStartup><UpdateLists>no</UpdateLists><UpdatePeerBlock>no</UpdatePeerBlock></Updates>
+            <Lists><List><File>dual.netset</File><Description>Mixed</Description><Direction>2</Direction>
+            <InternetOnly>no</InternetOnly></List></Lists></PeerBlock>"""
+        conf.write_text(settings)
+        with running(app, "--view") as proc:
+            main = wait_dialog(proc, VIEWER, "1 lists, 2 entries")
+            command(main, 4912)
+            browser = wait_dialog(proc, BROWSER, "2 entries")
+            set_text(browser, 4913, "::1")
+            wait_dialog(proc, BROWSER, "1 entries")
+            command(browser, 2)
+            wait_closed(browser)
+            command(main, 2)
+            assert proc.wait(timeout=15) == 0
+        with running(app) as proc:
+            main = wait_filter(proc)
+            assert not tcp4() and not loopback6(tcp) and not loopback6(udp), "Mixed list not applied"
+            message(main, 0x0111, 40003)
+            assert tcp4() and loopback6(tcp) and loopback6(udp), "Pause left filters behind"
+            message(main, 0x0111, 40002)
+            assert not tcp4() and not loopback6(tcp), "Resume did not restore both families"
+            close_filter(proc, main)
+        assert tcp4() and loopback6(tcp)
+        conf.write_text(settings.replace("no</InternetOnly>", "yes</InternetOnly>"))
+        with running(app) as proc:
+            main = wait_filter(proc)
+            assert tcp4() and loopback6(tcp) and loopback6(udp), "Internet scope included loopback"
+            close_filter(proc, main)
+        conf.write_text(settings)
+        (root / "lists/exceptions.tsv").write_text("First IP\tLast IP\tDirection\tTarget\n"
+            "::1\t::1\toutbound\tall\n# End of PeerBlock exceptions\n")
+        with running(app) as proc:
+            main = wait_filter(proc)
+            assert not tcp4() and loopback6(tcp) and loopback6(udp), "IPv6 allow exception crossed families"
+            close_filter(proc, main)
 
 
 def live_traffic(exe):
@@ -1121,6 +1192,8 @@ if __name__ == "__main__":
             print("PASS GUI download, protection change, restart, guarded shrink and retained cache")
             scoped_update(exe)
             print("PASS automatic hold, scoped permit counts, manual approval and retained previous download")
+            native_ipv6(exe)
+            print("PASS mixed lists, IPv6 TCP/UDP, pause, exceptions and Internet scope")
             internet_scope(exe)
             print("PASS Internet-only imports, legacy feed edit, preserved LAN rules and cache across restart")
             live_traffic(exe)

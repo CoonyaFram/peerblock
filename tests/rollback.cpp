@@ -83,4 +83,16 @@ int main() {
     std::ofstream(src.c_str()) << "invalid download\n";
     try { Inspect(src, dst, false, false); return 1; }
     catch (const std::runtime_error &) {}
+    std::ofstream(dst.c_str()) << "2606:4700::1\n192.0.2.3\n";
+    std::ofstream(src.c_str()) << "192.0.2.3\n";
+    check(Inspect(src,dst,false,false).familyLoss);
+    std::ofstream(src.c_str()) << "192.0.2.3\n2606:4700::/64\n2606:4700::3\nfd00::/8\n";
+    change=Inspect(src,dst,false,true,true);
+    check(change.review && change.growth6 && change.next.addresses6.text()==L"18446744073709551616");
+    check(Inspect(src,{},false,true,true).review);
+    check(!Inspect(src,src,false,true,true).review);
+    std::ofstream(src.c_str()) << "192.0.2.3\nfe80::/10\n";
+    check(Inspect(src,dst,false,false,true).familyLoss);
+    std::ofstream(src.c_str()) << "192.0.2.3\n2606:::1\n";
+    try { Inspect(src,dst,false,false); return 1; } catch (const std::runtime_error &) {}
 }

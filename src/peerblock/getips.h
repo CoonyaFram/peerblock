@@ -23,10 +23,12 @@
 
 #include <set>
 #include <map>
+#include <p2p/ipv6.hpp>
 
 #define LOCALIP_ADAPTER		1
 #define LOCALIP_GATEWAY		2
 #define LOCALIP_DHCP		4
 #define LOCALIP_DNS			8
 
-void GetLocalIps(std::set<unsigned int> &ips, unsigned int types, std::map<unsigned, unsigned> *reasons = nullptr);
+void GetLocalIps(std::set<unsigned int> &ips, unsigned int types, std::map<unsigned, unsigned> *reasons = nullptr,
+                 std::map<p2p::ip6,unsigned> *v6=nullptr);

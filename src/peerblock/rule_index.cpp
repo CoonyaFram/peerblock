@@ -72,8 +72,14 @@ unsigned Index::Intern(const std::wstring &name) {
 }
 
 void Index::Add(unsigned source, Span range, const wstring &name) {
-    if (entries.size() >= 16000000) throw std::length_error("Too many list entries");
+    if (totalEntries() >= 16000000) throw std::length_error("Too many list entries");
     entries.push_back({range, source, Intern(name), 0});
+}
+
+void Index::Add6(unsigned source,Span6 range,const wstring &name) {
+    if (totalEntries()>=16000000) throw std::length_error("Too many list entries");
+    if (range.first>range.last) throw std::invalid_argument("Invalid IPv6 range");
+    entries6.push_back({range,source,Intern(name),{}});
 }
 
 void Index::Reuse(const Index &previous, const vector<int> &remap) {
@@ -83,18 +89,25 @@ void Index::Reuse(const Index &previous, const vector<int> &remap) {
     labels.values.reserve(labels.size() + previous.labels.size());
     size_t count = 0;
     for (const auto &e : previous.entries) if (remap.at(e.source) >= 0) ++count;
-    if (count > 16000000 - entries.size()) throw std::length_error("Too many list entries");
+    if (count > 16000000 - totalEntries()) throw std::length_error("Too many list entries");
     entries.reserve(entries.size() + count);
-    for (const auto &e : previous.entries) {
-        int source = remap.at(e.source);
-        if (source < 0) continue;
-        if (entries.size() >= 16000000) throw std::length_error("Too many list entries");
-        auto &id = ids[e.label];
-        if (id == ~0u) {
-            id = static_cast<unsigned>(labels.size());
-            labels.values.push_back(previous.labels.values[e.label]);
+    auto remapLabel=[&](unsigned label) {
+        auto &id=ids[label];
+        if (id==~0u) {
+            id=static_cast<unsigned>(labels.size());
+            labels.values.push_back(previous.labels.values[label]);
         }
-        entries.push_back({e.range, static_cast<unsigned>(source), id, 0});
+        return id;
+    };
+    for (const auto &e : previous.entries) {
+        const int source=remap.at(e.source);
+        if (source>=0) entries.push_back({e.range,static_cast<unsigned>(source),remapLabel(e.label),0});
+    }
+    for (const auto &e : previous.entries6) {
+        const int source=remap.at(e.source);
+        if (source<0) continue;
+        if (totalEntries()>=16000000) throw std::length_error("Too many list entries");
+        entries6.push_back({e.range,static_cast<unsigned>(source),remapLabel(e.label),{}});
     }
 }
 
@@ -131,6 +144,15 @@ void Index::SortForLookup() {
     entries.erase(std::unique(entries.begin(), entries.end(), [](const Entry &a, const Entry &b) {
         return a.range.first == b.range.first && a.range.last == b.range.last && a.source == b.source && a.label == b.label;
     }), entries.end());
+    std::sort(entries6.begin(),entries6.end(),[](const Entry6 &a,const Entry6 &b) {
+        if (Before6(a.range,b.range)) return true;
+        if (Before6(b.range,a.range)) return false;
+        return a.source!=b.source ? a.source<b.source : a.label<b.label;
+    });
+    entries6.erase(std::unique(entries6.begin(),entries6.end(),[](const Entry6 &a,const Entry6 &b) {
+        return a.source==b.source && a.label==b.label && a.range.first==b.range.first && a.range.last==b.range.last;
+    }),entries6.end());
+    if (!entries6.empty()) BuildTree6(0,entries6.size());
     names.clear();
     names.rehash(0);
     if (!entries.empty()) BuildTree(0, entries.size());
@@ -150,7 +172,7 @@ void Index::Build() {
         if (sources[s].kind == Kind::Block || sources[s].kind == Kind::TemporaryBlock) blockSources.emplace(sources[s].key, s);
     }
     for (const auto &ex : exceptions) {
-        if (ex.target.empty()) continue;
+        if (ex.ipv6 || ex.target.empty()) continue;
         const auto match = blockSources.equal_range(ex.target);
         for (auto it = match.first; it != match.second; ++it) {
             if (ex.direction != Both) directional[it->second] = true;
@@ -160,6 +182,7 @@ void Index::Build() {
     }
     for (auto &source : exclusions) for (auto &spans : source) Union(spans);
     SortForLookup();
+    Build6();
     vector<Change> changes;
     auto add = [&](std::uint64_t first, unsigned last, Kind kind, unsigned direction) {
         if (first > last) return;
@@ -233,6 +256,106 @@ void Index::Build() {
         if (!policy.empty() && policy.back().label == mask && policy.back().end + 1ull == at) policy.back().end = last;
         else policy.push_back({mask, static_cast<unsigned>(at), last});
     }
+}
+
+// Use inclusive endpoints for IPv6. In particular an upper endpoint of
+// ffff:...:ffff cannot be incremented to form a half-open interval.
+void Index::Build6() {
+    policy6.clear();
+    exclusions6.clear();
+    if (entries6.empty()) return;
+    exclusions6.resize(sources.size());
+    std::unordered_multimap<wstring,unsigned> blocks;
+    for (unsigned i=0;i<sources.size();++i) {
+        const auto &s=sources[i];
+        for (auto &v : exclusions6[i]) v=ScopeHoles6(s.internetOnly);
+        if (s.kind==Kind::Block || s.kind==Kind::TemporaryBlock) blocks.emplace(s.key,i);
+    }
+    for (const auto &ex : exceptions) {
+        if (!ex.ipv6 || ex.target.empty()) continue;
+        auto matches=blocks.equal_range(ex.target);
+        for (auto it=matches.first;it!=matches.second;++it)
+            for (unsigned d=0;d<2;++d)
+                if (ex.direction & (1u<<d)) exclusions6[it->second][d].push_back(ex.range6);
+    }
+    vector<Spans6> merged(sources.size());
+    for (const auto &e : entries6) {
+        auto &s=sources[e.source];
+        if (!s.enabled || s.kind==Kind::Exception) continue;
+        auto &rows=merged[e.source];
+        if (!rows.empty() && Joins6(rows.back().last,e.range.first))
+            rows.back().last=(std::max)(rows.back().last,e.range.last);
+        else rows.push_back(e.range);
+    }
+    for (unsigned d=0;d<2;++d) {
+        const unsigned dir=1u<<d;
+        Spans6 kinds[4];
+        for (unsigned id=0;id<merged.size();++id) {
+            auto &s=sources[id];
+            auto &holes=exclusions6[id][d];
+            Union6(holes);
+            if (!(s.direction & dir) || merged[id].empty()) continue;
+            auto &out=kinds[static_cast<unsigned>(s.kind)];
+            for (const auto &range : merged[id]) {
+                if (s.kind==Kind::Allow || s.kind==Kind::Block)
+                    s.coverage.Include6(range);
+                Without6(range,holes,[&](Span6 part) { out.push_back(part); });
+            }
+        }
+        for (auto &rows : kinds) Union6(rows);
+        auto effective=Subtract6(kinds[static_cast<unsigned>(Kind::Block)],kinds[static_cast<unsigned>(Kind::Allow)]);
+        const auto &temporary=kinds[static_cast<unsigned>(Kind::TemporaryBlock)];
+        if (!temporary.empty()) {
+            effective.insert(effective.end(),temporary.begin(),temporary.end());
+            Union6(effective);
+        }
+        for (auto range : Subtract6(effective,kinds[static_cast<unsigned>(Kind::OverrideAllow)]))
+            policy6.push_back({range,dir});
+    }
+}
+
+IP6 Index::BuildTree6(size_t begin,size_t end) {
+    const size_t mid=begin+(end-begin)/2;
+    auto last=entries6[mid].range.last;
+    if (begin<mid) last=(std::max)(last,BuildTree6(begin,mid));
+    if (mid+1<end) last=(std::max)(last,BuildTree6(mid+1,end));
+    return entries6[mid].maxEnd=last;
+}
+void Index::Find6(size_t begin,size_t end,const IP6 &ip,vector<unsigned> &found) const {
+    if (begin==end || entries6[begin].range.first>ip) return;
+    const size_t mid=begin+(end-begin)/2;
+    const auto &e=entries6[mid];
+    if (e.maxEnd<ip) return;
+    Find6(begin,mid,ip,found);
+    if (e.range.first<=ip && ip<=e.range.last) found.push_back(static_cast<unsigned>(mid));
+    Find6(mid+1,end,ip,found);
+}
+vector<unsigned> Index::Containing6(const IP6 &ip) const {
+    vector<unsigned> ids;
+    Find6(0,entries6.size(),ip,ids);
+    return ids;
+}
+vector<unsigned> Index::Contributors6(const IP6 &ip,unsigned direction) const {
+    auto effective=std::lower_bound(policy6.begin(),policy6.end(),ip,[&](const Segment6 &s,const IP6 &value){
+        return s.direction!=direction ? s.direction<direction : s.ip.last<value;
+    });
+    if (effective==policy6.end() || effective->direction!=direction || effective->ip.first>ip) return {};
+    vector<unsigned> result;
+    bool allowed=false;
+    for (auto id : Containing6(ip)) {
+        const auto source=entries6[id].source;
+        const auto &s=sources[source];
+        if (!s.enabled || !(s.direction & direction)) continue;
+        const auto &holes=exclusions6[source][direction==Inbound ? 0 : 1];
+        auto h=EndingAt6(holes,ip);
+        if (h!=holes.end() && h->first<=ip) continue;
+        if (s.kind==Kind::Allow) allowed=true;
+        if (s.kind==Kind::Block || s.kind==Kind::TemporaryBlock) result.push_back(id);
+    }
+    if (allowed) result.erase(std::remove_if(result.begin(),result.end(),[&](unsigned id){
+        return sources[entries6[id].source].kind==Kind::Block;
+    }),result.end());
+    return result;
 }
 
 unsigned Index::BuildTree(size_t begin, size_t end) {

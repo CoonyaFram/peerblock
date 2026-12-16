@@ -236,7 +236,7 @@ static void AddList_OnCommand(HWND hwnd, int id, HWND hwndCtl, UINT codeNotify) 
 			OPENFILENAME ofn={0};
 			ofn.lStructSize=sizeof(ofn);
 			ofn.hwndOwner=hwnd;
-			const auto fileTypes = ui::FileTypes(_T("IPv4 lists and archives\0*.p2p;*.p2b;*.txt;*.dat;*.ipset;*.netset;*.cidr;*.gz;*.zip;*.7z\0")_T("All Files (*.*)\0*.*\0"));
+			const auto fileTypes = ui::FileTypes(_T("IP lists and archives\0*.p2p;*.p2b;*.txt;*.dat;*.ipset;*.netset;*.cidr;*.ipv4;*.ipv6;*.json;*.jsonl;*.tsv;*.gz;*.zip;*.7z\0")_T("All Files (*.*)\0*.*\0"));
 			ofn.lpstrFilter = fileTypes.c_str();
 			ofn.lpstrFile=file;
 			ofn.nMaxFile=MAX_PATH;

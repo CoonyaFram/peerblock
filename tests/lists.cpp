@@ -8,9 +8,12 @@
 int main(int argc, char **argv)
 {
     if (argc == 2) {
-        p2p::list feed(argv[1], p2p::list::file_auto);
-        std::cout << feed.size() << " parsed entries\n";
-        return feed.size() ? 0 : 1;
+        try {
+            p2p::list feed(argv[1], p2p::list::file_auto);
+            std::cout << feed.size() << " parsed entries (" << feed.ipv4_size()
+                      << " IPv4, " << feed.ipv6().size() << " IPv6)\n";
+            return feed.size() ? 0 : 1;
+        } catch (const std::exception &e) { std::cerr << e.what() << "\n"; return 1; }
     }
     std::istringstream mixed("\xef\xbb\xbf# source\r\n\n192.0.2.9\n192.0.2.19/28 # subnet\n"
                              "192.0.2.33 - 192.0.2.41\n192.000.002.042 - 192.000.002.044 , 000 , DAT label\n"
@@ -27,13 +30,46 @@ int main(int argc, char **argv)
     CHECK(row->name == L"two addresses" && row->start.ipl == 0xc6336406 && row->end.ipl == 0xc6336407);
     ++row; ++row;
     CHECK(row->start.ipl == 0 && row->end.ipl == 0xffffffffu);
-    for (const char *bad : {"1.2.3.256", "1.2.3.4/33", "1.2.3", "::1", "example.invalid",
-                            "add sample 192.0.2.1 nomatch", "create sample hash:ip family inet6",
+    for (const char *bad : {"1.2.3.256", "1.2.3.4/33", "1.2.3", "1::2::3", "example.invalid",
+                            "add sample 192.0.2.1 nomatch", "create sample hash:ip family inet7",
                             "1.2.3.4 trailing", "<html>", "1.2.3.4, junk", "0.0.0.0/0x"}) {
         std::istringstream invalid(std::string("192.0.2.1\n") + bad);
         try { parsed.load(invalid); return 1; } catch (const std::runtime_error &) {}
         CHECK(parsed.size() == 8);
     }
+    std::istringstream dual("192.0.2.5\n2001:DB8::A/64 # sample\n::1\n"
+        "create v6 hash:net family inet6\nadd v6 2606:4700::1-2606:4700::ff\n");
+    p2p::list both(dual);
+    CHECK(both.size()==4 && both.ipv6().size()==3 && both.ipv4_size()==1);
+    CHECK(p2p::format6(both.ipv6().front().range.first)=="2001:db8::");
+    CHECK(p2p::format6(both.ipv6().front().range.last)=="2001:db8::ffff:ffff:ffff:ffff");
+    CHECK(p2p::compact_list(both).ip_count()==1);
+    std::stringstream exported;
+    both.save(exported,p2p::list::file_p2p);
+    p2p::list imported(exported);
+    CHECK(imported.size()==4 && imported.ipv6().front().name==L"sample");
+    try { both.save(exported,p2p::list::file_p2b); return 1; } catch(const std::runtime_error &) {}
+    for (auto bad: {"bad::zz", "fe80::1%3", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7:8::",
+                    "2001:db8::/129","::1-127.0.0.1","::2-::1","create v hash:ip family inet6\nadd v 1.2.3.4",
+                    "::ffff:999.0.2.2","abcd:",":::","::1x","::/","192.0.2.0/24 garbage",
+                    "0.0.0.0 example.org","{\"cidr\":\"::/0\"}","{\"cidr\":\"::/0\",\"rir\":\"a\",\"sblid\":\"SBL1\"}"}) {
+        std::istringstream input(std::string("2001:db8::3\n")+bad);
+        try { both.load(input); return 1; } catch(const std::runtime_error &) {}
+        CHECK(both.size()==4);
+    }
+    std::istringstream alias("::ffff:192.0.2.3\n::ffff:c000:201/120\n::/0\n");
+    p2p::list mapped(alias);
+    CHECK(mapped.ipv4_size()==2 && mapped.ipv6().size()==1);
+    CHECK(mapped.begin()->start.ipl==0xc0000203 && (++mapped.begin())->end.ipl==0xc00002ff);
+    std::istringstream brace("{tag}:192.0.2.1-192.0.2.2\n");
+    CHECK(p2p::list(brace).begin()->name==L"{tag}");
+    std::istringstream drop("{\"cidr\":\"2001:db8::/32\",\"sblid\":\"SBL55\",\"rir\":\"arin\"}\n"
+        "{\"type\":\"metadata\",\"timestamp\":1,\"size\":10,\"records\":1,\"copyright\":\"x\",\"terms\":\"u\"}\n");
+    CHECK(p2p::list(drop).ipv6().front().name==L"SBL55");
+    std::istringstream shield("# DShield.org Recommended Block List\n192.0.2.0\t192.0.2.255\t24\t10\texample\tUS\tabuse@example.org\n");
+    CHECK(p2p::list(shield).begin()->end.ipl==0xc00002ff);
+    std::istringstream scores("# IPsum Threat Intelligence Feed\n192.0.2.7\t5\n");
+    CHECK(p2p::list(scores).begin()->name==L"IPsum 5");
     std::istringstream text("A:192.0.2.1-192.0.2.4\nA:192.0.2.3-192.0.2.5\nB:192.0.2.9-192.0.2.9\n");
     p2p::list list(text);
     CHECK(list.size() == 3);

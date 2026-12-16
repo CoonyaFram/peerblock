@@ -8,17 +8,25 @@
 #include <vector>
 #include "../pbfilter/policy.h"
 #include "internet_scope.h"
+#include "ipv6_scope.h"
 
 namespace rules {
 enum Direction : unsigned { Inbound = 1, Outbound = 2, Both = 3 };
+std::wstring FormatIP(unsigned ip);
 enum class Kind { Block, Allow, TemporaryBlock, OverrideAllow, Exception };
 struct Exception {
     std::wstring target; // Empty for an exception across all lists.
     Span range;
     unsigned direction;
+    bool ipv6=false;
+    Span6 range6{};
+    std::wstring firstText() const { return ipv6 ? p2p::format6w(range6.first) : FormatIP(range.first); }
+    std::wstring lastText() const { return ipv6 ? p2p::format6w(range6.last) : FormatIP(range.last); }
 };
 inline bool operator==(const Exception &a, const Exception &b) {
-    return a.target == b.target && a.range.first == b.range.first && a.range.last == b.range.last && a.direction == b.direction;
+    return a.target==b.target && a.direction==b.direction && a.ipv6==b.ipv6 &&
+        (a.ipv6 ? a.range6.first==b.range6.first && a.range6.last==b.range6.last :
+                  a.range.first==b.range.first && a.range.last==b.range.last);
 }
 struct Source {
     std::wstring key, name;
@@ -36,6 +44,22 @@ struct Entry {
     Span range;
     unsigned source, label, maxEnd;
 };
+struct Entry6 {
+    Span6 range;
+    unsigned source, label;
+    IP6 maxEnd;
+};
+struct Segment6 {
+    Span6 ip;
+    unsigned direction;
+    bool operator<(const Segment6 &b) const {
+        return direction!=b.direction ? direction<b.direction : Before6(ip,b.ip);
+    }
+    bool operator==(const Segment6 &b) const {
+        return direction==b.direction && ip.first==b.ip.first && ip.last==b.ip.last;
+    }
+};
+using Plan6=std::vector<Segment6>;
 struct Hit {
     std::wstring key, source, label;
     Span range;
@@ -47,7 +71,6 @@ struct Trace {
 };
 std::wstring EncodeHits(const Trace &trace);
 Trace DecodeHits(const std::wstring &data, unsigned sourceIp, unsigned destIp);
-std::wstring FormatIP(unsigned ip);
 bool ParseIP(const std::wstring &text, unsigned &ip);
 inline bool ParseEditorRange(const std::wstring &start, const std::wstring &end, Span &result) {
     Span range{};
@@ -70,8 +93,15 @@ class Index {
 public:
     std::vector<Source> sources;
     std::vector<Entry> entries;
+    std::vector<Entry6> entries6;
+    Plan6 policy6;
+    size_t totalEntries() const { return entries.size()+entries6.size(); }
+    void Add6(unsigned source,Span6 range,const std::wstring &name);
+    std::vector<unsigned> Containing6(const IP6 &ip) const;
+    std::vector<unsigned> Contributors6(const IP6 &ip,unsigned direction) const;
     Labels labels;
     std::map<unsigned, unsigned> localAddresses;
+    std::map<IP6,unsigned> localAddresses6;
     std::vector<Exception> exceptions;
     std::vector<PBIPRANGE> policy; // Sorted, disjoint effective ranges. label is a direction mask.
     std::uint64_t addressCount = 0;
@@ -94,6 +124,10 @@ private:
     std::unordered_map<const std::wstring*, unsigned, Hash, Equal> names;
     unsigned Intern(const std::wstring &name);
     std::vector<std::array<std::vector<Span>, 2>> exclusions;
+    std::vector<std::array<Spans6,2>> exclusions6;
+    void Build6();
+    IP6 BuildTree6(size_t begin,size_t end);
+    void Find6(size_t begin,size_t end,const IP6 &ip,std::vector<unsigned> &found) const;
     unsigned BuildTree(size_t begin, size_t end);
     void Find(size_t begin, size_t end, unsigned ip, std::vector<unsigned> &found) const;
 };

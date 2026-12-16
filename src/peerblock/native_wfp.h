@@ -31,6 +31,7 @@ public:
     std::shared_ptr<const rules::Index> currentPolicy() const;
     void setports(std::set<USHORT> local, std::set<USHORT> remote);
     void addUpdateAddress(unsigned ip);
+    void addUpdateAddress6(const rules::IP6 &ip);
     void setUpdateAddresses(const p2p::list &ranges);
     void setactionfunc(const action_function &callback = {});
     std::uint64_t blockcount() const;

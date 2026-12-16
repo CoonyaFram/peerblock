@@ -32,22 +32,25 @@ INT_PTR CALLBACK EntryProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             }
             InitListDirection(hwnd, entry->row.direction);
             if (entry->existing) {
-                SetDlgItemTextW(hwnd, IDC_EXCEPTION_FIRST, rules::FormatIP(entry->row.range.first).c_str());
-                if (entry->row.range.first != entry->row.range.last)
-                    SetDlgItemTextW(hwnd, IDC_EXCEPTION_LAST, rules::FormatIP(entry->row.range.last).c_str());
+                SetDlgItemTextW(hwnd, IDC_EXCEPTION_FIRST, entry->row.firstText().c_str());
+                if (entry->row.firstText()!=entry->row.lastText())
+                    SetDlgItemTextW(hwnd, IDC_EXCEPTION_LAST, entry->row.lastText().c_str());
             }
             return TRUE;
         }
         if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(w) == IDCANCEL)) { EndDialog(hwnd, IDCANCEL); return TRUE; }
         if (!entry || msg != WM_COMMAND || LOWORD(w) != IDOK) return FALSE;
-        wchar_t start[16]{}, end[16]{};
-        GetDlgItemTextW(hwnd, IDC_EXCEPTION_FIRST, start, 16);
-        GetDlgItemTextW(hwnd, IDC_EXCEPTION_LAST, end, 16);
+        wchar_t start[46]{}, end[46]{};
+        GetDlgItemTextW(hwnd, IDC_EXCEPTION_FIRST, start, 46);
+        GetDlgItemTextW(hwnd, IDC_EXCEPTION_LAST, end, 46);
         rules::Span range{};
-        if (GetWindowTextLengthW(GetDlgItem(hwnd, IDC_EXCEPTION_FIRST)) > 15 ||
-            GetWindowTextLengthW(GetDlgItem(hwnd, IDC_EXCEPTION_LAST)) > 15 ||
-            !rules::ParseIP(start, range.first) || !rules::ParseIP(*end ? end : start, range.last) || range.first > range.last) {
-            MessageBoxW(hwnd, ui::Text(L"Enter a valid IPv4 address or a range with the ending address at or after the start."),
+        rules::Span6 v6{};
+        const bool ipv6=p2p::parse6(start,v6.first);
+        if (GetWindowTextLengthW(GetDlgItem(hwnd, IDC_EXCEPTION_FIRST)) > 45 ||
+            GetWindowTextLengthW(GetDlgItem(hwnd, IDC_EXCEPTION_LAST)) > 45 ||
+            (ipv6 ? (!p2p::parse6(*end ? end : start,v6.last) || v6.first>v6.last) :
+                    !rules::ParseEditorRange(start,*end ? end : start,range))) {
+            MessageBoxW(hwnd, ui::Text(L"Enter an IPv4 or IPv6 address, or two ordered addresses of the same family."),
                         ui::Text(L"Invalid list entry"), MB_OK | MB_ICONWARNING);
             return TRUE;
         }
@@ -58,9 +61,11 @@ INT_PTR CALLBACK EntryProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (!item || item == CB_ERR) return TRUE;
         const auto &key = *reinterpret_cast<const wstring*>(item);
         const unsigned direction = ReadListDirection(hwnd);
-        Exception proposed{key, range, direction};
-        if (range.first != range.last && (!entry->existing || !(entry->row == proposed))) {
-            const auto count = std::to_wstring(static_cast<std::uint64_t>(range.last) - range.first + 1);
+        Exception proposed{key, range, direction,ipv6,v6};
+        if (proposed.firstText()!=proposed.lastText() && (!entry->existing || !(entry->row == proposed))) {
+            rules::Count6 number;
+            if (ipv6) number.include(v6);
+            const auto count = ipv6 ? number.text() : std::to_wstring(static_cast<std::uint64_t>(range.last) - range.first + 1);
             const auto message = ui::Format(L"This change applies to %1% addresses. Save this entry for %2% (%3%)?",
                                              {count, entry->targets.at(key), Direction(direction)});
             if (MessageBoxW(hwnd, message.c_str(), ui::Text(L"Confirm exception"), MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
@@ -85,8 +90,8 @@ struct Editor {
         const auto &ex = rows.at(row);
         switch (column) {
         case 0: return targets.at(ex.target);
-        case 1: return rules::FormatIP(ex.range.first);
-        case 2: return rules::FormatIP(ex.range.last);
+        case 1: return ex.firstText();
+        case 2: return ex.lastText();
         default: return Direction(ex.direction);
         }
     }
@@ -125,7 +130,7 @@ INT_PTR CALLBACK EditorProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                 L"Save list writes only this list for future sessions, including filtering mode." :
                 L"Changes are kept in lists\\exceptions.tsv when you select Save list."));
             ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
-            const wchar_t *titles[] = {L"Rule applies to", L"From IPv4", L"To IPv4", L"Direction"};
+            const wchar_t *titles[] = {L"Rule applies to", L"From IP", L"To IP", L"Direction"};
             const int widths[] = {211, 119, 119, 80};
             for (int i = 0; i < 4; ++i) {
                 LVCOLUMNW col{};

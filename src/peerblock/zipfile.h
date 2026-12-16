@@ -22,6 +22,7 @@
 #pragma once
 #include <string>
 #include <p2p/list.hpp>
+#include "ipv6_scope.h"
 
 namespace feeds {
 #ifdef _WIN32
@@ -33,6 +34,8 @@ constexpr size_t MaxBytes = 128u * 1024 * 1024;
 void Read(const Path &file, p2p::list &destination);
 struct Metrics {
     size_t entries = 0;
+    size_t v4=0, v6=0, scoped6=0;
+    rules::Count6 addresses6;
     size_t scopedEntries = 0; // Block rows with at least one applicable address.
     unsigned long long addresses = 0; // Distinct applicable addresses in an allow list.
 };
@@ -42,6 +45,7 @@ struct Change {
     bool unreadable = false;
     bool lostInternet = false;
     bool scopedShrink = false;
+    bool familyLoss=false, growth6=false;
 };
 Change Inspect(const Path &staged, const Path &current, bool httpGzip, bool allow, bool internetOnly = false);
 void Publish(const Path &staged, const Path &destination, bool backup);

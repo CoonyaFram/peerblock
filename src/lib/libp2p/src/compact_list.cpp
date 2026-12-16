@@ -26,7 +26,7 @@ using namespace std;
 typedef p2p::compact_list::range_type range_type;
 
 namespace p2p {
-compact_list::compact_list(const list &l) : _ranges(new range_type[l.size()]),_rangecount(l.size()) {
+compact_list::compact_list(const list &l) : _ranges(new range_type[l.ipv4_size()]),_rangecount(l.ipv4_size()) {
 	size_t i=0;
 	for(list::const_iterator iter=l.begin(); iter!=l.end(); ++iter) {
 		range_type &r=_ranges[i++];

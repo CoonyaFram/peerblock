@@ -113,11 +113,11 @@ struct Input {
     bool remote, pending;
 };
 
-static std::map<unsigned, unsigned> LocalAddresses() {
+static std::map<unsigned, unsigned> LocalAddresses(std::map<rules::IP6,unsigned> &v6) {
     if (g_viewer || !g_config.AllowLocal) return {};
     std::set<unsigned> ips;
     std::map<unsigned, unsigned> roles;
-    GetLocalIps(ips, LOCALIP_ADAPTER | LOCALIP_GATEWAY | LOCALIP_DHCP | LOCALIP_DNS, &roles);
+    GetLocalIps(ips, LOCALIP_ADAPTER | LOCALIP_GATEWAY | LOCALIP_DHCP | LOCALIP_DNS, &roles,&v6);
     return roles;
 }
 enum class Reload { Normal, ReadLocal, Runtime };
@@ -153,11 +153,12 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited, R
         unsigned id = next->AddSource(source);
         for (const auto &r : list) next->Add(id, {r.start.ipl, r.end.ipl}, r.name);
     };
-    try { next->localAddresses = LocalAddresses(); }
+    try { next->localAddresses = LocalAddresses(next->localAddresses6); }
     catch (const std::exception &) {
         if (!runtime) throw;
         // A transient adapter error must not extend a timed exception.
         next->localAddresses = previous->localAddresses;
+        next->localAddresses6=previous->localAddresses6;
     }
     const struct { unsigned mask; const wchar_t *name; } roles[] = {
         {LOCALIP_ADAPTER, L"Network adapter"}, {LOCALIP_GATEWAY, L"Gateway"},
@@ -165,6 +166,11 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited, R
     };
     for (auto role : roles) {
         unsigned source = UINT_MAX;
+        for (const auto &ip : next->localAddresses6) if (ip.second & role.mask) {
+            if (source == UINT_MAX) source = next->AddSource({L"@local" + std::to_wstring(role.mask), role.name,
+                rules::Kind::OverrideAllow, rules::Both, true});
+            next->Add6(source,{ip.first,ip.first},L"");
+        }
         for (const auto &ip : next->localAddresses) if (ip.second & role.mask) {
             if (source == UINT_MAX) source = next->AddSource({L"@local" + std::to_wstring(role.mask), role.name,
                 rules::Kind::OverrideAllow, rules::Both, true});
@@ -235,6 +241,7 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited, R
                 if (!LoadList(input.file, rows)) throw std::runtime_error("List file is missing");
                 next->sources[id].rowCount = rows.size();
                 for (const auto &r : rows) next->Add(id, {r.start.ipl, r.end.ipl}, r.name);
+                for (const auto &r : rows.ipv6()) next->Add6(id,r.range,r.name);
             } catch (const std::bad_alloc &) {
                 throw;
             } catch (const std::exception &ex) {
@@ -259,7 +266,8 @@ static void ApplyCurrentLists(HWND parent, const exception_file::Rows *edited, R
                     group.first->second = next->AddSource({ex.target, name, global ? rules::Kind::OverrideAllow : rules::Kind::Exception,
                                                            ex.direction, true});
                 }
-                next->Add(group.first->second, ex.range, global ? L"Global exception" : L"Source exception");
+                if (ex.ipv6) next->Add6(group.first->second,ex.range6,global ? L"Global exception" : L"Source exception");
+                else next->Add(group.first->second, ex.range, global ? L"Global exception" : L"Source exception");
             }
             if (previous) next->Reuse(*previous, reuse);
             next->Build();
@@ -365,7 +373,8 @@ void LoadLists(HWND parent, bool requireSuccess, bool readLocal) {
 
 bool RuntimeRefreshNeeded() {
     const auto current = ActiveRules();
-    return current && current->localAddresses != LocalAddresses();
+    std::map<rules::IP6,unsigned> v6;
+    return current && (current->localAddresses != LocalAddresses(v6) || current->localAddresses6!=v6);
 }
 
 void RefreshRuntimeRules() {
@@ -383,6 +392,7 @@ bool LoadDisabledRows(rules::Index &view, unsigned source) {
     catch (const std::bad_alloc &) { throw; }
     catch (const std::exception &) { return false; }
     for (const auto &r : rows) view.Add(source, {r.start.ipl, r.end.ipl}, r.name);
+    for (const auto &r : rows.ipv6()) view.Add6(source,r.range,r.name);
     return true;
 }
 

@@ -711,6 +711,10 @@ static void UpdateStatus(HWND hwnd)
 		numblocked.imbue(std::locale(""));
 		numblocked << g_filter->blockcount();
 		blocking=boost::str(tformat(LoadString(IDS_PBACTIVE)) % numblocked.str().c_str());
+        const auto active=g_filter->currentPolicy();
+        if (active && !active->policy6.empty())
+            blocking=ui::Format(L"IPv4: %1% IPs, IPv6: %2% directional ranges",
+                {std::to_wstring(active->addressCount),std::to_wstring(active->policy6.size())});
 	}
 	else
 	{
